@@ -5,11 +5,12 @@
  * commit + image-block rendering, attachment admission failures, and the
  * regression that `read` keeps its text-only contract.
  */
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import { ToolExecutionPipeline } from '@deepseek-ai/dsh-tools/pipeline'
 import { executeToolFixture, executeModelToolFixture } from '@deepseek-ai/dsh-tool-testkit'
 
-import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
-import * as PtcToolExecutor from '@deepseek-ai/dsh-tool-executor-ptc'
+import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
+import * as PtcToolRegistry from '@deepseek-ai/dsh-tool-registry-ptc'
 import { provideWorkingDirectoryFixture } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished } from 'vitest'
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
@@ -18,7 +19,7 @@ import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import { PtcImage, PtcRuntime } from '@deepseek-ai/dsh-ptc-runtime'
 import type { PtcRunRequest, PtcRunResult } from '@deepseek-ai/dsh-ptc-runtime'
-import { ToolCallId, LlmAdapter, LlmRuntime } from '@deepseek-ai/dsh-llm'
+import { type ToolCallId, LlmAdapter, LlmRuntime } from '@deepseek-ai/dsh-llm'
 import type { GenerateOptions, LlmModelInfo, LlmResolvedModelInfo, Message, StreamChunk } from '@deepseek-ai/dsh-llm'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime, { RUN_CODE_NAME } from '@deepseek-ai/dsh-tools'
@@ -26,10 +27,11 @@ import type { PostToolDecision } from '@deepseek-ai/dsh-tools'
 import LocalFileSystem from '@deepseek-ai/dsh-fs-local'
 import * as FsPolicy from '@deepseek-ai/dsh-fs-observation-policy'
 import LocalAttachmentStore from '@deepseek-ai/dsh-attachment-local'
-import { AttachmentError, AttachmentId, AttachmentStore } from '@deepseek-ai/dsh-attachment'
+import { AttachmentError, type AttachmentId, AttachmentStore } from '@deepseek-ai/dsh-attachment'
 import { FsError } from '@deepseek-ai/dsh-fs'
 import type { ImageAttachmentLimits, ImageAttachmentRef, SaveImageAttachment, StoredImageAttachment } from '@deepseek-ai/dsh-attachment'
 import * as ToolFs from '@deepseek-ai/dsh-tool-fs'
+import { brandString } from '@deepseek-ai/dsh-brand'
 import {
   applyReadImageTool,
   formatImageReadOutput,
@@ -114,9 +116,10 @@ async function setup(options: SetupOptions = {}) {
   const ctx = new Context()
   onTestFinished(async () => { await ctx.fiber.dispose() })
   provideWorkingDirectoryFixture(ctx)
+  await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolRuntime)
-  await ctx.plugin((options.toolMode ?? 'native') === 'ptc' ? PtcToolExecutor : NativeToolExecutor)
+  await ctx.plugin((options.toolMode ?? 'native') === 'ptc' ? PtcToolRegistry : NativeToolRegistry)
   if (options.toolMode === 'ptc') {
     await ctx.plugin(FakeRuntime)
   }
@@ -155,7 +158,7 @@ function call(ctx: Context, name: string, args: unknown, agent?: object) {
   const execute = name === RUN_CODE_NAME ? executeModelToolFixture : executeToolFixture
   return execute(ctx, {
     signal: testToolSignal,
-    callId: ToolCallId(`img-call-${++callCounter}`),
+    callId: brandString<ToolCallId>(`img-call-${++callCounter}`),
     name,
     arguments: args,
     ...agent ? { agent: agent as never } : {},
@@ -560,7 +563,7 @@ describe('strict image-modality gate', () => {
     const result = await readImage(ctx, { file_path: 'red.png' }, agentOn(model))
     expect(result.isError).toBe(true)
     expect(text(result)).toContain('does not declare image input')
-    expect(result.error?.info).toEqual({ name: 'ImageInputError', code: 'IMAGE_UNSUPPORTED_MODEL' })
+    expect(result.error?.info).toEqual({ name: 'ImageInputError', code: 'MODEL_DOES_NOT_SUPPORT_IMAGES' })
   })
 
   it('refuses when the route cannot be resolved (no agent, or no header and no options)', async () => {
@@ -606,7 +609,7 @@ describe('argument and service preconditions', () => {
     await writeFile(join(dir, 'red.png'), PNG_1X1)
     const ctx = await setup({ ...config, attachments: false })
     expect(ctx.tools.get('read_image')).toBeUndefined()
-    expect(ctx.tools.schemas().map(schema => schema.name)).not.toContain('read_image')
+    expect(ctx.tools.getAll().map(schema => schema.name)).not.toContain('read_image')
     const result = await readImage(ctx, { file_path: 'red.png' }, agentOn('vision-model'))
     expect(result.isError).toBe(true)
     expect(text(result)).toContain('unknown tool "read_image"')
@@ -736,7 +739,7 @@ describe('image admission failures', () => {
     FailingStore.failure = failure
     return executeToolFixture(ctx, {
       signal,
-      callId: ToolCallId(`img-call-${++callCounter}`),
+      callId: brandString<ToolCallId>(`img-call-${++callCounter}`),
       name: 'read_image',
       arguments: { file_path: file },
       agent: agentOn('vision-model') as never,
@@ -764,7 +767,7 @@ describe('image admission failures', () => {
 
   it.each([
     'ATTACHMENT_WRITE_FAILED', 'TOO_MANY_IMAGES', 'INVALID_IMAGE_BASE64', 'INVALID_FILE_BASE64', 'INVALID_ATTACHMENT_REF',
-    'ATTACHMENT_CORRUPT', 'ATTACHMENT_NOT_FOUND', 'ATTACHMENT_READ_FAILED', 'ATTACHMENT_PROJECTION_UNSUPPORTED',
+    'IMAGE_REQUEST_TOO_LARGE', 'ATTACHMENT_CORRUPT', 'ATTACHMENT_NOT_FOUND', 'ATTACHMENT_READ_FAILED', 'ATTACHMENT_PROJECTION_UNSUPPORTED',
     'ATTACHMENT_FILES_UNSUPPORTED',
   ] as const)('passes AttachmentError %s without a read remedy through unchanged', async (code) => {
     const result = await failingSave(() => new AttachmentError('Stored attachment failed.', code))
@@ -843,7 +846,7 @@ describe('image admission failures', () => {
       }
 
       async saveImage(input: SaveImageAttachment): Promise<ImageAttachmentRef> {
-        return { attachmentId: AttachmentId('sha256:feed'), mediaType: input.mediaType, bytes: input.data.length, width: 1, height: 1 }
+        return { attachmentId: brandString<AttachmentId>('sha256:feed'), mediaType: input.mediaType, bytes: input.data.length, width: 1, height: 1 }
       }
 
       readImage(_ref: ImageAttachmentRef): Promise<StoredImageAttachment> {
@@ -877,7 +880,7 @@ describe('image admission failures', () => {
 
       async saveImage(input: SaveImageAttachment): Promise<ImageAttachmentRef> {
         return {
-          attachmentId: AttachmentId('sha256:feed'),
+          attachmentId: brandString<AttachmentId>('sha256:feed'),
           mediaType: input.mediaType,
           bytes: 7,
           width: 2,
@@ -911,7 +914,7 @@ describe('registration surface', () => {
   it('registers only read_image without text guidance', async () => {
     const ctx = await setup({ toolFs: { read: false, write: false, edit: false } })
     try {
-      expect(ctx.tools.schemas().map(tool => tool.name)).toEqual(['read_image'])
+      expect(ctx.tools.getAll().map(tool => tool.name)).toEqual(['read_image'])
       expect((await ctx.systemPrompt.assemble()).sections.some(section => section.name.startsWith('tool:'))).toBe(false)
       await writeFile(join(dir, 'red.png'), PNG_1X1)
       const result = await readImage(ctx, { file_path: 'red.png' }, agentOn('vision-model'))
@@ -924,7 +927,7 @@ describe('registration surface', () => {
 
   it('omits read_image while an attachment store is mounted when readImage is false', async () => {
     const ctx = await setup({ toolFs: { readImage: false } })
-    expect(ctx.tools.schemas().map(tool => tool.name).sort()).toEqual(['edit', 'read', 'write'])
+    expect(ctx.tools.getAll().map(tool => tool.name).sort()).toEqual(['apply_patch', 'edit', 'read', 'write'])
     expect(ctx.tools.get('read_image')).toBeUndefined()
     expect((await readImage(ctx, { file_path: 'red.png' }, agentOn('vision-model'))).isError).toBe(true)
   })
@@ -933,13 +936,14 @@ describe('registration surface', () => {
     const ctx = new Context()
     try {
       provideWorkingDirectoryFixture(ctx)
+      await ctx.plugin(SessionProjectionRegistry)
       await ctx.plugin(SystemPrompt)
       await ctx.plugin(ToolRuntime)
-      await ctx.plugin(NativeToolExecutor)
+      await ctx.plugin(NativeToolRegistry)
       await ctx.plugin(LocalFileSystem, { cwd: dir })
       const attachment = await ctx.plugin(LocalAttachmentStore, { dshHome: home })
       const plugin = await ctx.plugin(ToolFs, { read: false, write: false, edit: false })
-      const names = () => ctx.tools.schemas().map(tool => tool.name).sort()
+      const names = () => ctx.tools.getAll().map(tool => tool.name).sort()
       expect(names()).toEqual(['read_image'])
       await attachment.dispose()
       expect(names()).toEqual([])
@@ -955,24 +959,25 @@ describe('registration surface', () => {
   it('withdraws read_image when the tool-fs fiber or the attachment store is disposed (HMR safety)', async () => {
     const ctx = new Context()
     provideWorkingDirectoryFixture(ctx)
+    await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(ToolRuntime)
-    await ctx.plugin(NativeToolExecutor)
+    await ctx.plugin(NativeToolRegistry)
     await ctx.plugin(LocalFileSystem, { cwd: dir })
     await ctx.plugin(FsPolicy)
     const attachmentsFiber = await ctx.plugin(LocalAttachmentStore, { dshHome: home })
     const toolFsFiber = await ctx.plugin(ToolFs)
-    const names = () => ctx.tools.schemas().map(schema => schema.name).sort()
-    expect(names()).toEqual(['edit', 'read', 'read_image', 'write'])
+    const names = () => ctx.tools.getAll().map(schema => schema.name).sort()
+    expect(names()).toEqual(['apply_patch', 'edit', 'read', 'read_image', 'write'])
 
     // Disposing only the attachment store tears down the scoped inject fiber:
     // read_image withdraws while the unconditional tools stay registered.
     await attachmentsFiber.dispose()
-    expect(names()).toEqual(['edit', 'read', 'write'])
+    expect(names()).toEqual(['apply_patch', 'edit', 'read', 'write'])
 
     // Remounting the store restores the conditional registration.
     const remounted = await ctx.plugin(LocalAttachmentStore, { dshHome: home })
-    expect(names()).toEqual(['edit', 'read', 'read_image', 'write'])
+    expect(names()).toEqual(['apply_patch', 'edit', 'read', 'read_image', 'write'])
 
     // Disposing the whole plugin withdraws every tool, read_image included.
     await toolFsFiber.dispose()
@@ -982,8 +987,8 @@ describe('registration surface', () => {
 
   it('declares read_image parallel-safe and presents a read-family card', async () => {
     const ctx = await setup()
-    expect(new ToolExecutionPipeline(ctx).executionMode({
-      signal: testToolSignal, callId: ToolCallId('img-parallel'), name: 'read_image', arguments: { file_path: 'a.png' },
+    expect(new ToolExecutionPipeline(ctx, { get: (name, scope) => ctx.tools.get(name, scope) }).executionMode({
+      signal: testToolSignal, callId: brandString<ToolCallId>('img-parallel'), name: 'read_image', arguments: { file_path: 'a.png' },
     })).toEqual({ kind: 'parallel' })
     expect(ctx.tools.get('read_image')?.presentCall?.({ file_path: 'shot.png' })).toEqual({
       card: 'generic',

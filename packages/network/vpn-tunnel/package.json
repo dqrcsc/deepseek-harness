@@ -1,7 +1,7 @@
 {
   "name": "@deepseek-ai/dsh-vpn-tunnel",
   "description": "Pure-TypeScript VPN subscription parser, encrypted tunnel dialer, anti-FakeIP DNS resolver, and loopback proxy gateway",
-  "version": "0.2.2-rc.2",
+  "version": "0.2.3-alpha.3",
   "publishConfig": {
     "access": "public"
   },

@@ -158,7 +158,7 @@ export function applySearchHighlights(
 
 /** Input parameters for {@link useChatSearchHighlights}. */
 export interface UseChatSearchHighlightsInput {
-  readonly columnRef: RefObject<HTMLDivElement>
+  readonly columnRef: RefObject<HTMLDivElement | null>
   readonly query: string
   readonly mode: SessionSearchMode
   readonly activeSeq: number | null

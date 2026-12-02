@@ -32,7 +32,7 @@ export type {
 export type { NetworkSettingsInjected, NetworkSettingsProps }
 export type { SidebarFooterNetworkInjected, SidebarFooterNetworkProps }
 
-declare module '@deepseek-ai/dsh-client-ui-slots' {
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface LocaleNamespaceMap {
     /** Network & Proxy settings page and sidebar status pill copy. */
     'settings.network': NetworkSettingsLocaleKey

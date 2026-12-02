@@ -20,7 +20,7 @@ import {
   type GlobalStandardProps,
   type HostObservable,
   type StoredEntry,
-} from '@deepseek-ai/dsh-client-ui-slots'
+} from '@deepseek-ai/dsh-client-ui-slots/client'
 import type {
   NetworkDiagnosticReport,
   NetworkProxyStatus,

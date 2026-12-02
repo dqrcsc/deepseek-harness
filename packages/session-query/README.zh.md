@@ -29,6 +29,7 @@ kind: "package-group"
 | [`session-query/`](session-query/README.zh.md) | 统一的会话历史查询服务：精确读取、关系追踪与过滤 | `ctx.sessionQuery` |
 | [`session-query-sqlite/`](session-query-sqlite/README.zh.md) | 基于 SQLite FTS5 的会话历史混合全文与可选向量搜索 | 注册到 `ctx.sessionQuery` |
 | [`tool-session-query/`](tool-session-query/README.zh.md) | 面向模型的会话搜索、关系追踪与事件读取工具 | 注册到 `ctx.tools` |
+| [`tool-session-list/`](tool-session-list/README.zh.md) | 可选的只读 Workspace 和 Session 元数据工具 | — |
 | [`session-log-export/`](session-log-export/README.zh.md) | Web `/export` 命令与浏览器下载会话 ZIP | `ctx.sessionLogDownload`（浏览器） |
 
 -----

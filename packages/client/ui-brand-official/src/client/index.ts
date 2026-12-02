@@ -28,7 +28,7 @@ export type { BrandLocaleKey } from './locales.ts'
 /** Locale namespace owning the brand studio and attribution dictionaries. */
 export const BRAND_SETTINGS_NS = 'settings.brand'
 
-declare module '@deepseek-ai/dsh-client-ui-slots' {
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface LocaleNamespaceMap {
     /** Brand studio and engine attribution copy. */
     'settings.brand': BrandLocaleKey

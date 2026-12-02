@@ -12,9 +12,9 @@ import {
   StateDot,
   Tooltip,
   type MenuEntry,
-} from '@deepseek-ai/dsh-client-ui-primitives'
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
-import type { HostObservable, InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import type { HostObservable, InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { NetworkProxyMode, VpnNodeId } from '@deepseek-ai/dsh-network-proxy/client'
 import type { NS } from './locales.ts'
 import { findSelectedNode, type NetworkProxyViewSnapshot } from './network-source.ts'

@@ -1,6 +1,6 @@
 /** Sculptural vector brand marks for Reins (R4), Loom (A1), Lumen (B1), and DeepSeek. */
 import { useId } from 'react'
-import { FishLogo } from '@deepseek-ai/dsh-client-ui-primitives'
+import { FishLogo } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { BrandPreset } from '@deepseek-ai/dsh-client-ui-theme/client'
 import css from './BrandArtwork.module.css'
 

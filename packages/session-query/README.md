@@ -29,6 +29,7 @@ Each package README describes what you can do with its part of the family.
 | [`session-query/`](session-query/README.md) | Unified session-history query service: exact reads, relationship traces, and filters | `ctx.sessionQuery` |
 | [`session-query-sqlite/`](session-query-sqlite/README.md) | Hybrid full-text and optional vector search across session history backed by SQLite FTS5 | registers on `ctx.sessionQuery` |
 | [`tool-session-query/`](tool-session-query/README.md) | Model-facing session search, relationship trace, and event read tools | registers on `ctx.tools` |
+| [`tool-session-list/`](tool-session-list/README.md) | Optional read-only Workspace and Session metadata tools | — |
 | [`session-log-export/`](session-log-export/README.md) | Web `/export` command and browser download of a session ZIP | `ctx.sessionLogDownload` (browser) |
 
 -----

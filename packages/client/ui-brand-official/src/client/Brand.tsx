@@ -1,6 +1,6 @@
 /** Sidebar and home Hero brand slot occupants backed by the active ThemeRuntime brand snapshot. */
-import { BrandWordmark } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { HostObservable, InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import { BrandWordmark } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import type { HostObservable, InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { BrandGreetingMode, BrandPreset, ThemeSnapshot } from '@deepseek-ai/dsh-client-ui-theme/client'

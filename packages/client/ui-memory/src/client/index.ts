@@ -12,7 +12,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-chat/client'
 import type {} from '@deepseek-ai/dsh-client-ui-commands/client'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client'
-import { IconEyeOffOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
+import { IconEyeOffOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
@@ -29,7 +29,7 @@ import { SessionIncognitoAction, type SessionIncognitoInjected } from './Session
 /** Sidebar and `main`-slot panel identifier for the Memory center page. */
 export const PANEL_ID = 'memories' as MainPanelId
 
-declare module '@deepseek-ai/dsh-client-ui-slots' {
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface LocaleNamespaceMap {
     /** Cross-project Memory center, Session incognito toggle, and Turn citation copy. */
     'memory.center': MemoryCenterKey

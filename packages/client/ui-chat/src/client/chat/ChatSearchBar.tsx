@@ -7,7 +7,7 @@ import {
   IconCloseOutlineRegular,
   IconSearchOutlineRegular,
   Tooltip,
-} from '@deepseek-ai/dsh-client-ui-primitives'
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { ChatViewSlotProps } from '../contract/slots.ts'
 import css from './ChatSearchBar.module.css'
 

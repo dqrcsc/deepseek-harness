@@ -172,7 +172,7 @@ describe('web e2e: sidebar jump-to-match, CSS.highlights, and in-session find', 
     })
     const zhTripwire = watchConsole(zhPage)
     try {
-      await zhPage.goto(scaffold.ctx.connection.authenticatedUrl(scaffold.baseUrl), { waitUntil: 'load' })
+      await zhPage.goto(scaffold.authenticatedUrl, { waitUntil: 'load' })
       await zhPage.waitForSelector('[class*="frame"]', { timeout: 30_000 })
       await zhPage.getByText('未分组', { exact: true }).waitFor({ timeout: 30_000 })
 

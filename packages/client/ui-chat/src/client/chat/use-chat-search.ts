@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import type { SessionEventSearchItem, SessionSearchMode } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { SessionLocateRequest } from '@deepseek-ai/dsh-client-ui-workspace/client'
-import { isBehindModal } from '@deepseek-ai/dsh-client-ui-primitives'
+import { isBehindModal } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { SessionSeq } from '@deepseek-ai/dsh-session/types'
 import type { ChatViewSlotProps } from '../contract/slots.ts'
 import {
@@ -28,8 +28,8 @@ export interface UseChatSearchInput {
   readonly isOpen: boolean
   readonly hasContent: boolean
   readonly canSearchEvents: boolean
-  readonly listRef: RefObject<HTMLDivElement>
-  readonly columnRef: RefObject<HTMLDivElement>
+  readonly listRef: RefObject<HTMLDivElement | null>
+  readonly columnRef: RefObject<HTMLDivElement | null>
   readonly contentVersion: unknown
   readonly railItems: readonly TurnRailItem[]
   readonly nodeStore: { readonly get: (key: string) => { readonly anchorSeq: number } | undefined }

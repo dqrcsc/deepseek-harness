@@ -5,7 +5,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client'
 import { SlotRegistry } from '@deepseek-ai/dsh-client-ui-renderer/client'
 import { allowAllAccess, contextMenuHook, makeTranslate, stubConfigForm } from '@deepseek-ai/dsh-client-test-runtime'
-import { resolveSlotLabel, type GlobalStandardProps } from '@deepseek-ai/dsh-client-ui-slots'
+import { resolveSlotLabel, type GlobalStandardProps } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { ThemeRuntime, type ThemeSettings, type ThemeSnapshot } from '@deepseek-ai/dsh-client-ui-theme/client'
 import { createBrandSnapshot } from '@deepseek-ai/dsh-client-ui-theme/src/theme-settings.ts'
 import {
@@ -42,6 +42,11 @@ const globals: GlobalStandardProps = {
   useSessionRetainInfo: unused,
   useResource: unused,
   useWorkspaces: unused,
+  useDocumentPortal: unused,
+  useDocumentViewport: unused,
+  useTheme: unused,
+  useMediaQuery: unused,
+  useMobile: unused,
   ...allowAllAccess,
   useContextMenu: contextMenuHook(),
 }

@@ -32,7 +32,7 @@ import {
   type HostObservable,
   type PropsRuntime,
   type StoredEntry,
-} from '@deepseek-ai/dsh-client-ui-slots'
+} from '@deepseek-ai/dsh-client-ui-slots/client'
 import type {
   MemoryCatalogResult,
   MemoryCitationItem,

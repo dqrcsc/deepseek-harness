@@ -1,6 +1,5 @@
-.root { position: relative; flex: 1; min-width: 0; }
+.root { flex: 1; min-width: 0; }
 .root[data-inset='true'] { margin-inline: 2px; }
-.notifications { position: absolute; inset-inline: 0; bottom: calc(100% + 4px); z-index: 1; }
 .dock { display: flex; align-items: center; gap: 3px; width: 100%; min-width: 0; box-sizing: border-box; }
 .dock[data-wide='true'][data-signed-out='true'] {
   padding: 2px;
@@ -88,11 +87,3 @@
   font-size: 14px;
   line-height: 22px;
 }
-
-.signedOutMenu [role='menuitem'] > span:first-child:not(:last-child) {
-  width: 16px;
-  height: 16px;
-  color: var(--dsw-alias-menu-icon);
-}
-
-.signedOutMenu [role='menuitem'] > span:first-child:not(:last-child) svg { width: 16px; height: 16px; }

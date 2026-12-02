@@ -57,10 +57,10 @@ function registerMemoryTools(ctx: Context): void {
   ctx.systemPrompt.section({
     name: 'tool:memory',
     order: ctx.systemPrompt.getSectionOrder('TOOL_MEMORY'),
-    text: ({ scope, toolSet }) =>
-      ctx.tools.get('memory_save', scope, toolSet) !== undefined
-      || ctx.tools.get('memory_delete', scope, toolSet) !== undefined
-      || ctx.tools.get('memory_list', scope, toolSet) !== undefined
+    text: ({ scope }) =>
+      ctx.tools.get('memory_save', scope) !== undefined
+      || ctx.tools.get('memory_delete', scope) !== undefined
+      || ctx.tools.get('memory_list', scope) !== undefined
         ? MEMORY_PROMPT_TEXT
         : '',
   })

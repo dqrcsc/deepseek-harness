@@ -3,11 +3,12 @@ import AgentRegistry, { type Agent } from '@deepseek-ai/dsh-agent'
 import { HarnessError, ToolCallId } from '@deepseek-ai/dsh-llm'
 import MemoryService from '@deepseek-ai/dsh-memory'
 import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import Storage from '@deepseek-ai/dsh-storage'
 import * as storageDomainPlugin from '@deepseek-ai/dsh-storage-domain'
 import * as storageSqlitePlugin from '@deepseek-ai/dsh-storage-sqlite'
 import SystemPromptService from '@deepseek-ai/dsh-system-prompt'
-import * as nativeExecutorPlugin from '@deepseek-ai/dsh-tool-executor-native'
+import * as nativeExecutorPlugin from '@deepseek-ai/dsh-tool-registry-native'
 import ToolRegistry, { type ToolExecutionToken, type ToolRunContext } from '@deepseek-ai/dsh-tools'
 import { describe, expect, it } from 'vitest'
 import * as toolMemoryPlugin from '../src/index.ts'
@@ -48,6 +49,7 @@ describe('dsh-tool-memory', () => {
     await ctx.plugin(storageSqlitePlugin, { path: ':memory:' })
     await ctx.plugin(storageDomainPlugin, { backend: 'sqlite' })
     await ctx.plugin(SessionStore)
+    await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(AgentRegistry)
     await ctx.plugin(ToolRegistry)
     await ctx.plugin(nativeExecutorPlugin)
@@ -94,15 +96,9 @@ describe('dsh-tool-memory', () => {
       // Root session without workspace rejects scope="workspace", accepts global.
       const noWsSess = ctx.sessions.create(SessionId('s-nows'))
       const noWsAgent = { session: noWsSess } as Agent
-      const closedSet = await ctx.tools.resolve({
-        agent: noWsAgent,
-        signal: new AbortController().signal,
-        modelSelection: { provider: 'mock', model: 'mock' },
-      })
-      closedSet.dispose()
-      const promptFiltered = (await ctx.systemPrompt.assemble({ scope: noWsAgent, toolSet: closedSet }))
+      const promptIncluded = (await ctx.systemPrompt.assemble({ scope: noWsAgent }))
         .sections.map(s => s.text).join('\n')
-      expect(promptFiltered).not.toContain('memory_save')
+      expect(promptIncluded).toContain('memory_save')
 
       await expect(
         saveTool.execute({ content: 'Workspace rule', category: 'workflow', scope: 'workspace' }, makeExec(noWsAgent)),
@@ -183,6 +179,7 @@ describe('dsh-tool-memory', () => {
     await ctx.plugin(storageSqlitePlugin, { path: ':memory:' })
     await ctx.plugin(storageDomainPlugin, { backend: 'sqlite' })
     await ctx.plugin(SessionStore)
+    await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(AgentRegistry)
     await ctx.plugin(ToolRegistry)
     await ctx.plugin(nativeExecutorPlugin)

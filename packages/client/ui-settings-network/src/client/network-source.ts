@@ -3,7 +3,7 @@
  * @module @deepseek-ai/dsh-client-ui-settings-network/client/network-source
  */
 
-import type { HostObservable } from '@deepseek-ai/dsh-client-ui-slots'
+import type { HostObservable } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type {
   AddSubscriptionRequest,
   ImportEnvSubscriptionsResult,

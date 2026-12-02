@@ -2,8 +2,8 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import {
   FishLogo, IconCheckOutlineRegular, IconCopyOutlineRegular, Input, SegmentedControl, writeClipboard,
-} from '@deepseek-ai/dsh-client-ui-primitives'
-import type { HostObservable, InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
+import type { HostObservable, InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
 import type {
   BrandGreetingMode, BrandLabelMode, BrandPreset, ThemeSnapshot,
