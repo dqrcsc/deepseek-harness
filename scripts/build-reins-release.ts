@@ -180,6 +180,84 @@ async function pruneStagedAppPayload(appDir: string, target: ReleaseTarget): Pro
   }
 }
 
+async function stageCuaNativeHelper(appDir: string, workDir: string, target: ReleaseTarget): Promise<void> {
+  if (target === 'win32-x64') {
+    const cuaWindowsDir = join(appDir, 'node_modules', '@deepseek-ai', 'dsh-cua-windows')
+    if (!existsSync(cuaWindowsDir)) return
+    const outDir = join(cuaWindowsDir, 'native', 'bin', 'win-x64')
+    const slnxPath = join(repoRoot, 'packages', 'experimental', 'cua-windows', 'native', 'cua-windows.slnx')
+    const csprojPath = join(repoRoot, 'packages', 'experimental', 'cua-windows', 'native', 'entry', 'CuaWindows.csproj')
+    await rm(outDir, { recursive: true, force: true })
+    console.log('build-reins-release: building Windows CUA native helper (win-x64)...')
+    await runCommand('dotnet restore cua-windows', 'dotnet', ['restore', slnxPath, '--locked-mode'])
+    await runCommand('dotnet publish cua-windows', 'dotnet', [
+      'publish',
+      csprojPath,
+      '--configuration',
+      'Release',
+      '--runtime',
+      'win-x64',
+      '--self-contained',
+      'true',
+      '--no-restore',
+      '--output',
+      outDir,
+      '-p:EnableWindowsTargeting=true',
+    ])
+    const exePath = join(outDir, 'dsh-cua-windows.exe')
+    if (!existsSync(exePath)) {
+      throw new Error(`build-reins-release: expected Windows CUA helper executable is missing at ${exePath}`)
+    }
+    return
+  }
+
+  const cuaMacosDir = join(appDir, 'node_modules', '@deepseek-ai', 'dsh-cua-macos')
+  if (!existsSync(cuaMacosDir)) return
+  if (process.platform !== 'darwin') {
+    console.warn(`build-reins-release: skipping macOS CUA native helper build for ${target} on non-darwin host`)
+    return
+  }
+  const outDir = join(cuaMacosDir, 'native', 'bin', target)
+  const scratchDir = join(workDir, `cua-macos-swift-${target}`)
+  const buildAppScript = join(repoRoot, 'packages', 'experimental', 'cua-macos', 'native', 'build_app.py')
+  const swiftArch = target === 'darwin-x64' ? 'x86_64' : 'arm64'
+  await rm(outDir, { recursive: true, force: true })
+  await rm(scratchDir, { recursive: true, force: true })
+  console.log(`build-reins-release: building macOS CUA native helper (${target})...`)
+  try {
+    await runCommand(`build cua-macos native helper (${target})`, '/usr/bin/xcrun', [
+      'python3',
+      buildAppScript,
+      '--arch',
+      swiftArch,
+      '--scratch-path',
+      scratchDir,
+      '--output-directory',
+      outDir,
+      '--variant',
+      'release',
+      '--identity',
+      '-',
+    ])
+  } finally {
+    await rm(scratchDir, { recursive: true, force: true })
+  }
+  const receiptPath = join(outDir, 'current.json')
+  if (!existsSync(receiptPath)) {
+    throw new Error(`build-reins-release: macOS CUA helper receipt missing at ${receiptPath}`)
+  }
+  const receipt: unknown = JSON.parse(readFileSync(receiptPath, 'utf8'))
+  const bundle = isJsonRecord(receipt) && typeof receipt.bundle === 'string' ? receipt.bundle : undefined
+  if (bundle === undefined || !/^[a-f0-9]{64}$/u.test(bundle)) {
+    throw new Error(`build-reins-release: invalid macOS CUA helper receipt in ${receiptPath}`)
+  }
+  const helperExe = join(outDir, bundle, 'DSH Computer Use.app', 'Contents', 'MacOS', 'dsh-cua-native')
+  if (!existsSync(helperExe)) {
+    throw new Error(`build-reins-release: macOS CUA helper executable missing at ${helperExe}`)
+  }
+  await chmod(helperExe, 0o755)
+}
+
 async function allocateEphemeralPort(): Promise<number> {
   return new Promise((resolvePromise, rejectPromise) => {
     const server = createServer()
@@ -428,6 +506,7 @@ export async function buildReinsReleaseTarget(options: BuildReinsReleaseOptions)
   await deduplicateStagedWorkspacePackages(appDir, appDir)
   await verifyStagedDependencies(appDir)
   await pruneStagedAppPayload(appDir, options.target)
+  await stageCuaNativeHelper(appDir, workDir, options.target)
 
   const rootPkg = JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf8')) as { version: string }
   const commit = resolveGitCommitShort()
