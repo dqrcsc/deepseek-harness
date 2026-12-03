@@ -1,7 +1,7 @@
 {
   "name": "@deepseek-ai/dsh-memory-context",
   "description": "KV-cache-stable logged memory context snapshot injector for the DeepSeek Harness",
-  "version": "0.2.2-rc.2",
+  "version": "0.2.3-alpha.3",
   "publishConfig": {
     "access": "public"
   },

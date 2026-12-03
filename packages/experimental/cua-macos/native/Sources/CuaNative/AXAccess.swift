@@ -524,6 +524,12 @@ final class AXAccess {
         }
         return (window, element)
     }
+    /// Resolve enclosing window geometry inside nonisolated AXAccess so callers on AXWorker avoid crossing actor isolation in the closure.
+    func resolveEnclosingWindow(_ identity: ProcessIdentity, _ enclosing: (element: AXUIElement, id: UInt32)) throws -> WindowInfo {
+        try WindowGeometry.resolve(owner: identity, windowID: enclosing.id) {
+            try self.bounds(enclosing.element)
+        }
+    }
     /// WindowServer IDs identify a window or sheet even when other branches are incomplete.
     func windowElement(_ id: UInt32, owner: ProcessIdentity, budget: inout AXChildRecoveryBudget, requireComplete: Bool) throws -> AXUIElement? {
         let app = AXUIElementCreateApplication(owner.pid)

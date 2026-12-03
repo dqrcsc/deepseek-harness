@@ -1,7 +1,7 @@
 {
   "name": "@deepseek-ai/dsh-network-proxy",
   "description": "Host VPN subscription manager, smart-routing policy controller, encrypted subscription cache, and connectivity diagnostics service for the DeepSeek Harness",
-  "version": "0.2.2-rc.2",
+  "version": "0.2.3-alpha.3",
   "publishConfig": {
     "access": "public"
   },
