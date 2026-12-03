@@ -150,6 +150,12 @@ class TestPersistence extends SessionPersistence {
     }))
   }
 
+  async delete(id: SessionId): Promise<boolean> {
+    const existed = this.durable.delete(id)
+    if (existed) this.ctx.emit('session-persistence/deleted', id)
+    return existed
+  }
+
   private handle(stored: StoredSession, access: SessionAccess): SessionHandle {
     let closed = false
     const handle: SessionHandle = {

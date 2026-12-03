@@ -43,6 +43,10 @@ import type {
   SessionControlFrame,
   SessionCreateRequest,
   SessionCreateValue,
+  SessionDeleteRequest,
+  SessionDeleteValue,
+  SessionEmptyTrashRequest,
+  SessionEmptyTrashValue,
   SessionFollowFrame,
   SessionFollowRequest,
   SessionForkRequest,
@@ -440,6 +444,26 @@ export class SessionController extends TypertRemoteService {
   @Remote('fork')
   fork(request: SessionForkRequest): Promise<SessionForkValue> {
     return this.commands.fork(request)
+  }
+
+  /**
+   * Permanently delete one trashed Session and its subagent descendants.
+   * @param request - Trashed Session identity to delete.
+   * @returns every Session identity deleted.
+   */
+  @Remote('delete')
+  delete(request: SessionDeleteRequest): Promise<SessionDeleteValue> {
+    return this.commands.delete(request)
+  }
+
+  /**
+   * Permanently delete every Session currently in Trash.
+   * @param _request - Empty request object.
+   * @returns all deleted Session identities and any per-Session failures.
+   */
+  @Remote('emptyTrash')
+  emptyTrash(_request: SessionEmptyTrashRequest): Promise<SessionEmptyTrashValue> {
+    return this.commands.emptyTrash()
   }
 
   /**

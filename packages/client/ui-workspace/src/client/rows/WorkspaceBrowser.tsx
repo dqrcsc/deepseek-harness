@@ -22,7 +22,7 @@ import {
   IconChevronsUpDownOutlineRegular, IconClockOutlineRegular, IconCloseFillRegular,
   IconFlatListOutlineRegular, IconFolderCloseRegular, IconProjectAddOutlineRegular,
   IconQueueOutlineRegular, IconSearchOutlineRegular, IconSlidersTwoOutlineRegular,
-  IconWorkspaceTreeOutlineRegular, Menu, Tooltip,
+  IconTrashOutlineRegular, IconWorkspaceTreeOutlineRegular, Menu, Tooltip,
 } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type {
   SessionListState, SessionSearchResultItem,
@@ -167,11 +167,12 @@ function ViewOptionsMenu({ groupBy, orderBy, archivedFilter, onGroupPick, onOrde
         { id: 'hide-archived', label: t('viewOptions.hideArchived'), icon: <IconArchiveOffOutlineRegular /> },
         { id: 'show-archived', label: t('viewOptions.showArchived'), icon: <IconQueueOutlineRegular /> },
         { id: 'only-archived', label: t('viewOptions.onlyArchived'), icon: <IconArchiveCheckOutlineRegular /> },
+        { id: 'trash', label: t('viewOptions.trash'), icon: <IconTrashOutlineRegular /> },
       ]}
       selectedIds={[
         groupBy,
         orderBy,
-        { default: 'hide-archived', show: 'show-archived', only: 'only-archived' }[archivedFilter],
+        { default: 'hide-archived', show: 'show-archived', only: 'only-archived', trash: 'trash' }[archivedFilter],
       ]}
       onSelect={(id) => {
         if (id === 'workspace' || id === 'workspace-tree' || id === 'flat') onGroupPick(id)
@@ -179,6 +180,7 @@ function ViewOptionsMenu({ groupBy, orderBy, archivedFilter, onGroupPick, onOrde
         else if (id === 'hide-archived') onArchivedFilterPick('default')
         else if (id === 'show-archived') onArchivedFilterPick('show')
         else if (id === 'only-archived') onArchivedFilterPick('only')
+        else if (id === 'trash') onArchivedFilterPick('trash')
         setOpen(false)
       }}
       align="end"
@@ -294,14 +296,17 @@ type SessionTreeProps = Pick<
   onSessionRevealed: (sessionId: SessionId) => void
 }
 
-/** The list-empty placeholder — a glyph over the text; the archived-only view names its filter and offers the way back. */
+/** The list-empty placeholder — a glyph over the text; filtered views name their filter and offer the way back. */
 function EmptySessions({ rowState, onLeaveArchivedOnly, t }: Pick<SessionTreeProps, 'rowState' | 'onLeaveArchivedOnly' | 't'>) {
   const archivedOnly = rowState.archivedFilter === 'only'
+  const trashView = rowState.archivedFilter === 'trash'
   return (
     <div className={css.emptyState} data-row-key="empty">
-      {archivedOnly ? <IconArchiveOutlineRegular size={24} /> : <IconQueueOutlineRegular size={24} />}
-      <div>{archivedOnly ? t('empty.noneArchived') : t('empty.none')}</div>
-      {archivedOnly && (
+      {trashView
+        ? <IconTrashOutlineRegular size={24} />
+        : archivedOnly ? <IconArchiveOutlineRegular size={24} /> : <IconQueueOutlineRegular size={24} />}
+      <div>{trashView ? t('empty.noneTrashed') : archivedOnly ? t('empty.noneArchived') : t('empty.none')}</div>
+      {(archivedOnly || trashView) && (
         <button type="button" className={css.emptyAction} onClick={onLeaveArchivedOnly}>
           {t('empty.viewOthers')}
         </button>
@@ -799,6 +804,7 @@ function SearchResults({
   onUnarchive,
   workspaces,
   archivedSessionIds,
+  trashedSessionIds,
   archivedFilter,
   query,
   remote,
@@ -810,6 +816,7 @@ function SearchResults({
   open: (result: SearchResultNode) => void
   workspaces: readonly WorkspaceView[]
   archivedSessionIds: readonly SessionNode['id'][]
+  trashedSessionIds: readonly SessionNode['id'][]
   /** Search matches follow the archived filter selected for the list. */
   archivedFilter: ArchivedFilter
   /** Unarchive an archived result row in place. */
@@ -827,14 +834,16 @@ function SearchResults({
   // The Session list republishes while replies run; each republish updates the
   // previous index so unchanged titles, labels, and ids keep their preparation.
   const [built, setBuilt] = useState(() => ({
-    list, workspaces, archivedSessionIds, archivedFilter,
-    index: sessionSearchIndex(list, workspaces, archivedSessionIds, archivedFilter),
+    list, workspaces, archivedSessionIds, trashedSessionIds, archivedFilter,
+    index: sessionSearchIndex(list, workspaces, archivedSessionIds, archivedFilter, undefined, trashedSessionIds),
   }))
   let index = built.index
   if (built.list !== list || built.workspaces !== workspaces
-    || built.archivedSessionIds !== archivedSessionIds || built.archivedFilter !== archivedFilter) {
-    index = sessionSearchIndex(list, workspaces, archivedSessionIds, archivedFilter, built.index)
-    setBuilt({ list, workspaces, archivedSessionIds, archivedFilter, index })
+    || built.archivedSessionIds !== archivedSessionIds
+    || built.trashedSessionIds !== trashedSessionIds
+    || built.archivedFilter !== archivedFilter) {
+    index = sessionSearchIndex(list, workspaces, archivedSessionIds, archivedFilter, built.index, trashedSessionIds)
+    setBuilt({ list, workspaces, archivedSessionIds, trashedSessionIds, archivedFilter, index })
   }
   const results = useMemo(
     () => deriveSearchResults(
@@ -847,8 +856,9 @@ function SearchResults({
       currentRemote,
       resultLimit,
       index,
+      trashedSessionIds,
     ),
-    [list, workspaces, query, archivedSessionIds, archivedFilter, statuses, currentRemote, resultLimit, index],
+    [list, workspaces, query, archivedSessionIds, trashedSessionIds, archivedFilter, statuses, currentRemote, resultLimit, index],
   )
   const pending = currentRemote.status === 'loading'
   const currentId = panelActive
@@ -921,6 +931,8 @@ export function WorkspaceBrowser({
   open,
   requestSessionRename,
   notifyArchivedNotOpenable,
+  notifyTrashedNotOpenable,
+  requestEmptyTrash,
   renameWorkspace, useWorkspaceActionRequest, settleWorkspaceAction,
   deleteWorkspace,
   insertWorkspaceBefore,
@@ -960,7 +972,17 @@ export function WorkspaceBrowser({
   const workspacePhase = useWorkspaces(state => state.phase)
   const workspaceStreamState = useWorkspaces(state => state.state)
   const archivedSessionIds = useWorkspaces(state => state.archivedSessionIds)
+  const trashedSessionIds = useWorkspaces(state => state.trashedSessionIds)
   const pinnedSessionIds = useWorkspaces(state => state.pinnedSessionIds)
+  const trashCount = useMemo(() => {
+    if (list.phase !== 'ready') return trashedSessionIds.length
+    let count = 0
+    for (const id of trashedSessionIds) {
+      const summary = list.byId[id]
+      if (summary !== undefined && summary.origin !== 'subagent' && summary.origin !== 'side') count += 1
+    }
+    return count
+  }, [list.byId, list.phase, trashedSessionIds])
   // Live occupancy of this surface's directory-flow hole (the same source the
   // flow reads): a composition without a picking affordance can add nothing.
   const directoryFlowAvailable = useDirectoryFlow(occupied => occupied)
@@ -971,9 +993,13 @@ export function WorkspaceBrowser({
   const archivedFilter = useStore(s => s.archivedFilter ?? 'default')
   const groupExpansion = useStore(s => s.groupExpansion)
   const sessionOrderByAccount = useStore(s => s.sessionOrderByAccount)
-  // Archived sessions are not openable: the row stays visible under the
-  // filter but a click explains instead of navigating.
+  // Archived and trashed sessions are not openable: the row stays visible under
+  // the filter but a click explains instead of navigating.
   const guardedOpen = (sessionId: SessionId): void => {
+    if (trashedSessionIds.includes(sessionId)) {
+      notifyTrashedNotOpenable()
+      return
+    }
     if (archivedSessionIds.includes(sessionId)) {
       notifyArchivedNotOpenable()
       return
@@ -993,8 +1019,8 @@ export function WorkspaceBrowser({
     [archivedSessionIds, pinnedSessionIds],
   )
   const rowState = useMemo<SessionRowState>(
-    () => ({ ...orderState, archivedFilter }),
-    [orderState, archivedFilter],
+    () => ({ ...orderState, trashedSessionIds, archivedFilter }),
+    [orderState, trashedSessionIds, archivedFilter],
   )
   const flatMemberIds = useMemo(() => sessionMemberIds(list), [list])
   const orderedWorkspaces = useMemo(() => workspaces.map((workspace) => {
@@ -1125,6 +1151,10 @@ export function WorkspaceBrowser({
   const workspaceActionRequest = useWorkspaceActionRequest(value => value)
 
   const openSearchResult = (result: SearchResultNode): void => {
+    if (trashedSessionIds.includes(result.id)) {
+      notifyTrashedNotOpenable()
+      return
+    }
     if (archivedSessionIds.includes(result.id)) {
       notifyArchivedNotOpenable()
       return
@@ -1376,6 +1406,22 @@ export function WorkspaceBrowser({
         </Tooltip>
       </div>}
 
+      {/* Trash-view header bar: item count + Empty trash action. */}
+      {wide && normalizedQuery === '' && archivedFilter === 'trash' && (
+        <div className={clsx(css.trashBar, css.wide)} data-sidebar-trash-bar="">
+          <span className={css.trashBarLabel}>{t('trash.header', { n: trashCount })}</span>
+          {trashCount > 0 && (
+            <button
+              type="button"
+              className={css.trashEmptyAction}
+              onClick={() => { requestEmptyTrash(trashCount) }}
+            >
+              {t('trash.emptyAction')}
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Always-mounted seat keeps the region's flex slot while the list
           itself is wide-only. */}
       <div ref={wide ? bindScrollerRef : undefined} className={css.listArea} data-sidebar-list-area="">
@@ -1390,6 +1436,7 @@ export function WorkspaceBrowser({
               onUnarchive={onSessionUnarchive}
               workspaces={workspaces}
               archivedSessionIds={archivedSessionIds}
+              trashedSessionIds={trashedSessionIds}
               archivedFilter={archivedFilter}
               query={normalizedQuery}
               remote={remoteSearch}
@@ -1453,6 +1500,24 @@ export function WorkspaceBrowser({
               />
             ))}
       </div>
+
+      {/* Compact Trash toggle footer: visible when Trash has items or is active. */}
+      {wide && normalizedQuery === '' && (trashCount > 0 || archivedFilter === 'trash') && (
+        <div className={clsx(css.trashFooter, css.wide)}>
+          <button
+            type="button"
+            className={clsx(css.trashFooterButton, archivedFilter === 'trash' && css.trashFooterActive)}
+            aria-pressed={archivedFilter === 'trash'}
+            onClick={() => { actions.setArchivedFilter(archivedFilter === 'trash' ? 'default' : 'trash') }}
+          >
+            <span className={css.trashFooterLeading}>
+              <IconTrashOutlineRegular size={14} />
+              <span>{t('trash.label')}</span>
+            </span>
+            {trashCount > 0 && <span className={css.trashCount}>{trashCount}</span>}
+          </button>
+        </div>
+      )}
 
       {workspaceActionRequest !== null && <WorkspaceDialogs key={`${workspaceActionRequest.action}/${workspaceActionRequest.workspaceId}`}
         request={workspaceActionRequest} workspaces={workspaces} renameWorkspace={renameWorkspace} deleteWorkspace={deleteWorkspace}

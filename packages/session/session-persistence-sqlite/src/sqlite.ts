@@ -105,6 +105,11 @@ interface PendingAppend {
 const metadata = z.object({ header: z.string(), event_count: z.number().int().nonnegative(), base_seq: z.number().int().nonnegative(),
   head_segment_id: z.number().int(), head_segment_uuid: z.string().transform(segmentId), inherited_count: z.number().int().nonnegative() })
 const sessionIdentityRow = z.object({ session_id: z.string().transform(sessionIdentity) })
+const orphanSegmentRow = z.object({
+  segment_id: z.number().int(),
+  parent_id: z.number().int().nullable(),
+  archive: z.string().nullable(),
+})
 const segmentFields = { segment_id: z.number().int(), segment_uuid: z.string().transform(segmentId),
   event_count: z.number().int().nonnegative() }
 const segmentRow = z.union([
@@ -1030,6 +1035,89 @@ export class SqliteStore {
       this.insertSession(db, storedHeader, head, inheritedCount, encoded)
     })
     await this.route(header.id)
+  }
+
+  /**
+   * Permanently delete one Session row and every Segment that becomes unreferenced.
+   * Shared ancestor Segments still referenced by other Sessions (such as forks) remain intact.
+   * @param id - Session identity to delete.
+   * @param signal - optional cancellation checked before deletion starts.
+   * @returns `true` if the Session existed in SQLite and was deleted, `false` when absent.
+   */
+  async delete(id: SessionId, signal?: AbortSignal): Promise<boolean> {
+    this.check(); signal?.throwIfAborted()
+    await this.writers.get(id)?.closeCompletion
+    this.check(); signal?.throwIfAborted()
+    if (this.writers.has(id) || this.creating.has(id) || this.pendingCreates.has(id)) {
+      throw new SessionAlreadyOwnedError(id)
+    }
+    if (!await this.exists()) return false
+    const db = await this.database()
+    this.check(); signal?.throwIfAborted()
+    const existing = this.row(db, id)
+    if (existing === undefined) return false
+
+    let lease: { release(): Promise<void> }
+    try {
+      const header = this.parseHeader(id, existing.header)
+      lease = await this.acquireWriteLease(header, false)
+    } catch (error: unknown) {
+      if (error instanceof SessionAlreadyOwnedError) throw error
+      const database = await realpath(this.path)
+      const directory = join(`${database}.session-locks`, createHash('sha256').update(id).digest('hex'))
+      lease = await SessionWriteLease.acquire(directory, id)
+    }
+
+    let coldArchives: string[] = []
+    let deleted = false
+    try {
+      this.check(); signal?.throwIfAborted()
+      if (this.writers.has(id) || this.creating.has(id) || this.pendingCreates.has(id)) {
+        throw new SessionAlreadyOwnedError(id)
+      }
+      await this.commit(db, () => {
+        this.check(); signal?.throwIfAborted()
+        const result = this.statement(db, 'store/delete-session').run(id)
+        if (Number(result.changes) === 0) return
+        deleted = true
+        const remaining = new Map(
+          this.statement(db, 'store/orphan-segments').all()
+            .map(raw => orphanSegmentRow.parse(raw))
+            .map(row => [row.segment_id, row] as const),
+        )
+        const ordered: Array<z.infer<typeof orphanSegmentRow>> = []
+        while (remaining.size > 0) {
+          const parents = new Set<number>()
+          for (const entry of remaining.values()) {
+            if (entry.parent_id !== null && remaining.has(entry.parent_id)) parents.add(entry.parent_id)
+          }
+          const leaves = [...remaining.values()].filter(entry => !parents.has(entry.segment_id))
+          if (leaves.length === 0) break
+          for (const leaf of leaves) {
+            ordered.push(leaf)
+            remaining.delete(leaf.segment_id)
+          }
+        }
+        const archives: string[] = []
+        for (const orphan of ordered) {
+          this.derived.deleteSegment(db, orphan.segment_id)
+          this.statement(db, 'store/delete-segment-events').run(orphan.segment_id)
+          this.statement(db, 'store/delete-segment-cold').run(orphan.segment_id)
+          this.statement(db, 'store/delete-segment-paths').run(orphan.segment_id)
+          this.statement(db, 'store/delete-segment').run(orphan.segment_id)
+          if (orphan.archive !== null) archives.push(orphan.archive)
+        }
+        this.chains.delete(id)
+        coldArchives = archives
+      })
+    } finally {
+      await lease.release()
+    }
+
+    for (const archive of coldArchives) {
+      await rm(join(this.archiveDirectory, archive), { force: true })
+    }
+    return deleted
   }
 
   /** Publish routing after a commit; the committed rows stay authoritative when publication fails. */

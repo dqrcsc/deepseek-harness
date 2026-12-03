@@ -22,6 +22,7 @@ export function sessionLinkState(id: SessionId, sessions: SessionListState, work
   if (workspaces.state === 'error') return 'unavailable'
   if (sessions.phase === 'pending' || workspaces.phase === 'pending') return 'loading'
   if (workspaces.archivedSessionIds.includes(id)) return 'archived'
+  if (workspaces.trashedSessionIds.includes(id)) return 'unavailable'
   if (!sessions.ids.includes(id)) return 'unavailable'
   return 'available'
 }

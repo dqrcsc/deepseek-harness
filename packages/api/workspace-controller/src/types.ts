@@ -149,12 +149,35 @@ export interface WorkspacePinValue {
   readonly pinnedSessionIds: readonly SessionId[]
 }
 
+/** Session requested for soft deletion into the registry-global trash set. */
+export interface WorkspaceTrashSessionRequest {
+  readonly sessionId: SessionId
+  /**
+   * Stop the Session's running work instead of refusing as `workspace/session-active`.
+   */
+  readonly stopActivity?: boolean
+}
+
+/** Session requested for restoration from the registry-global trash set. */
+export interface WorkspaceRestoreSessionRequest {
+  readonly sessionId: SessionId
+}
+
+/** Complete trash set (and companion archive/pin sets cleared by trashing) after a mutation. */
+export interface WorkspaceTrashValue {
+  readonly trashedSessionIds: readonly SessionId[]
+  readonly archivedSessionIds?: readonly SessionId[]
+  readonly pinnedSessionIds?: readonly SessionId[]
+}
+
 /** Complete reconnect baseline for Workspace browser state. */
 export interface WorkspaceBaseline {
   readonly items: readonly WorkspaceView[]
   readonly archivedSessionIds: readonly SessionId[]
   /** Registry-global pin set, most recently pinned first. */
   readonly pinnedSessionIds: readonly SessionId[]
+  /** Registry-global trash set in trash order. */
+  readonly trashedSessionIds: readonly SessionId[]
 }
 
 /**
@@ -169,6 +192,7 @@ export type WorkspaceFollowIncrement =
   | { readonly type: 'order'; readonly workspaceIds: readonly WorkspaceId[] }
   | { readonly type: 'archived'; readonly archivedSessionIds: readonly SessionId[] }
   | { readonly type: 'pinned'; readonly pinnedSessionIds: readonly SessionId[] }
+  | { readonly type: 'trashed'; readonly trashedSessionIds: readonly SessionId[] }
 
 /** Workspace state stream; every generation starts with exactly one baseline. */
 export type WorkspaceFollowFrame =

@@ -165,6 +165,12 @@ class TestPersistence extends SessionPersistence {
     return Promise.resolve({ header: structuredClone(entry.meta), revision: entryRevision(entry) })
   }
 
+  delete(id: SessionIdType): Promise<boolean> {
+    const existed = TestPersistence.entries.delete(id)
+    if (existed) this.ctx.emit('session-persistence/deleted', id)
+    return Promise.resolve(existed)
+  }
+
   list(options?: { signal?: AbortSignal }): Promise<readonly SessionPersistenceSnapshot[]> {
     TestPersistence.listCalls += 1
     TestPersistence.listSignals.push(options?.signal)

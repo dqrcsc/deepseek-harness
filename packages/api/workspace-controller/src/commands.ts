@@ -9,6 +9,7 @@ import {
   WorkspaceArchivedSessionPinError,
   WorkspaceMoveInvalidError,
   WorkspaceOrderInvalidError,
+  WorkspaceTrashedSessionError,
   WorkspaceUnknownSessionError,
 } from '@deepseek-ai/dsh-workspace'
 import { RemoteError, remoteErrorOf } from '@deepseek-ai/dsh-typert-protocol'
@@ -26,6 +27,9 @@ import type {
   WorkspacePinSessionRequest,
   WorkspacePinValue,
   WorkspaceRenameRequest,
+  WorkspaceRestoreSessionRequest,
+  WorkspaceTrashSessionRequest,
+  WorkspaceTrashValue,
   WorkspaceUnarchiveSessionRequest,
   WorkspaceUnpinSessionRequest,
   WorkspaceValue,
@@ -170,6 +174,9 @@ export class WorkspaceCommands {
       if (error instanceof WorkspaceUnknownSessionError) {
         throw new RemoteError('session/not-found', error.message, { sessionId: request.sessionId }, { cause: error })
       }
+      if (error instanceof WorkspaceTrashedSessionError) {
+        throw new RemoteError('gateway/bad-request', error.message, {}, { cause: error })
+      }
       if (error instanceof WorkspaceActiveSessionError) {
         throw new RemoteError(
           'workspace/session-active',
@@ -207,7 +214,7 @@ export class WorkspaceCommands {
       if (error instanceof WorkspaceUnknownSessionError) {
         throw new RemoteError('session/not-found', error.message, { sessionId: request.sessionId }, { cause: error })
       }
-      if (error instanceof WorkspaceArchivedSessionPinError) {
+      if (error instanceof WorkspaceArchivedSessionPinError || error instanceof WorkspaceTrashedSessionError) {
         throw new RemoteError('gateway/bad-request', error.message, {}, { cause: error })
       }
       throw error
@@ -225,6 +232,50 @@ export class WorkspaceCommands {
   async unpinSession(request: WorkspaceUnpinSessionRequest): Promise<WorkspacePinValue> {
     await this.ctx.workspaceRegistry.unpinSession(request.sessionId)
     return { pinnedSessionIds: [...this.ctx.workspaceRegistry.pinnedSessionIds] }
+  }
+
+  /**
+   * Move one known Session into the registry-global trash set. Without `stopActivity`
+   * an active Session is refused as `workspace/session-active`; with it, providers
+   * stop running work after durability.
+   * @param request - Session identity to move to trash and whether to stop its work.
+   * @returns the complete resulting trash, archive, and pin sets.
+   */
+  async trashSession(request: WorkspaceTrashSessionRequest): Promise<WorkspaceTrashValue> {
+    try {
+      await this.ctx.workspaceRegistry.trashSession(
+        request.sessionId,
+        request.stopActivity === true ? { stopActivity: true } : {},
+      )
+    } catch (error) {
+      if (error instanceof WorkspaceUnknownSessionError) {
+        throw new RemoteError('session/not-found', error.message, { sessionId: request.sessionId }, { cause: error })
+      }
+      if (error instanceof WorkspaceActiveSessionError) {
+        throw new RemoteError(
+          'workspace/session-active',
+          error.message,
+          { sessionId: request.sessionId, activity: error.activity },
+          { cause: error },
+        )
+      }
+      throw error
+    }
+    return {
+      trashedSessionIds: [...this.ctx.workspaceRegistry.trashedSessionIds],
+      archivedSessionIds: [...this.ctx.workspaceRegistry.archivedSessionIds],
+      pinnedSessionIds: [...this.ctx.workspaceRegistry.pinnedSessionIds],
+    }
+  }
+
+  /**
+   * Restore one Session from the registry-global trash set. Idempotent when not trashed.
+   * @param request - Session identity to restore.
+   * @returns the complete resulting trash set.
+   */
+  async restoreSession(request: WorkspaceRestoreSessionRequest): Promise<WorkspaceTrashValue> {
+    await this.ctx.workspaceRegistry.restoreSession(request.sessionId)
+    return { trashedSessionIds: [...this.ctx.workspaceRegistry.trashedSessionIds] }
   }
 
   private requireWorkspace(workspaceId: WorkspaceId): Workspace {

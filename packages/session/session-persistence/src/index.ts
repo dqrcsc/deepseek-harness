@@ -131,9 +131,24 @@ export interface SessionPersistenceListOptions {
   readonly signal?: AbortSignal
 }
 
+/** Options for {@link SessionPersistence.delete}. */
+export interface SessionPersistenceDeleteOptions {
+  /** Optional cancellation observed before backend deletion starts. */
+  readonly signal?: AbortSignal
+}
+
 declare module '@deepseek-ai/cordis' {
   interface Context {
     sessionPersistence: SessionPersistence
+  }
+
+  interface Events {
+    /**
+     * Emitted after a stored session is physically deleted from persistence.
+     * @param sessionId - Deleted session identity.
+     * @mode emit
+     */
+    'session-persistence/deleted'(sessionId: SessionId): void
   }
 }
 
@@ -231,6 +246,20 @@ export abstract class SessionPersistence extends Service {
    * @returns one snapshot per stored session.
    */
   abstract list(options?: SessionPersistenceListOptions): Promise<readonly SessionPersistenceSnapshot[]>
+
+  /**
+   * Permanently delete one stored session and its durable artifacts.
+   *
+   * Rejects with {@link SessionAlreadyOwnedError} when an active writer holds
+   * the session (in this process or another). Returns `false` idempotently when
+   * no stored session exists for `id`. Emits `session-persistence/deleted`
+   * after removing an existing session.
+   * @param id - the stored session to delete.
+   * @param options - optional cancellation observed before deletion starts.
+   * @returns `true` if a stored session was deleted, `false` if absent.
+   * @throws {SessionAlreadyOwnedError} when ownership is held by an active writer.
+   */
+  abstract delete(id: SessionId, options?: SessionPersistenceDeleteOptions): Promise<boolean>
 }
 
 export default SessionPersistence

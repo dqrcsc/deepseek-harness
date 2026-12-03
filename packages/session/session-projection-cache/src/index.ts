@@ -386,6 +386,22 @@ export class SessionProjectionCache extends Service {
     }
   }
 
+  /**
+   * Delete one session's persisted projection cache record and clear any pending dirty state.
+   * Safe to call when no record exists for `id`.
+   * @param id - the session identity to remove from the cache.
+   * @returns resolution once the durable deletion settles.
+   */
+  async delete(id: SessionId): Promise<void> {
+    for (const [session] of this.dirty) {
+      if (session.id === id) {
+        this.markClean(session)
+        this.dirty.delete(session)
+      }
+    }
+    await this.requireTable().delete(id)
+  }
+
   /** Replace one session's stored record with its log identity and a detached snapshot of `rows`. */
   private async put(id: SessionId, identity: CheckpointIdentity, rows: ProjectionCheckpoint): Promise<void> {
     const detached = snapshotJsonValue(rows)

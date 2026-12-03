@@ -323,6 +323,10 @@ export type WorkspaceBrowserInjected = {
   requestSessionRename: (sessionId: SessionId, currentTitle: string) => void
   /** Tell the user an archived row cannot be opened (a click on it). */
   notifyArchivedNotOpenable: () => void
+  /** Tell the user a trashed row cannot be opened (a click on it). */
+  notifyTrashedNotOpenable: () => void
+  /** Open the confirmation dialog to permanently empty all sessions in Trash. */
+  requestEmptyTrash: (count: number) => void
   /** Rename a Host Workspace (rejects on name conflict; resolves on durability). */
   renameWorkspace: (workspaceId: WorkspaceId, title: string) => Promise<void>
   /** Delete only a Host Workspace registration; directory and Session logs remain. */
@@ -357,6 +361,13 @@ export type SessionRowActionProps<Injected extends object = object> =
 export type RowToast =
   | { kind: 'archived'; sessionId: SessionId; message?: string; tone?: 'success' | 'warning' }
   | { kind: 'stoppedAndArchived'; sessionId: SessionId; message?: string; tone?: 'success' | 'warning' }
+  | { kind: 'trashed'; sessionId: SessionId }
+  | { kind: 'stoppedAndTrashed'; sessionId: SessionId }
+  | { kind: 'trashedNotOpenable' }
+  | { kind: 'trashFailed' }
+  | { kind: 'restoreFailed' }
+  | { kind: 'sessionDeleted' }
+  | { kind: 'trashEmptied'; deletedCount: number; failedCount: number }
   | { kind: 'readingFailed' }
   | { kind: 'sessionIdCopied' }
   | { kind: 'sessionIdCopyFailed' }
@@ -388,6 +399,8 @@ export interface PinSessionInjected {
     pinned: HostObservable<ReadonlySet<SessionId>>
     /** Archived Session ids (pin does not apply to an archived row). */
     archived: HostObservable<ReadonlySet<SessionId>>
+    /** Trashed Session ids (pin does not apply to a trashed row). */
+    trashed: HostObservable<ReadonlySet<SessionId>>
   }
   /** Pin a Session; on success it leads its accounts' saved orders, on failure the notice says so. */
   pinSession: (sessionId: SessionId) => void
@@ -405,6 +418,8 @@ export interface ArchiveSessionInjected {
   hooks: {
     /** Archived Session ids. */
     archived: HostObservable<ReadonlySet<SessionId>>
+    /** Trashed Session ids (archive does not apply to a trashed row). */
+    trashed: HostObservable<ReadonlySet<SessionId>>
   }
   /**
    * Archive a Session into the registry-global set: the row keeps its
@@ -418,12 +433,28 @@ export interface ArchiveSessionInjected {
   unarchiveSession: (sessionId: SessionId) => void
 }
 
+/** Trash and permanent-delete action share for menus and Trash-view row buttons. */
+export interface TrashSessionInjected {
+  hooks: {
+    /** Trashed Session ids. */
+    trashed: HostObservable<ReadonlySet<SessionId>>
+  }
+  /** Move a Session to Trash, opening stop confirmation if active work exists. */
+  trashSession: (sessionId: SessionId) => void
+  /** Restore a Session from Trash back to normal visibility. */
+  restoreSession: (sessionId: SessionId) => void
+  /** Open the destructive confirmation dialog to permanently delete a trashed Session. */
+  requestDeleteSession: (sessionId: SessionId, displayTitle: string) => void
+}
+
 /**
- * A stop-and-archive confirmation the archive action asked for: the Host
- * refused the plain archive because this work still runs.
+ * A stop-and-archive or stop-and-trash confirmation: the Host refused the
+ * plain request because this work still runs.
  */
 export interface SessionArchiveConfirmRequest {
-  /** Session to stop and archive. */
+  /** Whether the user is archiving or moving to Trash. Defaults to `'archive'`. */
+  mode?: 'archive' | 'trash'
+  /** Session to stop and archive/trash. */
   sessionId: SessionId
   /** The row's display title, named in the dialog. */
   displayTitle: string
@@ -432,8 +463,8 @@ export interface SessionArchiveConfirmRequest {
 }
 
 /**
- * Stop-and-archive dialog share: the pending confirmation, its settlement,
- * and the archive hop that asks the Host to stop the work first.
+ * Stop-and-archive / stop-and-trash dialog share: the pending confirmation, its
+ * settlement, and the Host stop-and-commit hops.
  */
 export interface SessionArchiveConfirmInjected {
   hooks: {
@@ -448,6 +479,30 @@ export interface SessionArchiveConfirmInjected {
    * raises the stopped-and-archived notice.
    */
   stopAndArchiveSession: (sessionId: SessionId) => Promise<void>
+  /**
+   * Move a Session to Trash after the Host stops its running work; resolves once
+   * the trash set is durable and raises the stopped-and-trashed notice.
+   */
+  stopAndTrashSession: (sessionId: SessionId) => Promise<void>
+}
+
+/** Permanent deletion confirmation request (single trashed Session or Empty Trash). */
+export type SessionDeleteConfirmRequest =
+  | { readonly mode: 'single'; readonly sessionId: SessionId; readonly displayTitle: string }
+  | { readonly mode: 'empty'; readonly count: number }
+
+/** Permanent delete / Empty Trash confirmation dialog share. */
+export interface SessionDeleteDialogInjected {
+  hooks: {
+    /** The pending delete confirmation request, or null. */
+    deleteRequest: HostObservable<SessionDeleteConfirmRequest | null>
+  }
+  /** Dismiss or complete the confirmation dialog. */
+  settleSessionDelete: () => void
+  /** Permanently delete one trashed Session. */
+  deleteSession: (sessionId: SessionId) => Promise<void>
+  /** Permanently delete every Session currently in Trash. */
+  emptyTrash: () => Promise<void>
 }
 
 /** Fork action share. */
@@ -504,9 +559,20 @@ export interface RowToastActions {
   undoArchive: (sessionId: SessionId) => void
   /** Switch the archived filter to "show" so the archived row is back in view. */
   showArchived: () => void
+  /** Undo moving a Session to Trash from its notice. */
+  undoTrash: (sessionId: SessionId) => void
+  /** Switch to the Trash view from the moved-to-trash notice. */
+  showTrash: () => void
   /** Open the fork source without retrying the fork. */
   openForkSource: (sessionId: SessionId) => void
 }
+
+/** Props of the permanent-delete / empty-trash confirmation dialog in `shell.overlay`. */
+export type SessionDeleteDialogProps =
+  PropsRuntime<'shell.overlay'>
+  & PropsLocale<'workspace'>
+  & Omit<SessionDeleteDialogInjected, 'hooks'>
+  & PropsHooks<SessionDeleteDialogInjected['hooks']>
 
 /** Props of the rename dialog entry in `shell.overlay`. */
 export type SessionRenameDialogProps =

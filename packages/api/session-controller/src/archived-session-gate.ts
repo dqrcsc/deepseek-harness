@@ -45,14 +45,16 @@ export const ArchivedSessionGate: Plugin.Object<void> = {
  */
 export function underArchivedSession(ctx: Context, agent: Agent): boolean {
   const archived = ctx.workspaceRegistry.archivedSessionIds
+  const trashed = ctx.workspaceRegistry.trashedSessionIds
+  const gated = (id: SessionId): boolean => archived.includes(id) || trashed.includes(id)
   let header = agent.session.header
   const visited = new Set<SessionId>()
   while (!visited.has(header.id)) {
-    if (archived.includes(header.id)) return true
+    if (gated(header.id)) return true
     visited.add(header.id)
     if (header.origin !== 'subagent' || header.parentSession === undefined) return false
     const parent = ctx.sessions.get(header.parentSession)
-    if (parent === undefined) return archived.includes(header.parentSession)
+    if (parent === undefined) return gated(header.parentSession)
     header = parent.header
   }
   return false

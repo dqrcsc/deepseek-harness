@@ -104,9 +104,11 @@ export async function listSessions(
     headers = workspace.getSessionHeaders()
   }
   const archived = new Set(ctx.workspaceRegistry.archivedSessionIds)
+  const trashed = new Set(ctx.workspaceRegistry.trashedSessionIds)
   const items: Array<Omit<SessionListItem, 'updated_at'> & { updatedAt: number }> = []
   for (const header of headers) {
     if (header.origin === 'subagent') continue
+    if (trashed.has(header.id)) continue
     if (archived.has(header.id) !== (input.archived ?? false)) continue
     const metadata = readListMetadata(ctx, header)
     items.push({

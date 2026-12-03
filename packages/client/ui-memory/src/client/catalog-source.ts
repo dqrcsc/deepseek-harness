@@ -147,6 +147,7 @@ export function isSessionAvailable(
   if (workspaces.state === 'error') return false
   if (sessions.phase === 'pending' || workspaces.phase === 'pending') return false
   if (workspaces.archivedSessionIds.includes(id)) return false
+  if (workspaces.trashedSessionIds.includes(id)) return false
   return sessions.ids.includes(id)
 }
 

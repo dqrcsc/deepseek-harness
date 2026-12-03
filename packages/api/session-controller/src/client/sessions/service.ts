@@ -517,6 +517,21 @@ export class ClientSessions implements ISessions {
     return childId
   }
 
+  async delete(sessionId: SessionId): Promise<readonly SessionId[]> {
+    const result = await this.manager.deleteSession(sessionId)
+    if (!result.ok) throw new Error(`session delete failed: ${result.error.code}: ${result.error.message}`)
+    return result.value.deletedSessionIds
+  }
+
+  async emptyTrash(): Promise<{
+    readonly deletedSessionIds: readonly SessionId[]
+    readonly failed: readonly { readonly sessionId: SessionId; readonly code: string; readonly message: string }[]
+  }> {
+    const result = await this.manager.emptyTrash()
+    if (!result.ok) throw new Error(`session emptyTrash failed: ${result.error.code}: ${result.error.message}`)
+    return result.value
+  }
+
   /**
    * Borrow an already-retained Agent-scoped Context.
    * @param id - session id (the agent identity — 1:1 same axis).

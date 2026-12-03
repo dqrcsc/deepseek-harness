@@ -25,6 +25,9 @@ import type {
   WorkspacePinSessionRequest,
   WorkspacePinValue,
   WorkspaceRenameRequest,
+  WorkspaceRestoreSessionRequest,
+  WorkspaceTrashSessionRequest,
+  WorkspaceTrashValue,
   WorkspaceUnarchiveSessionRequest,
   WorkspaceUnpinSessionRequest,
   WorkspaceValue,
@@ -192,6 +195,26 @@ export class WorkspaceController extends TypertRemoteService {
   }
 
   /**
+   * Move one known Session into the registry-global trash set.
+   * @param request - Session identity to move to trash and whether to stop its work.
+   * @returns the complete resulting trash, archive, and pin sets.
+   */
+  @Remote('trashSession')
+  trashSession(request: WorkspaceTrashSessionRequest): Promise<WorkspaceTrashValue> {
+    return this.commands.trashSession(request)
+  }
+
+  /**
+   * Restore one Session from the registry-global trash set.
+   * @param request - Session identity to restore.
+   * @returns the complete resulting trash set.
+   */
+  @Remote('restoreSession')
+  restoreSession(request: WorkspaceRestoreSessionRequest): Promise<WorkspaceTrashValue> {
+    return this.commands.restoreSession(request)
+  }
+
+  /**
    * Stream a complete Workspace baseline followed by ordered increments. A
    * non-owner receives only the Workspaces and Sessions `allows()` admits.
    * When a delivered Workspace is no longer admitted at its next change or
@@ -219,6 +242,7 @@ export class WorkspaceController extends TypertRemoteService {
         items: items.map(item => ({ ...item, sessionIds: sessions(item.sessionIds) })),
         archivedSessionIds: sessions(value.archivedSessionIds),
         pinnedSessionIds: sessions(value.pinnedSessionIds),
+        trashedSessionIds: sessions(value.trashedSessionIds),
       }
     }
     for await (const frame of this.feed.follow(signal)) {
@@ -251,6 +275,9 @@ export class WorkspaceController extends TypertRemoteService {
           break
         case 'pinned':
           yield { type: 'pinned', pinnedSessionIds: sessions(frame.pinnedSessionIds) }
+          break
+        case 'trashed':
+          yield { type: 'trashed', trashedSessionIds: sessions(frame.trashedSessionIds) }
           break
         /* v8 ignore next -- closed follow-frame union. */
         default:

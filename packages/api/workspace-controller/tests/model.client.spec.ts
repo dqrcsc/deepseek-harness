@@ -16,6 +16,9 @@ import type {
   WorkspacePinSessionRequest,
   WorkspacePinValue,
   WorkspaceRenameRequest,
+  WorkspaceRestoreSessionRequest,
+  WorkspaceTrashSessionRequest,
+  WorkspaceTrashValue,
   WorkspaceUnarchiveSessionRequest,
   WorkspaceUnpinSessionRequest,
   WorkspaceValue,
@@ -102,6 +105,14 @@ class FakeWorkspaceRemote implements WorkspaceRemote {
     _request: WorkspaceUnpinSessionRequest,
   ) => Promise<RemoteResult<WorkspacePinValue>> = () =>
     Promise.resolve(remoteOk({ pinnedSessionIds: [] }))
+  onTrashSession: (
+    request: WorkspaceTrashSessionRequest,
+  ) => Promise<RemoteResult<WorkspaceTrashValue>> = request =>
+    Promise.resolve(remoteOk({ trashedSessionIds: [request.sessionId] }))
+  onRestoreSession: (
+    _request: WorkspaceRestoreSessionRequest,
+  ) => Promise<RemoteResult<WorkspaceTrashValue>> = () =>
+    Promise.resolve(remoteOk({ trashedSessionIds: [] }))
 
   create(request: WorkspaceCreateRequest): Promise<RemoteResult<WorkspaceCreateValue>> {
     this.record('create', request)
@@ -148,6 +159,16 @@ class FakeWorkspaceRemote implements WorkspaceRemote {
     return this.onUnpinSession(request)
   }
 
+  trashSession(request: WorkspaceTrashSessionRequest): Promise<RemoteResult<WorkspaceTrashValue>> {
+    this.record('trashSession', request)
+    return this.onTrashSession(request)
+  }
+
+  restoreSession(request: WorkspaceRestoreSessionRequest): Promise<RemoteResult<WorkspaceTrashValue>> {
+    this.record('restoreSession', request)
+    return this.onRestoreSession(request)
+  }
+
   follow(_signal?: AbortSignal): RemoteStreamHandle<WorkspaceFollowFrame, never> {
     return streamHandle<WorkspaceFollowFrame>((async function* () {})())
   }
@@ -166,8 +187,9 @@ function baseline(
   items: readonly WorkspaceView[] = [],
   archivedSessionIds: readonly SessionId[] = [],
   pinnedSessionIds: readonly SessionId[] = [],
+  trashedSessionIds: readonly SessionId[] = [],
 ): void {
-  model.replaceBaseline({ items, archivedSessionIds, pinnedSessionIds })
+  model.replaceBaseline({ items, archivedSessionIds, pinnedSessionIds, trashedSessionIds })
 }
 
 describe('ClientWorkspaceModel', () => {

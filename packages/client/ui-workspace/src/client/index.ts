@@ -25,7 +25,7 @@ import type { WorkspaceNavigationConfig } from '../types.ts'
 import type { RemoteHostFacts } from '@deepseek-ai/dsh-api-remotes/client'
 import type { ISessions, SessionForkError } from '@deepseek-ai/dsh-api-session-controller/client'
 import type {
-  IWorkspaces, SessionActivity, WorkspaceArchiveError, WorkspaceId, WorkspaceSnapshot,
+  IWorkspaces, SessionActivity, WorkspaceArchiveError, WorkspaceId, WorkspaceSnapshot, WorkspaceTrashError,
 } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type { RemoteEndpoint } from '@deepseek-ai/dsh-api-remote-access/client'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
@@ -47,7 +47,9 @@ import type {} from '@deepseek-ai/dsh-client-ui-session-status/client'
 import {
   type ArchiveSessionInjected, type DirectoryFlowSlotName, type ForkSessionInjected, menuOpenStateFactory, type PinSessionInjected,
   type SessionArchiveConfirmInjected, type SessionArchiveConfirmRequest,
+  type SessionDeleteConfirmRequest, type SessionDeleteDialogInjected,
   type RenameSessionInjected, type RowToast, type RowToastInjected, type RowToastState, type SessionRenameDialogInjected,
+  type TrashSessionInjected,
   type WorkspaceActionRequest, type SessionIdInjected, type WorkspaceBrowserInjected, type WorkspacePickerInjected,
 } from './contract/slots.ts'
 import { createWorkspaceShortcutControls, installWorkspaceShortcuts } from './shortcuts.ts'
@@ -60,6 +62,7 @@ import { registerSessionMenus } from './session-actions/context-menus.tsx'
 import { PinSessionRowButton } from './session-actions/PinSession.tsx'
 import { SessionRenameDialog } from './session-actions/RenameSession.tsx'
 import { RowActionToast } from './session-actions/RowActionToast.tsx'
+import { SessionDeleteDialog, TrashSessionRowButton } from './session-actions/TrashSession.tsx'
 import { registerToasts } from './toast/register.ts'
 import { WorkspacePicker, WorkspacePickerFactory } from './WorkspacePicker.tsx'
 import { en, ja, es, fr, de, ru, pt, zh, type WorkspaceKey } from './locales.ts'
@@ -206,6 +209,7 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
   // Registry-global sets as Sets, rebuilt only when the Workspace snapshot changes.
   const pinnedSet = derive(workspaces.list, snapshot => new Set<SessionId>(snapshot.pinnedSessionIds))
   const archivedSet = derive(workspaces.list, snapshot => new Set<SessionId>(snapshot.archivedSessionIds))
+  const trashedSet = derive(workspaces.list, snapshot => new Set<SessionId>(snapshot.trashedSessionIds))
   const markSession = (sessionId: SessionId, unread: boolean): void => {
     ctx.uiSession.sessionStatus.mark(sessionId, unread).catch(() => { notify({ kind: 'readingFailed' }) })
   }
@@ -215,10 +219,17 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
   // its bound hook.
   const renameRequest = derive(shortcutControls.state, state => state.renameTarget)
   const archiveRequest = createSnapshotStore<SessionArchiveConfirmRequest | null>(null)
+  const deleteRequest = createSnapshotStore<SessionDeleteConfirmRequest | null>(null)
   const requestSessionRename = shortcutControls.rename
   const unarchiveSession = (sessionId: SessionId): void => {
     uiWorkspace.unarchiveSession(sessionId).catch((reason: unknown) => {
       console.warn('session unarchive rejected:', reason)
+    })
+  }
+  const restoreSession = (sessionId: SessionId): void => {
+    uiWorkspace.restoreSession(sessionId).catch((reason: unknown) => {
+      console.warn('session restore rejected:', reason)
+      notify({ kind: 'restoreFailed' })
     })
   }
   const renameSession: SessionRenameDialogInjected['renameSession'] = async (sessionId, title) => {
@@ -230,7 +241,7 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
     if (!result.ok) throw new Error(result.error.message)
   }
   const pinInjected = (): PinSessionInjected => ({
-    hooks: { pinned: pinnedSet, archived: archivedSet },
+    hooks: { pinned: pinnedSet, archived: archivedSet, trashed: trashedSet },
     // Pin failures surface as a notice: nothing else on the surface moves, so
     // a silent failure would read as a dead action.
     pinSession: (sessionId) => {
@@ -256,7 +267,7 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
     notify({ kind, sessionId, ...message === undefined ? {} : { message: message.text, tone: message.tone } })
   }
   const archiveInjected = (): ArchiveSessionInjected => ({
-    hooks: { archived: archivedSet },
+    hooks: { archived: archivedSet, trashed: trashedSet },
     // Archive preserves the log and the account position, so a quiet Session
     // needs no confirmation; the notice offers undo and the archived filter.
     // The Host's refusal for running work is the one case that asks first:
@@ -269,10 +280,31 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
           return
         }
         const displayTitle = sessions.list.getSnapshot().byId[sessionId]?.displayTitle ?? sessionId
-        archiveRequest.set({ sessionId, displayTitle, activity })
+        archiveRequest.set({ mode: 'archive', sessionId, displayTitle, activity })
       })
     },
     unarchiveSession,
+  })
+  const trashInjected = (): TrashSessionInjected => ({
+    hooks: { trashed: trashedSet },
+    trashSession: (sessionId) => {
+      uiWorkspace.trashSession(sessionId).then(() => {
+        notify({ kind: 'trashed', sessionId })
+      }).catch((reason: unknown) => {
+        const activity = activeSessionRefusal(reason)
+        if (activity === undefined) {
+          console.warn('session trash rejected:', reason)
+          notify({ kind: 'trashFailed' })
+          return
+        }
+        const displayTitle = sessions.list.getSnapshot().byId[sessionId]?.displayTitle ?? sessionId
+        archiveRequest.set({ mode: 'trash', sessionId, displayTitle, activity })
+      })
+    },
+    restoreSession,
+    requestDeleteSession: (sessionId, displayTitle) => {
+      deleteRequest.set({ mode: 'single', sessionId, displayTitle })
+    },
   })
   installWorkspaceShortcuts(ctx, uiWorkspace, shortcutControls, archiveInjected().archiveSession,
     (reason) => { notify({ kind: 'shortcutForkFailed', reason }) }, markSession)
@@ -282,6 +314,26 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
     stopAndArchiveSession: async (sessionId) => {
       await uiWorkspace.archiveSession(sessionId, { stopActivity: true })
       await archiveNotice(sessionId, 'stoppedAndArchived')
+    },
+    stopAndTrashSession: async (sessionId) => {
+      await uiWorkspace.trashSession(sessionId, { stopActivity: true })
+      notify({ kind: 'stoppedAndTrashed', sessionId })
+    },
+  })
+  const deleteDialogInjected = (): SessionDeleteDialogInjected => ({
+    hooks: { deleteRequest },
+    settleSessionDelete: () => { deleteRequest.set(null) },
+    deleteSession: async (sessionId) => {
+      await uiWorkspace.deleteSession(sessionId)
+      notify({ kind: 'sessionDeleted' })
+    },
+    emptyTrash: async () => {
+      const result = await uiWorkspace.emptyTrash()
+      notify({
+        kind: 'trashEmptied',
+        deletedCount: result.deletedSessionIds.length,
+        failedCount: result.failed.length,
+      })
     },
   })
   const forkInjected = (): ForkSessionInjected => ({
@@ -311,8 +363,15 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
   const toastActions = {
     undoArchive: unarchiveSession,
     showArchived: () => { viewInstance.actions.setArchivedFilter('show') },
+    undoTrash: restoreSession,
+    showTrash: () => { viewInstance.actions.setArchivedFilter('trash') },
     openForkSource: (sessionId: SessionId) => {
-      if (workspaces.list.getSnapshot().archivedSessionIds.includes(sessionId)) {
+      const snapshot = workspaces.list.getSnapshot()
+      if (snapshot.trashedSessionIds.includes(sessionId)) {
+        notify({ kind: 'trashedNotOpenable' })
+        return
+      }
+      if (snapshot.archivedSessionIds.includes(sessionId)) {
         notify({ kind: 'archivedNotOpenable' })
         return
       }
@@ -360,6 +419,8 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
     searchResultLimit: sessions.searchResultLimit,
     requestSessionRename,
     notifyArchivedNotOpenable: () => { notify({ kind: 'archivedNotOpenable' }) },
+    notifyTrashedNotOpenable: () => { notify({ kind: 'trashedNotOpenable' }) },
+    requestEmptyTrash: (count) => { deleteRequest.set({ mode: 'empty', count }) },
     renameWorkspace: async (workspaceId, title) => { await workspaces.rename(workspaceId, title) },
     deleteWorkspace: async (workspaceId) => { await workspaces.delete(workspaceId) },
     insertWorkspaceBefore: async (workspaceId, beforeWorkspaceId) => {
@@ -403,11 +464,12 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
     } },
   }, SessionMenu))
   registerSessionMenus(ctx, {
-    ...pinInjected(), ...archiveInjected(), ...renameInjected(), ...forkInjected(), ...sessionIdInjected(),
+    ...pinInjected(), ...archiveInjected(), ...trashInjected(), ...renameInjected(), ...forkInjected(), ...sessionIdInjected(),
     markSession,
   })
   ctx.slots.inject('sidebar.workspaces.session.row.action', function* () {
     yield ctx.slots.register({ name: 'sidebar.workspaces.session.row.action', id: 'archive', order: 100, locale: NS, inject: archiveInjected }, ArchiveSessionRowButton)
+    yield ctx.slots.register({ name: 'sidebar.workspaces.session.row.action', id: 'trash', order: 150, locale: NS, inject: trashInjected }, TrashSessionRowButton)
     yield ctx.slots.register({ name: 'sidebar.workspaces.session.row.action', id: 'pin', order: 200, locale: NS, inject: pinInjected }, PinSessionRowButton)
   })
   // The surfaces the actions raise live in the frame-wide layer: they must
@@ -419,6 +481,9 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
     yield ctx.slots.register({
       name: 'shell.overlay', id: 'workspace.session-archive', locale: NS, inject: archiveConfirmInjected,
     }, SessionArchiveConfirmDialog)
+    yield ctx.slots.register({
+      name: 'shell.overlay', id: 'workspace.session-delete', locale: NS, inject: deleteDialogInjected,
+    }, SessionDeleteDialog)
     yield ctx.slots.register({
       name: 'shell.overlay', id: 'workspace.row-toast', inject: rowToastInjected,
       children: { 'workspace.toast': { kind: 'keyed', scope: 'root' } },
@@ -450,7 +515,8 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
  * bundles do not share error-class identity.
  */
 function activeSessionRefusal(reason: unknown): readonly SessionActivity[] | undefined {
-  if (!(reason instanceof Error) || reason.name !== 'WorkspaceArchiveError') return undefined
-  const { rpcError } = reason as WorkspaceArchiveError
+  if (!(reason instanceof Error)
+    || (reason.name !== 'WorkspaceArchiveError' && reason.name !== 'WorkspaceTrashError')) return undefined
+  const { rpcError } = reason as WorkspaceArchiveError | WorkspaceTrashError
   return rpcError.code === 'workspace/session-active' ? rpcError.details.activity : undefined
 }

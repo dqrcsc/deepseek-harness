@@ -6,30 +6,31 @@ import clsx from 'clsx'
 import type { PinSessionInjected, SessionRowActionProps } from '../contract/slots.ts'
 import css from '../rows/Rows.module.css'
 
-type PinState = Pick<SessionRowActionProps<PinSessionInjected>, 'sessionId' | 'usePinned' | 'useArchived' | 'useSessionAccess'>
+type PinState = Pick<SessionRowActionProps<PinSessionInjected>, 'sessionId' | 'usePinned' | 'useArchived' | 'useTrashed' | 'useSessionAccess'>
 
-/** The row's pin and archive membership, one Set lookup each, and whether its access allows the toggle. */
-function usePinState({ sessionId, usePinned, useArchived, useSessionAccess }: PinState) {
+/** The row's pin, archive, and trash membership, one Set lookup each, and whether its access allows the toggle. */
+function usePinState({ sessionId, usePinned, useArchived, useTrashed, useSessionAccess }: PinState) {
   const pinned = usePinned(set => set.has(sessionId))
   return {
     pinned,
     archived: useArchived(archived => archived.has(sessionId)),
+    trashed: useTrashed(trashed => trashed.has(sessionId)),
     allowed: useSessionAccess(sessionId, pinned ? 'workspace/unpinSession' : 'workspace/pinSession'),
   }
 }
 
 /**
  * Hover button (order 200), also visible without hover when pinned; absent on
- * archived rows and while the Session's access snapshot excludes that toggle.
+ * archived or trashed rows and while the Session's access snapshot excludes that toggle.
  * The button is the entry's root element so hoverless rows can show Unpin
  * without revealing other quick actions.
  * @param props - owner share, the access Hook, and the pin share.
- * @returns the button, or null for an archived or refused Session.
+ * @returns the button, or null for an archived, trashed, or refused Session.
  */
 export function PinSessionRowButton(props: SessionRowActionProps<PinSessionInjected>) {
   const { sessionId, pinSession, unpinSession, t } = props
-  const { pinned, archived, allowed } = usePinState(props)
-  if (archived || !allowed) return null
+  const { pinned, archived, trashed, allowed } = usePinState(props)
+  if (archived || trashed || !allowed) return null
   return (
     <Tooltip label={t(pinned ? 'actions.unpin' : 'actions.pin')} side="bottom" align="end" delayMs={500} portal>
       <button

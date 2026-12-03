@@ -50,24 +50,25 @@ export class WorkspaceUnknownSessionError extends Error {
    * @param sessionId - The unknown session id.
    * @param verb - The registry operation that named the session.
    */
-  constructor(readonly sessionId: SessionId, verb: 'archive' | 'pin') {
+  constructor(readonly sessionId: SessionId, verb: 'archive' | 'pin' | 'trash') {
     super(`cannot ${verb} session '${sessionId}': live sessions and session persistence hold no such session`)
     this.name = 'WorkspaceUnknownSessionError'
   }
 }
 
 /**
- * An archiveSession request named a session that at least one
+ * An archiveSession or trashSession request named a session that at least one
  * `workspace/session-activity` listener reported active. Nothing was written;
- * `activity` names what must stop before the session can be archived.
+ * `activity` names what must stop before the session can be archived or trashed.
  */
 export class WorkspaceActiveSessionError extends Error {
   /**
    * @param sessionId - The active session id.
    * @param activity - The reported activity, in listener order.
+   * @param verb - The registry operation that was refused.
    */
-  constructor(readonly sessionId: SessionId, readonly activity: readonly SessionActivity[]) {
-    super(`cannot archive session '${sessionId}': the session is active (${activity.map(entry => entry.kind).join(', ')})`)
+  constructor(readonly sessionId: SessionId, readonly activity: readonly SessionActivity[], verb: 'archive' | 'trash' = 'archive') {
+    super(`cannot ${verb} session '${sessionId}': the session is active (${activity.map(entry => entry.kind).join(', ')})`)
     this.name = 'WorkspaceActiveSessionError'
   }
 }
@@ -80,6 +81,18 @@ export class WorkspaceArchivedSessionPinError extends Error {
   constructor(readonly sessionId: SessionId) {
     super(`cannot pin session '${sessionId}': the session is archived`)
     this.name = 'WorkspaceArchivedSessionPinError'
+  }
+}
+
+/** A pinSession or archiveSession request named a session currently in the trash set. */
+export class WorkspaceTrashedSessionError extends Error {
+  /**
+   * @param sessionId - The trashed session id.
+   * @param verb - The registry operation that was refused.
+   */
+  constructor(readonly sessionId: SessionId, verb: 'pin' | 'archive') {
+    super(`cannot ${verb} session '${sessionId}': the session is in trash`)
+    this.name = 'WorkspaceTrashedSessionError'
   }
 }
 
@@ -162,6 +175,13 @@ declare module '@deepseek-ai/cordis' {
      * @mode parallel
      */
     'workspace/session-unarchiving'(request: SessionActivityRequest): Promise<void> | void
+    /**
+     * Release any resident runtime handles or activations owned for a Session about to be
+     * permanently deleted from persistence.
+     * @param request - Session about to be permanently deleted.
+     * @mode parallel
+     */
+    'workspace/session-deleting'(request: SessionActivityRequest): Promise<void> | void
   }
 }
 
@@ -286,7 +306,7 @@ export class WorkspaceRegistry extends Service {
       if (state.defaultWorkspaceId !== undefined) return this.entities.get(state.defaultWorkspaceId)
       const sessions = this.ctx.get('sessions')
       if (sessions === undefined) throw new Error('default Workspace initialization requires the Session store')
-      if (state.workspaceIds.length > 0 || state.archivedSessionIds.length > 0
+      if (state.workspaceIds.length > 0 || state.archivedSessionIds.length > 0 || state.trashedSessionIds.length > 0
         || sessions.list().length > 0 || (await this.listStoredHeaders()).length > 0) return undefined
 
       const path = await resolveDirectory()
@@ -392,6 +412,9 @@ export class WorkspaceRegistry extends Service {
       // The chain slot serializes against every other registry write, so this
       // check-then-write pair cannot interleave with another archive.
       if (this.requireState().archivedSessionIds.includes(sessionId)) return
+      if (this.requireState().trashedSessionIds.includes(sessionId)) {
+        throw new WorkspaceTrashedSessionError(sessionId, 'archive')
+      }
       if (!(await this.sessionKnown(sessionId))) {
         throw new WorkspaceUnknownSessionError(sessionId, 'archive')
       }
@@ -464,6 +487,9 @@ export class WorkspaceRegistry extends Service {
       if (this.requireState().archivedSessionIds.includes(sessionId)) {
         throw new WorkspaceArchivedSessionPinError(sessionId)
       }
+      if (this.requireState().trashedSessionIds.includes(sessionId)) {
+        throw new WorkspaceTrashedSessionError(sessionId, 'pin')
+      }
       if (!(await this.sessionKnown(sessionId))) {
         throw new WorkspaceUnknownSessionError(sessionId, 'pin')
       }
@@ -493,6 +519,96 @@ export class WorkspaceRegistry extends Service {
         ...state,
         pinnedSessionIds: state.pinnedSessionIds.filter(id => id !== sessionId),
       })
+    })
+  }
+
+  /**
+   * The registry-global trash set: soft-deleted sessions hidden from normal and
+   * archived views until restored or permanently deleted. Trashing preserves
+   * workspace accounting so restoring returns the session to its prior slot.
+   * @returns the trashed session ids in trash order.
+   */
+  get trashedSessionIds(): readonly SessionId[] {
+    return this.requireState().trashedSessionIds
+  }
+
+  /**
+   * Move one known session into the registry-global trash set.
+   * Without `stopActivity` an active session rejects with {@link WorkspaceActiveSessionError};
+   * with `stopActivity: true`, running work is requested to stop after the trash set is durable.
+   * Trashing removes the session from both `pinnedSessionIds` and `archivedSessionIds` in the
+   * same durable write while preserving its workspace `sessionIds` slot.
+   * @param sessionId - The session to move to trash.
+   * @param options - Whether running work is stopped instead of refusing.
+   * @returns resolution after durability and any stop requests.
+   */
+  trashSession(sessionId: SessionId, options: ArchiveSessionOptions = {}): Promise<void> {
+    return this.enqueueOperation(async () => {
+      if (this.requireState().trashedSessionIds.includes(sessionId)) return
+      if (!(await this.sessionKnown(sessionId))) {
+        throw new WorkspaceUnknownSessionError(sessionId, 'trash')
+      }
+      if (options.stopActivity !== true) {
+        const activity = await this.ctx.waterfall(
+          'workspace/session-activity', { sessionId }, () => Promise.resolve([]),
+        )
+        if (activity.length > 0) throw new WorkspaceActiveSessionError(sessionId, activity, 'trash')
+      }
+      const state = this.requireState()
+      await this.setState({
+        ...state,
+        trashedSessionIds: [...state.trashedSessionIds, sessionId],
+        archivedSessionIds: state.archivedSessionIds.filter(id => id !== sessionId),
+        pinnedSessionIds: state.pinnedSessionIds.filter(id => id !== sessionId),
+      })
+      if (options.stopActivity === true) await this.stopSessionActivity(sessionId)
+    })
+  }
+
+  /**
+   * Restore one session from the registry-global trash set back to normal visibility.
+   * Idempotent: an id not in trash resolves without writing.
+   * @param sessionId - The session to restore.
+   * @returns resolution after durability.
+   */
+  restoreSession(sessionId: SessionId): Promise<void> {
+    return this.enqueueOperation(async () => {
+      const state = this.requireState()
+      if (!state.trashedSessionIds.includes(sessionId)) return
+      await this.setState({
+        ...state,
+        trashedSessionIds: state.trashedSessionIds.filter(id => id !== sessionId),
+      })
+    })
+  }
+
+  /**
+   * Remove every registry reference to a permanently deleted session:
+   * workspace membership accounts, trash/archive/pin sets, and in-memory header indexes.
+   * @param sessionId - Permanently deleted session id.
+   * @returns resolution after durability.
+   */
+  purgeSession(sessionId: SessionId): Promise<void> {
+    return this.enqueueOperation(async () => {
+      this.headers.delete(sessionId)
+      this.sessionPaths.delete(sessionId)
+      this.missingSessionPaths.delete(sessionId)
+      this.invalidSessionPaths.delete(sessionId)
+      for (const entity of this.entities.values()) {
+        await entity.removeSession(sessionId)
+      }
+      const state = this.requireState()
+      const hasTrashed = state.trashedSessionIds.includes(sessionId)
+      const hasArchived = state.archivedSessionIds.includes(sessionId)
+      const hasPinned = state.pinnedSessionIds.includes(sessionId)
+      if (hasTrashed || hasArchived || hasPinned) {
+        await this.setState({
+          ...state,
+          trashedSessionIds: hasTrashed ? state.trashedSessionIds.filter(id => id !== sessionId) : state.trashedSessionIds,
+          archivedSessionIds: hasArchived ? state.archivedSessionIds.filter(id => id !== sessionId) : state.archivedSessionIds,
+          pinnedSessionIds: hasPinned ? state.pinnedSessionIds.filter(id => id !== sessionId) : state.pinnedSessionIds,
+        })
+      }
     })
   }
 
@@ -762,6 +878,7 @@ export class WorkspaceRegistry extends Service {
         workspaceIds,
         archivedSessionIds: state.archivedSessionIds,
         pinnedSessionIds: state.pinnedSessionIds,
+        trashedSessionIds: state.trashedSessionIds,
       })
     }
     await this.setState({
@@ -769,6 +886,7 @@ export class WorkspaceRegistry extends Service {
       workspaceIds,
       archivedSessionIds: state.archivedSessionIds,
       pinnedSessionIds: state.pinnedSessionIds,
+      trashedSessionIds: state.trashedSessionIds,
     })
   }
 

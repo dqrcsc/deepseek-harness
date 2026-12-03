@@ -20,7 +20,7 @@ function bench() {
   ctx.provide('locale', locale)
   locale.register('workspace', { en, zh }); locale.setLocale('en')
   const list = createSnapshotStore<WorkspaceSnapshot>({
-    items: [], pinnedSessionIds: [], archivedSessionIds: [], state: 'idle', phase: 'ready', error: null,
+    items: [], pinnedSessionIds: [], archivedSessionIds: [], trashedSessionIds: [], state: 'idle', phase: 'ready', error: null,
   })
   ctx.provide('workspaces', { list } as never)
   const status = provideSessionStatus(ctx)
@@ -32,6 +32,7 @@ function bench() {
   }
   ctx.provide('remoteAccess', { source: (_kind: string, _id: string, action: string) => access(action) } as never)
   const actions = { pinSession: vi.fn(), unpinSession: vi.fn(), archiveSession: vi.fn(), unarchiveSession: vi.fn(),
+    trashSession: vi.fn(), restoreSession: vi.fn(), requestDeleteSession: vi.fn(),
     forkSession: vi.fn(), requestSessionRename: vi.fn(), copySessionId: vi.fn(async () => {}), markSession: vi.fn() }
   const fiber = ctx.plugin({ apply: (plugin: Context) => { registerSessionMenus(plugin, actions) } })
   const target = { kind: 'session' as const, value: { sessionId: brandString<SessionId>('background'), displayTitle: 'Background' } }
@@ -52,6 +53,7 @@ it('preserves built-in order, groups, icons, command identities, and captured ac
     ['session.fork/fork', 'Fork session', true, 'session.fork', undefined, undefined],
     ['session.id/copy', 'Copy Session ID', true, undefined, true, undefined],
     ['session.archive/archive', 'Archive session', true, 'session.archive', true, true],
+    ['session.trash/trash', 'Move to trash', true, undefined, undefined, true],
   ])
   menu.dispose()
   for (const id of views.map(item => item.id)) b.open().select(id)
@@ -61,6 +63,7 @@ it('preserves built-in order, groups, icons, command identities, and captured ac
   expect(b.actions.forkSession).toHaveBeenCalledWith('background')
   expect(b.actions.copySessionId).toHaveBeenCalledWith('background')
   expect(b.actions.archiveSession).toHaveBeenCalledWith('background')
+  expect(b.actions.trashSession).toHaveBeenCalledWith('background')
   const unpin = b.open()
   b.list.set({ ...b.list.getSnapshot(), pinnedSessionIds: [b.target.value.sessionId] })
   expect(unpin.source.getSnapshot()[0]).toMatchObject({ label: 'Unpin session' })
@@ -69,11 +72,23 @@ it('preserves built-in order, groups, icons, command identities, and captured ac
   const restore = b.open()
   b.list.set({ ...b.list.getSnapshot(), archivedSessionIds: [b.target.value.sessionId] })
   expect(restore.source.getSnapshot().some(item => item.id === 'session.pin/pin')).toBe(false)
-  const archive = restore.source.getSnapshot().at(-1)!
+  const archive = restore.source.getSnapshot().find(item => item.id === 'session.archive/archive')!
   expect(archive).toMatchObject({ label: 'Unarchive session' })
   expect(archive.commandId).toBeUndefined()
   restore.select(archive.id)
   expect(b.actions.unarchiveSession).toHaveBeenCalledWith('background')
+
+  const trashedMenu = b.open()
+  b.list.set({ ...b.list.getSnapshot(), archivedSessionIds: [], trashedSessionIds: [b.target.value.sessionId] })
+  expect(trashedMenu.source.getSnapshot().map(item => item.id)).toEqual([
+    'session.restore/restore',
+    'session.id/copy',
+    'session.trash/delete-permanently',
+  ])
+  trashedMenu.select('session.restore/restore')
+  expect(b.actions.restoreSession).toHaveBeenCalledWith('background')
+  b.open().select('session.trash/delete-permanently')
+  expect(b.actions.requestDeleteSession).toHaveBeenCalledWith('background', 'Background')
 })
 
 it('reacts to permission and locale updates, prevents withdrawn actions, and disposes subscriptions', async () => {
@@ -83,6 +98,7 @@ it('reacts to permission and locale updates, prevents withdrawn actions, and dis
   b.access('session/rename').set(false)
   b.access('session/fork').set(false)
   b.access('workspace/archiveSession').set(false)
+  b.access('workspace/trashSession').set(false)
   b.access('workspace/pinSession').set(false)
   b.access('sessionStatus/mark').set(false)
   expect(menu.source.getSnapshot().map(item => item.id)).toEqual(['session.id/copy'])

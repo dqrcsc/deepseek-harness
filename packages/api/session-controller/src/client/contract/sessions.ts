@@ -163,6 +163,20 @@ export interface ISessions {
     origin?: 'side'
   }): Promise<SessionId>
   /**
+   * Permanently delete one trashed Session and its subagent descendants.
+   * @param sessionId - trashed Session identity.
+   * @returns every deleted Session identity.
+   */
+  delete(sessionId: SessionId): Promise<readonly SessionId[]>
+  /**
+   * Permanently delete every Session currently in Trash.
+   * @returns deleted Session identities and any per-Session failures.
+   */
+  emptyTrash(): Promise<{
+    readonly deletedSessionIds: readonly SessionId[]
+    readonly failed: readonly { readonly sessionId: SessionId; readonly code: string; readonly message: string }[]
+  }>
+  /**
    * Borrow an already-retained Agent-scoped Context without extending its lifetime.
    * @param id - session id.
    * @returns the live scoped Context, or undefined without a retained generation.

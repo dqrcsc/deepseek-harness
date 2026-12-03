@@ -141,6 +141,29 @@ export interface UiWorkspace {
    */
   unarchiveSession(sessionId: SessionId): Promise<void>
   /**
+   * Move a Session to Trash and clear it when it is the current selection.
+   * @param sessionId - Session to move to trash.
+   * @param options - `stopActivity` asks the Host to stop running work instead of refusing.
+   */
+  trashSession(sessionId: SessionId, options?: { readonly stopActivity?: boolean }): Promise<void>
+  /**
+   * Restore a Session from Trash back to normal visibility.
+   * @param sessionId - Session to restore.
+   */
+  restoreSession(sessionId: SessionId): Promise<void>
+  /**
+   * Permanently delete a trashed Session and its subagent descendants.
+   * @param sessionId - trashed Session to delete.
+   */
+  deleteSession(sessionId: SessionId): Promise<readonly SessionId[]>
+  /**
+   * Permanently delete every Session currently in Trash.
+   */
+  emptyTrash(): Promise<{
+    readonly deletedSessionIds: readonly SessionId[]
+    readonly failed: readonly { readonly sessionId: SessionId; readonly code: string; readonly message: string }[]
+  }>
+  /**
    * Pin a Session on the Host, then lead it in its accounts' saved orders
    * (its Workspace group or Ungrouped, and the flat list). The order write
    * reads the memberships current at completion, so reorders that landed
@@ -282,13 +305,13 @@ class UiWorkspaceService extends Service implements UiWorkspace {
 
   /** Name the first reusable member blank; a requested preset also skips blanks listing another preset. */
   private createInWorkspace(workspace: WorkspaceView, options: Pick<StartSessionOptions, 'agentPreset'>): Promise<SessionId> {
-    const archived = this.workspaces.list.getSnapshot().archivedSessionIds
+    const { archivedSessionIds: archived, trashedSessionIds: trashed } = this.workspaces.list.getSnapshot()
     const sessions = this.sessions.list.getSnapshot()
     const blank = sessions.ids.find((id) => {
       const summary = sessions.byId[id]
       const listed = summary?.projectionValues?.agentPreset
       return summary !== undefined && summary.blank && summary.cwd === workspace.path
-        && workspace.sessionIds.includes(id) && !archived.includes(id)
+        && workspace.sessionIds.includes(id) && !archived.includes(id) && !trashed.includes(id)
         && (options.agentPreset === undefined || typeof listed !== 'string' || listed === options.agentPreset)
     })
     return this.createNamed({
@@ -484,6 +507,34 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     await this.workspaces.unarchiveSession(sessionId)
   }
 
+  async trashSession(sessionId: SessionId, options: { readonly stopActivity?: boolean } = {}): Promise<void> {
+    await this.workspaces.trashSession(sessionId, options)
+    if (this.mainReference?.sessionId === sessionId) this.clearMain()
+  }
+
+  async restoreSession(sessionId: SessionId): Promise<void> {
+    await this.workspaces.restoreSession(sessionId)
+  }
+
+  async deleteSession(sessionId: SessionId): Promise<readonly SessionId[]> {
+    const deleted = await this.sessions.delete(sessionId)
+    if (this.mainReference !== undefined && deleted.includes(this.mainReference.sessionId)) {
+      this.clearMain()
+    }
+    return deleted
+  }
+
+  async emptyTrash(): Promise<{
+    readonly deletedSessionIds: readonly SessionId[]
+    readonly failed: readonly { readonly sessionId: SessionId; readonly code: string; readonly message: string }[]
+  }> {
+    const result = await this.sessions.emptyTrash()
+    if (this.mainReference !== undefined && result.deletedSessionIds.includes(this.mainReference.sessionId)) {
+      this.clearMain()
+    }
+    return result
+  }
+
   async pinSession(sessionId: SessionId): Promise<void> {
     await this.workspaces.pinSession(sessionId)
     const { items, pinnedSessionIds, archivedSessionIds } = this.workspaces.list.getSnapshot()
@@ -575,7 +626,8 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     this.restorationNavigation = navigation
     let sessionId: SessionId | undefined
     if (summary !== undefined && workspace !== undefined && summary.cwd === workspace.path
-      && !workspaces.archivedSessionIds.includes(summary.id)) {
+      && !workspaces.archivedSessionIds.includes(summary.id)
+      && !workspaces.trashedSessionIds.includes(summary.id)) {
       sessionId = await this.restoreBlank(workspace.workspaceId, summary.id)
     }
     let target = workspace?.workspaceId ?? recentWorkspace(workspaces.items, sessions.byId)
@@ -599,11 +651,13 @@ class UiWorkspaceService extends Service implements UiWorkspace {
     }
   }
 
-  /** @returns true when an archived current selection was cleared. */
+  /** @returns true when an archived or trashed current selection was cleared. */
   private clearArchivedCurrent(): boolean {
     const current = this.mainReference?.sessionId
+    const snapshot = this.workspaces.list.getSnapshot()
     if (current === undefined
-      || !this.workspaces.list.getSnapshot().archivedSessionIds.includes(current)) return false
+      || (!snapshot.archivedSessionIds.includes(current)
+        && !snapshot.trashedSessionIds.includes(current))) return false
     this.clearMain()
     return true
   }

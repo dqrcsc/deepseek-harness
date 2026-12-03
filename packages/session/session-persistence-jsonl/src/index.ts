@@ -14,7 +14,7 @@ import {
   sessionFormatCatalog,
 } from '@deepseek-ai/dsh-session-format-catalog'
 import { readdirSync, type Dirent } from 'node:fs'
-import { open, mkdir, readdir, realpath, link, rm, stat, truncate } from 'node:fs/promises'
+import { open, mkdir, readdir, realpath, link, rm, rmdir, stat, truncate } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { scheduler } from 'node:timers/promises'
@@ -28,6 +28,7 @@ import {
   type SessionAccess, type SessionHandle,
   type SessionHandleReadResult,
   type SessionLocation, type SessionPersistenceCreateOptions,
+  type SessionPersistenceDeleteOptions,
   type SessionPersistenceListOptions, type SessionPersistenceOpenOptions,
   type SessionPersistenceSnapshot, type SessionPersistenceStatOptions,
   type SessionPersistenceRevision as PersistenceRevision,
@@ -425,6 +426,49 @@ export class JsonlSessionPersistence extends SessionPersistence {
     return await this.findLog(id) !== undefined
   }
 
+  /**
+   * Delete any stored JSONL directory for `id` without emitting the public persistence event.
+   * Used by wrapping backends (SQLite) that emit `session-persistence/deleted` once after full removal.
+   * @param id - stored Session identity.
+   * @param signal - optional cancellation observed before deletion starts.
+   * @returns `true` if a JSONL session directory was removed, `false` when absent.
+   */
+  async deleteStoredJsonl(id: SessionId, signal?: AbortSignal): Promise<boolean> {
+    signal?.throwIfAborted()
+    await this.ensureRootEncoding()
+    signal?.throwIfAborted()
+    await this.tracker.closeCompletion(id)
+    signal?.throwIfAborted()
+    this.tracker.claimWrite(id)
+    try {
+      const selected = await this.findLog(id, signal)
+      if (selected === undefined) return false
+      const dir = dirname(selected.sourcePath)
+      const lease = await SessionWriteLease.acquire(dir, id)
+      await lease.release()
+      await rm(dir, { recursive: true, force: true })
+      const parentDir = dirname(dir)
+      try {
+        await rmdir(parentDir)
+      } catch (error: unknown) {
+        const code = (error as NodeJS.ErrnoException | null)?.code
+        if (code !== 'ENOENT' && code !== 'ENOTEMPTY' && code !== 'EEXIST') throw error
+      }
+      this.coldLogMemo.delete(id)
+      const preparation = this.migrationPreparations.get(id)
+      if (preparation !== undefined) {
+        preparation.controller.abort(new SessionPersistenceNotFoundError(id))
+        this.migrationPreparations.delete(id)
+      }
+      for (const path of [...this.listedHeaders.keys()]) {
+        if (dirname(path) === dir) this.listedHeaders.delete(path)
+      }
+      return true
+    } finally {
+      this.tracker.releaseClaim(id)
+    }
+  }
+
   // --- SessionPersistence service API ---
 
   /**
@@ -642,6 +686,18 @@ export class JsonlSessionPersistence extends SessionPersistence {
     }
     signal?.throwIfAborted()
     return snapshots
+  }
+
+  /**
+   * Permanently delete one stored JSONL session and its directory.
+   * @param id - the stored session to delete.
+   * @param options - optional cancellation observed before deletion starts.
+   * @returns `true` if a stored session was deleted, `false` when absent.
+   */
+  async delete(id: SessionId, options?: SessionPersistenceDeleteOptions): Promise<boolean> {
+    const deleted = await this.deleteStoredJsonl(id, options?.signal)
+    if (deleted) this.ctx.emit('session-persistence/deleted', id)
+    return deleted
   }
 
   // --- handle-facing storage internals (package-private via the handle class below) ---

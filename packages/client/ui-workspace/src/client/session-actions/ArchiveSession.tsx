@@ -10,7 +10,7 @@ import {
   Button, IconArchiveOutlineRegular, IconUnarchiveOutlineRegular, Modal, Tooltip,
 } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type {
-  ArchiveSessionInjected, SessionArchiveConfirmInjected, SessionArchiveConfirmProps, SessionArchiveConfirmRequest,
+  ArchiveSessionInjected, SessionArchiveConfirmProps, SessionArchiveConfirmRequest,
   SessionRowActionProps,
 } from '../contract/slots.ts'
 import css from '../rows/Rows.module.css'
@@ -23,11 +23,12 @@ import browserCss from '../rows/WorkspaceBrowser.module.css'
  * @returns the button, or nothing when the caller may not toggle this Session's archival.
  */
 export function ArchiveSessionRowButton({
-  sessionId, useArchived, useSessionAccess, archiveSession, unarchiveSession, t,
+  sessionId, useArchived, useTrashed, useSessionAccess, archiveSession, unarchiveSession, t,
 }: SessionRowActionProps<ArchiveSessionInjected>) {
   const archived = useArchived(set => set.has(sessionId))
+  const trashed = useTrashed(set => set.has(sessionId))
   const allowed = useSessionAccess(sessionId, archived ? 'workspace/unarchiveSession' : 'workspace/archiveSession')
-  if (!allowed) return null
+  if (trashed || !allowed) return null
   return (
     <Tooltip label={t(archived ? 'actions.unarchive' : 'actions.archive')} side="bottom" align="end" delayMs={500} portal>
       <button
@@ -51,15 +52,15 @@ export function ArchiveSessionRowButton({
  * @returns the open dialog, or null.
  */
 export function SessionArchiveConfirmDialog({
-  useArchiveRequest, settleSessionArchive, stopAndArchiveSession, t,
+  useArchiveRequest, settleSessionArchive, stopAndArchiveSession, stopAndTrashSession, t,
 }: SessionArchiveConfirmProps) {
   const request = useArchiveRequest(pending => pending)
   if (request === null) return null
   return (
     <ArchiveConfirmForm
-      key={request.sessionId}
+      key={`${request.mode ?? 'archive'}:${request.sessionId}`}
       request={request}
-      stopAndArchiveSession={stopAndArchiveSession}
+      stopAndCommit={request.mode === 'trash' ? stopAndTrashSession : stopAndArchiveSession}
       onSettle={settleSessionArchive}
       t={t}
     />
@@ -67,12 +68,13 @@ export function SessionArchiveConfirmDialog({
 }
 
 /** One request's dialog: in-flight and error state die with it. */
-function ArchiveConfirmForm({ request, stopAndArchiveSession, onSettle, t }: {
+function ArchiveConfirmForm({ request, stopAndCommit, onSettle, t }: {
   request: SessionArchiveConfirmRequest
-  stopAndArchiveSession: SessionArchiveConfirmInjected['stopAndArchiveSession']
+  stopAndCommit: (sessionId: SessionArchiveConfirmRequest['sessionId']) => Promise<void>
   onSettle: () => void
   t: SessionArchiveConfirmProps['t']
 }) {
+  const isTrash = request.mode === 'trash'
   const [archiving, setArchiving] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const close = () => {
@@ -82,7 +84,7 @@ function ArchiveConfirmForm({ request, stopAndArchiveSession, onSettle, t }: {
   const confirm = () => {
     setArchiving(true)
     setError(null)
-    stopAndArchiveSession(request.sessionId).then(() => {
+    stopAndCommit(request.sessionId).then(() => {
       setArchiving(false)
       onSettle()
     }).catch((reason: unknown) => {
@@ -95,8 +97,8 @@ function ArchiveConfirmForm({ request, stopAndArchiveSession, onSettle, t }: {
       open
       onClose={close}
       closeLabel={t('close')}
-      title={t('archive.confirm.title')}
-      description={t('archive.confirm.desc', { title: request.displayTitle })}
+      title={t(isTrash ? 'trash.confirm.title' : 'archive.confirm.title')}
+      description={t(isTrash ? 'trash.confirm.desc' : 'archive.confirm.desc', { title: request.displayTitle })}
       footer={(
         <>
           <Button variant="outline" disabled={archiving} onClick={close}>{t('cancel')}</Button>
@@ -106,7 +108,7 @@ function ArchiveConfirmForm({ request, stopAndArchiveSession, onSettle, t }: {
             disabled={archiving}
             onClick={confirm}
           >
-            {t('archive.confirm.action')}
+            {t(isTrash ? 'trash.confirm.action' : 'archive.confirm.action')}
           </Button>
         </>
       )}
@@ -116,7 +118,7 @@ function ArchiveConfirmForm({ request, stopAndArchiveSession, onSettle, t }: {
           <li key={`${entry.kind}-${String(index)}`}>{activityLine(entry, t)}</li>
         ))}
       </ul>
-      {archiving && <div className={browserCss.deleteStatus} role="status">{t('archive.confirm.pending')}</div>}
+      {archiving && <div className={browserCss.deleteStatus} role="status">{t(isTrash ? 'trash.confirm.pending' : 'archive.confirm.pending')}</div>}
       {error !== null && <div className={browserCss.renameError} role="alert">{error}</div>}
     </Modal>
   )

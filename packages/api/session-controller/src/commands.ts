@@ -35,6 +35,8 @@ import {
   hasApiSessionSubagentOwner,
   type ApiSessionCreated,
 } from './agent.ts'
+import type {} from '@deepseek-ai/dsh-session-persistence'
+import type {} from '@deepseek-ai/dsh-session-projection-cache'
 import type {
   SessionAttachmentRequest,
   SessionAttachmentValue,
@@ -42,6 +44,10 @@ import type {
   SessionCancelValue,
   SessionCreateRequest,
   SessionCreateValue,
+  SessionDeleteRequest,
+  SessionDeleteValue,
+  SessionEmptyTrashFailure,
+  SessionEmptyTrashValue,
   SessionForkRequest,
   SessionForkValue,
   SessionPromptRequest,
@@ -138,6 +144,7 @@ export class SessionCommandController {
         cwd,
         ...(request.agentPreset === undefined ? {} : { agentPreset: request.agentPreset }),
         reusable: sessionId => !this.ctx.workspaceRegistry.archivedSessionIds.includes(sessionId)
+          && !this.ctx.workspaceRegistry.trashedSessionIds.includes(sessionId)
           && (workspace === undefined || workspace.sessionIds.includes(sessionId)),
       })
     } catch (error) {
@@ -601,6 +608,122 @@ export class SessionCommandController {
       if (workspace !== undefined) return workspace
     }
     return undefined
+  }
+
+  /**
+   * Permanently delete one trashed Session and all of its `subagent` descendant Sessions.
+   * Independent forks (`origin !== 'subagent'`) are preserved.
+   * @param request - Target trashed Session identity.
+   * @returns every Session identity deleted, leaves before root.
+   */
+  async delete(request: SessionDeleteRequest): Promise<SessionDeleteValue> {
+    const { sessionId } = request
+    if (!this.ctx.workspaceRegistry.trashedSessionIds.includes(sessionId)) {
+      throw new RemoteError(
+        'session/not-trashed',
+        `session "${sessionId}" must be moved to trash before permanent deletion`,
+        { sessionId },
+      )
+    }
+    const persistence = this.ctx.get('sessionPersistence')
+    const live = this.ctx.sessions.get(sessionId)
+    const targetHeader = live?.header ?? (await persistence?.stat(sessionId))?.header
+    if (targetHeader !== undefined && targetHeader.origin === 'subagent') {
+      throw apiSessionSubagentOwnershipError(sessionId)
+    }
+
+    const targets = await this.collectSubagentCascadeTargets(sessionId)
+    const deletedSessionIds: SessionId[] = []
+    for (const id of targets) {
+      await this.ctx.parallel('workspace/session-deleting', { sessionId: id })
+      await this.agents.disposeAgent(id)
+      if (persistence !== undefined) {
+        try {
+          await persistence.delete(id)
+        } catch (error: unknown) {
+          if (error instanceof Error && error.name === 'SessionAlreadyOwnedError') {
+            throw new RemoteError('session/writer-held', error.message, { sessionId: id }, { cause: error })
+          }
+          throw new RemoteError(
+            'gateway/internal',
+            `failed to delete session "${id}": ${String(error)}`,
+            {},
+            { cause: error },
+          )
+        }
+      }
+      await this.ctx.get('sessionProjectionCache')?.delete(id)
+      await this.ctx.workspaceRegistry.purgeSession(id)
+      this.ctx.emit('api-session/removed', id)
+      deletedSessionIds.push(id)
+    }
+    return { deletedSessionIds }
+  }
+
+  /**
+   * Permanently delete every Session currently in Trash, continuing past individual
+   * failures so one locked Session does not prevent deleting the remaining entries.
+   * @returns all deleted Session identities and per-Session failure details.
+   */
+  async emptyTrash(): Promise<SessionEmptyTrashValue> {
+    const trashed = [...this.ctx.workspaceRegistry.trashedSessionIds]
+    const deletedSessionIds: SessionId[] = []
+    const deletedSet = new Set<SessionId>()
+    const failed: SessionEmptyTrashFailure[] = []
+    for (const sessionId of trashed) {
+      if (deletedSet.has(sessionId)) continue
+      try {
+        const result = await this.delete({ sessionId })
+        for (const id of result.deletedSessionIds) {
+          if (!deletedSet.has(id)) {
+            deletedSet.add(id)
+            deletedSessionIds.push(id)
+          }
+        }
+      } catch (error: unknown) {
+        const remote = remoteErrorOf(error)
+        failed.push({
+          sessionId,
+          code: remote?.code ?? 'gateway/internal',
+          message: remote?.message ?? (error instanceof Error ? error.message : String(error)),
+        })
+      }
+    }
+    return { deletedSessionIds, failed }
+  }
+
+  /**
+   * Collect all `origin === 'subagent'` descendants of `rootId` across live and persisted headers,
+   * ordered bottom-up (leaves first, `rootId` last). Independent forks (`origin !== 'subagent'`) are excluded.
+   */
+  private async collectSubagentCascadeTargets(rootId: SessionId): Promise<SessionId[]> {
+    const headersById = new Map<SessionId, SessionHeader>()
+    const persistence = this.ctx.get('sessionPersistence')
+    if (persistence !== undefined) {
+      for (const snapshot of await persistence.list()) {
+        headersById.set(snapshot.header.id, snapshot.header)
+      }
+    }
+    for (const session of this.ctx.sessions.list()) {
+      headersById.set(session.id, session.header)
+    }
+    const childrenByParent = new Map<SessionId, SessionId[]>()
+    for (const header of headersById.values()) {
+      if (header.origin !== 'subagent' || header.parentSession === undefined) continue
+      const list = childrenByParent.get(header.parentSession) ?? []
+      list.push(header.id)
+      childrenByParent.set(header.parentSession, list)
+    }
+    const ordered: SessionId[] = []
+    const visited = new Set<SessionId>()
+    const visit = (id: SessionId): void => {
+      if (visited.has(id)) return
+      visited.add(id)
+      for (const childId of childrenByParent.get(id) ?? []) visit(childId)
+      ordered.push(id)
+    }
+    visit(rootId)
+    return ordered
   }
 }
 

@@ -117,7 +117,7 @@ describe('isSessionAvailable', () => {
   const readyWorkspaces: WorkspaceSnapshot = {
     items: [],
     archivedSessionIds: [],
-    pinnedSessionIds: [],
+    pinnedSessionIds: [], trashedSessionIds: [],
     state: 'idle',
     phase: 'ready',
     error: null,

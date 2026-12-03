@@ -202,6 +202,13 @@ class TestPersistence extends SessionPersistence {
     await TestPersistence.listEffect?.(options?.signal)
     return snapshots
   }
+
+  async delete(id: SessionId): Promise<boolean> {
+    const existed = TestPersistence.entries.delete(id)
+    TestPersistence.revisions.delete(id)
+    if (existed) this.ctx.emit('session-persistence/deleted', id)
+    return existed
+  }
 }
 
 async function liveContext(config: ConstructorParameters<typeof SqliteSessionQueryEngine>[1] = { path: ':memory:' }): Promise<Context> {

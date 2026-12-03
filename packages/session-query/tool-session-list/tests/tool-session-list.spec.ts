@@ -52,6 +52,7 @@ class HeaderPersistence extends SessionPersistence {
     options?.signal?.throwIfAborted()
     return Promise.resolve(this.headers.map(header => ({ header, revision: SessionPersistenceRevision(`rev-${header.id}`) })))
   })
+  override delete = vi.fn((): Promise<boolean> => Promise.reject(new Error('listing must not delete a stored Session')))
 }
 
 class ListingQuery extends SessionQueryEngine {
@@ -126,6 +127,7 @@ async function mount(options: {
     workspaceIds: workspaces.map(([id]) => WorkspaceId(id)),
     archivedSessionIds: (options.archived ?? []).map(SessionId),
     pinnedSessionIds: [],
+    trashedSessionIds: [],
   })
   await workspaceDomain.close()
   const cacheDomain = await ctx.storageDomain.open(projectionCacheDomainSpec)

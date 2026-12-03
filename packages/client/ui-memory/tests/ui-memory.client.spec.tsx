@@ -243,7 +243,7 @@ describe('ui-memory node and browser plugin wiring', () => {
       const workspaces: WorkspaceSnapshot = {
         items: [],
         archivedSessionIds: [],
-        pinnedSessionIds: [],
+        pinnedSessionIds: [], trashedSessionIds: [],
         state: 'idle',
         phase: 'ready',
         error: null,
@@ -617,7 +617,7 @@ describe('MemoryCenterPage', () => {
     const workspacesObs = makeObservable<WorkspaceSnapshot>({
       items: workspaceItems,
       archivedSessionIds: [],
-      pinnedSessionIds: [],
+      pinnedSessionIds: [], trashedSessionIds: [],
       state: 'idle',
       phase: 'ready',
       error: null,

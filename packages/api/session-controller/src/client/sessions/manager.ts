@@ -707,6 +707,48 @@ export class SessionManager {
   }
 
   /**
+   * Remove a permanently deleted Session and its cached projections immediately.
+   * @param sessionId - permanently deleted Session identity.
+   */
+  handleSessionDeleted(sessionId: SessionId): void {
+    this.recordMutation({ kind: 'remove', sessionId })
+    this.sessions.get(sessionId)?.handleRemoved()
+    this.projectionStores.delete(sessionId)
+    this.pruneEngagement(sessionId, this.retainedIds(this.summaries))
+    this.projectionInflight.get(sessionId)?.controller.abort()
+    this.projectionInflight.delete(sessionId)
+    this.projectionLoads.delete(sessionId)
+  }
+
+  /**
+   * Permanently delete one trashed Session through the Host RPC.
+   * @param sessionId - trashed Session identity.
+   * @returns generated Remote result.
+   */
+  async deleteSession(sessionId: SessionId): Promise<RemoteResult<{ readonly deletedSessionIds: readonly SessionId[] }>> {
+    const result = await this.remote.session.delete({ sessionId })
+    if (result.ok) {
+      for (const id of result.value.deletedSessionIds) this.handleSessionDeleted(id)
+    }
+    return result
+  }
+
+  /**
+   * Permanently delete every Session currently in Trash through the Host RPC.
+   * @returns generated Remote result.
+   */
+  async emptyTrash(): Promise<RemoteResult<{
+    readonly deletedSessionIds: readonly SessionId[]
+    readonly failed: readonly { readonly sessionId: SessionId; readonly code: string; readonly message: string }[]
+  }>> {
+    const result = await this.remote.session.emptyTrash({})
+    if (result.ok) {
+      for (const id of result.value.deletedSessionIds) this.handleSessionDeleted(id)
+    }
+    return result
+  }
+
+  /**
    * Apply one live Agent running-state change.
    * @param sessionId - Session whose Agent state changed.
    * @param running - current Agent running state.

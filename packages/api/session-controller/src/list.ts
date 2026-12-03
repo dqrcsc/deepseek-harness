@@ -183,9 +183,10 @@ export class ApiSessionList {
     try {
       const visible = await provider.listSessions(signal)
       signal.throwIfAborted()
-      // Subagent children and side conversations are not sidebar rows, so they take no result slot.
+      // Subagent children, side conversations, and trashed Sessions are not visible sidebar rows, so they take no result slot.
+      const trashed = new Set(this.ctx.workspaceRegistry.trashedSessionIds)
       const visibleIds = new Set(visible
-        .filter(record => record.header.cwd !== undefined && record.header.origin === undefined)
+        .filter(record => record.header.cwd !== undefined && record.header.origin === undefined && !trashed.has(record.header.id))
         .map(record => record.header.id))
       if (visibleIds.size === 0) return { items: [], hasMore: false }
       return await paginateAuthorizedSearch({

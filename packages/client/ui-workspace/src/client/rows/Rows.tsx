@@ -16,6 +16,7 @@ import {
   HoverCard, IconArchiveOutlineRegular, MarqueeText,
   IconFolderCloseRegular, IconFolderOpenRegular,
   IconNewChatOutlineRegular, IconPinFillRegular,
+  IconTrashOutlineRegular,
   IconTriangleRightFillRegular, IconUnarchiveOutlineRegular, relativeTime, StateDot, Tooltip, useHoverMarquee, useRowDragPreview,
 } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { ShortcutCatalogEntry } from '@deepseek-ai/dsh-client-shortcuts/client'
@@ -393,9 +394,10 @@ function SessionHoverContent({ node, cwd, now, renderSlot, t }: {
   renderSlot: RowRenderSlots
   t: RowTranslate
 }) {
-  // Archived rows show live activity but suppress idle and unread reminders.
-  const statuses = sessionStatuses(node.archived ? { ...node, completed: false } : node, t)
-    .filter(status => !(node.archived && status.state === 'idle'))
+  // Archived and trashed rows show live activity but suppress idle and unread reminders.
+  const inactive = node.archived || node.trashed === true
+  const statuses = sessionStatuses(inactive ? { ...node, completed: false } : node, t)
+    .filter(status => !(inactive && status.state === 'idle'))
   return (
     <div className={css.hoverContent}>
       <div className={css.hoverTitle}>{displayTitle(node, t)}</div>
@@ -410,12 +412,19 @@ function SessionHoverContent({ node, cwd, now, renderSlot, t }: {
           <span>{status.label}</span>
         </div>
       ))}
-      {node.archived && (
-        <div className={clsx(css.hoverStatus, css.hoverArchived)}>
-          <IconArchiveOutlineRegular size={14} />
-          <span>{t('row.archived')}</span>
-        </div>
-      )}
+      {node.trashed === true
+        ? (
+          <div className={clsx(css.hoverStatus, css.hoverArchived)}>
+            <IconTrashOutlineRegular size={14} />
+            <span>{t('row.trashed')}</span>
+          </div>
+        )
+        : node.archived && (
+          <div className={clsx(css.hoverStatus, css.hoverArchived)}>
+            <IconArchiveOutlineRegular size={14} />
+            <span>{t('row.archived')}</span>
+          </div>
+        )}
     </div>
   )
 }
@@ -454,20 +463,23 @@ export function SearchResultItem({
     () => result.snippet === undefined ? undefined : splitSnippetHighlights(result.snippet, query),
     [result.snippet, query],
   )
+  const inactive = result.archived || result.trashed === true
   return (
     <div
-      className={clsx(css.searchResultRow, selected && css.selected, result.archived && css.archived)}
+      className={clsx(css.searchResultRow, selected && css.selected, inactive && css.archived)}
       role="treeitem"
       aria-selected={selected}
-      aria-description={result.archived ? t('toast.archivedNotOpenable') : undefined}
+      aria-description={result.trashed === true
+        ? t('toast.trashedNotOpenable')
+        : result.archived ? t('toast.archivedNotOpenable') : undefined}
       onClick={() => { onOpen(result) }}
     >
       <span className={css.searchResultHeading}>
         {/* Like session rows, the leading slot owns every row marker; on
-            archived rows it stays blank — the grayed row carries the
-            archived look. */}
+            archived and trashed rows it stays blank — the grayed row carries
+            the inactive look. */}
         <span className={css.slot}>
-          {!result.archived && primaryStatus.state !== 'idle' && (
+          {!inactive && primaryStatus.state !== 'idle' && (
             <SessionStatusDots statuses={statuses} />
           )}
         </span>
@@ -481,7 +493,7 @@ export function SearchResultItem({
             <span className={css.visuallyHidden}>{t('search.matches', { n: result.matchCount })}</span>
           </span>
         )}
-        {result.archived && canUnarchive && (
+        {result.archived && result.trashed !== true && canUnarchive && (
           <span className={css.rowActions}>
             <Tooltip label={t('actions.unarchive')} side="bottom" align="end" delayMs={500} portal>
               <button
@@ -570,12 +582,13 @@ export function SessionNodeItem({
   const statuses = sessionStatuses(node, t)
   const primaryStatus = statuses[0]
   const showStatus = primaryStatus.state !== 'idle'
-  // Archived rows hold their in-place grayed slot, so manual reorder cannot
+  // Archived and trashed rows hold their in-place grayed slot, so manual reorder cannot
   // move them. Pinned rows drag within the pinned block: the browser gates
   // their drop targets to fellow pinned rows.
+  const inactive = row.archived || row.trashed === true
   const renamable = useSessionAccess(node.id, 'session/rename')
   const reorderable = useSessionAccess(node.id, 'workspace/insertSessionBefore')
-  const draggable = !row.blank && !row.archived
+  const draggable = !row.blank && !inactive
   const reorderDraggable = draggable && drag !== undefined && reorderable
   // The row's gesture and its button share one opener id, so the conversation
   // title's menu for the same Session leaves this row unchanged.
@@ -601,12 +614,14 @@ export function SessionNodeItem({
       data-row-key={`session:${node.id}`}
       className={clsx(
         css.sessionRow, selected && css.selected, menuOpen && css.menuOpen,
-        row.archived && css.archived,
+        inactive && css.archived,
         drag?.marker === 'before' && css.dropBefore, drag?.marker === 'after' && css.dropAfter,
       )}
       role="treeitem"
       aria-selected={selected}
-      aria-description={row.archived ? t('toast.archivedNotOpenable') : undefined}
+      aria-description={row.trashed === true
+        ? t('toast.trashedNotOpenable')
+        : row.archived ? t('toast.archivedNotOpenable') : undefined}
       tabIndex={0}
 
       onClick={() => { onOpen(node.id) }}
@@ -653,7 +668,7 @@ export function SessionNodeItem({
           blank — the grayed row carries the archived look — and their live
           status stays on the hover card only. */}
       <span className={css.slot}>
-        {!row.archived && !row.blank && (showStatus
+        {!inactive && !row.blank && (showStatus
           ? <SessionStatusDots statuses={statuses} />
           : renderSlot('sidebar.session.row.leading', { sessionId: node.id }))}
       </span>
@@ -666,7 +681,7 @@ export function SessionNodeItem({
           // One shared function and options: repeated presses add one listener.
           window.addEventListener('blur', disarmRename, { once: true })
         }}
-        onDoubleClick={row.blank || !renamable
+        onDoubleClick={row.blank || row.trashed === true || !renamable
           ? undefined
           : (e) => {
             e.stopPropagation()
@@ -688,7 +703,7 @@ export function SessionNodeItem({
             {primaryStatus.trailingLabel ?? timeLabel(row.updatedAt, now, t)}
           </span>
           {renderSlot('sidebar.session.row.trailing', { sessionId: node.id })}
-          {row.pinned && !row.archived && <PinnedIndicator t={t} />}
+          {row.pinned && !inactive && <PinnedIndicator t={t} />}
         </span>
       )}
       {/* The strip's clicks stay in the strip: the trigger and every

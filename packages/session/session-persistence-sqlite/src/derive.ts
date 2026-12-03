@@ -286,4 +286,15 @@ export class DerivedTables {
    * @param db - connection being closed.
    */
   release(db: DatabaseSync): void { this.statements.delete(db) }
+
+  /**
+   * Remove derived rows for one orphan Segment inside the caller's write transaction.
+   * @param db - open database inside an immediate transaction.
+   * @param segmentId - orphan Segment identity being deleted.
+   */
+  deleteSegment(db: DatabaseSync, segmentId: number): void {
+    for (const derivation of this.derivations) {
+      db.prepare(`DELETE FROM ${derivation.name} WHERE segment_id = ?`).run(segmentId)
+    }
+  }
 }

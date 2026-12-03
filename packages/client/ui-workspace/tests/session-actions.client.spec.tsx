@@ -25,7 +25,7 @@ import { en as commonEn } from '@deepseek-ai/dsh-client-locale/src/locales/en.ts
 import { zh as commonZh } from '@deepseek-ai/dsh-client-locale/src/locales/zh.ts'
 import type {
   RowToast, RowToastState, SessionArchiveConfirmInjected, SessionArchiveConfirmRequest,
-  SessionRenameDialogInjected, SessionRenameTarget,
+  SessionDeleteConfirmRequest, SessionRenameDialogInjected, SessionRenameTarget,
 } from '../src/client/contract/slots.ts'
 import {
   ArchiveSessionRowButton, SessionArchiveConfirmDialog,
@@ -33,6 +33,7 @@ import {
 import { PinSessionRowButton } from '../src/client/session-actions/PinSession.tsx'
 import { SessionRenameDialog } from '../src/client/session-actions/RenameSession.tsx'
 import { RowActionToast } from '../src/client/session-actions/RowActionToast.tsx'
+import { SessionDeleteDialog, TrashSessionRowButton } from '../src/client/session-actions/TrashSession.tsx'
 import { createWorkspaceViewStore } from '../src/client/stores.ts'
 import { en, zh } from '../src/client/locales.ts'
 
@@ -66,7 +67,7 @@ const workspaces: WorkspaceSnapshot = {
     workspaceId: 'alpha' as WorkspaceId, path: '/projects/alpha', title: 'alpha', sessionIds: [one.id],
     createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
   }],
-  archivedSessionIds: [], pinnedSessionIds: [], state: 'idle', phase: 'ready', error: null,
+  archivedSessionIds: [], pinnedSessionIds: [], trashedSessionIds: [], state: 'idle', phase: 'ready', error: null,
 }
 const noStatus: SessionStatusSnapshot = new Map()
 // Every fixture carries the resource hook the resources plugin merges into GlobalStandardProps.
@@ -100,9 +101,10 @@ function callOrder(fn: { mock: { invocationCallOrder: readonly number[] } }, nth
 
 describe('pin action', () => {
   /** The pin share over fixed membership: the bound Set hooks and the two callbacks the entries call. */
-  const pinShare = (pinned: readonly string[] = [], archived: readonly string[] = []) => ({
+  const pinShare = (pinned: readonly string[] = [], archived: readonly string[] = [], trashed: readonly string[] = []) => ({
     usePinned: hook(idSet(...pinned)),
     useArchived: hook(idSet(...archived)),
+    useTrashed: hook(idSet(...trashed)),
     pinSession: vi.fn(),
     unpinSession: vi.fn(),
   })
@@ -139,8 +141,11 @@ describe('pin action', () => {
 })
 
 describe('archive action', () => {
-  const archiveShare = (archived: readonly string[] = []) => ({
-    useArchived: hook(idSet(...archived)), archiveSession: vi.fn(), unarchiveSession: vi.fn(),
+  const archiveShare = (archived: readonly string[] = [], trashed: readonly string[] = []) => ({
+    useArchived: hook(idSet(...archived)),
+    useTrashed: hook(idSet(...trashed)),
+    archiveSession: vi.fn(),
+    unarchiveSession: vi.fn(),
   })
 
   it('offers no archive button without access but checks restore separately', () => {
@@ -162,6 +167,74 @@ describe('archive action', () => {
     fireEvent.click(screen.getByRole('button', { name: '取消归档' }))
     expect(archive.unarchiveSession).toHaveBeenCalledWith(sid('one'))
     expect(archive.archiveSession).toHaveBeenCalledOnce()
+  })
+
+  it('offers nothing on a trashed Session', () => {
+    const archive = archiveShare([], ['one'])
+    const button = render(<ArchiveSessionRowButton {...actionRow} {...archive} />)
+    expect(button.container.innerHTML).toBe('')
+  })
+})
+
+describe('trash row actions and delete dialog', () => {
+  it('renders restore and delete permanently buttons only on trashed rows', () => {
+    const restoreSession = vi.fn()
+    const requestDeleteSession = vi.fn()
+    const trashSession = vi.fn()
+    const normal = render(
+      <TrashSessionRowButton
+        {...actionRow}
+        useTrashed={hook(idSet())}
+        trashSession={trashSession}
+        restoreSession={restoreSession}
+        requestDeleteSession={requestDeleteSession}
+      />,
+    )
+    expect(normal.container.innerHTML).toBe('')
+    normal.unmount()
+
+    render(
+      <TrashSessionRowButton
+        {...actionRow}
+        useTrashed={hook(idSet('one'))}
+        trashSession={trashSession}
+        restoreSession={restoreSession}
+        requestDeleteSession={requestDeleteSession}
+      />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: '恢复会话' }))
+    expect(restoreSession).toHaveBeenCalledWith(sid('one'))
+    fireEvent.click(screen.getByRole('button', { name: '永久删除' }))
+    expect(requestDeleteSession).toHaveBeenCalledWith(sid('one'), 'Session title')
+  })
+
+  it('confirms single permanent deletion and empty trash', async () => {
+    const request = createSnapshotStore<SessionDeleteConfirmRequest | null>(null)
+    const settleSessionDelete = vi.fn(() => { request.set(null) })
+    const deleteSession = vi.fn(async () => {})
+    const emptyTrash = vi.fn(async () => {})
+    render(
+      <SessionDeleteDialog
+        {...overlay}
+        useDeleteRequest={bindSnapshotSelector(request)}
+        settleSessionDelete={settleSessionDelete}
+        deleteSession={deleteSession}
+        emptyTrash={emptyTrash}
+      />,
+    )
+    expect(screen.queryByRole('dialog')).toBeNull()
+
+    act(() => { request.set({ mode: 'single', sessionId: sid('one'), displayTitle: 'Test session' }) })
+    expect(screen.getByRole('dialog')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '永久删除' }))
+    await waitFor(() => { expect(deleteSession).toHaveBeenCalledWith(sid('one')) })
+    await waitFor(() => { expect(settleSessionDelete).toHaveBeenCalledTimes(1) })
+
+    act(() => { request.set({ mode: 'empty', count: 3 }) })
+    expect(screen.getByRole('dialog')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '清空回收站' }))
+    await waitFor(() => { expect(emptyTrash).toHaveBeenCalledTimes(1) })
+    await waitFor(() => { expect(settleSessionDelete).toHaveBeenCalledTimes(2) })
   })
 })
 
@@ -318,6 +391,7 @@ describe('SessionArchiveConfirmDialog', () => {
         useArchiveRequest={bindSnapshotSelector(request)}
         settleSessionArchive={settleSessionArchive}
         stopAndArchiveSession={stopAndArchiveSession}
+        stopAndTrashSession={vi.fn(async () => {})}
       />,
     )
     const ask = (activity: SessionArchiveConfirmRequest['activity']): void => {
@@ -475,7 +549,7 @@ describe('RowActionToast', () => {
         subscribe: listener => view.subscribe(listener),
       }),
     }, {
-      undoArchive, showArchived, openForkSource,
+      undoArchive, showArchived, undoTrash: vi.fn(), showTrash: vi.fn(), openForkSource,
     })
     runtime.slots.register({
       name: 'shell.overlay', id: 'workspace.row-toast',

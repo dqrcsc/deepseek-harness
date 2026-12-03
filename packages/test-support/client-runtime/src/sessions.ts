@@ -315,7 +315,7 @@ export class TestSessions implements ISessions {
 
   /** Calls observed on the service-level face, newest last. */
   readonly calls: {
-    method: 'create' | 'refreshProjections' | 'refresh' | 'search' | 'fork'
+    method: 'create' | 'refreshProjections' | 'refresh' | 'search' | 'fork' | 'delete' | 'emptyTrash'
     args: unknown[]
   }[] = []
 
@@ -685,6 +685,29 @@ export class TestSessions implements ISessions {
   fork(opts: Parameters<ISessions['fork']>[0]): Promise<SessionId> {
     this.calls.push({ method: 'fork', args: [opts] })
     return Promise.resolve(opts.sessionId)
+  }
+
+  /**
+   * Recorded permanent-delete stub: removes the Session from the fixture catalog.
+   * @param sessionId - trashed Session to permanently delete.
+   * @returns the deleted Session id list.
+   */
+  async delete(sessionId: SessionId): Promise<readonly SessionId[]> {
+    this.calls.push({ method: 'delete', args: [sessionId] })
+    if (this.records.has(sessionId)) await this.remove(sessionId)
+    return [sessionId]
+  }
+
+  /**
+   * Recorded empty-trash stub: no-op returning empty deletion summary.
+   * @returns empty deletion summary.
+   */
+  emptyTrash(): Promise<{
+    readonly deletedSessionIds: readonly SessionId[]
+    readonly failed: readonly { readonly sessionId: SessionId; readonly code: string; readonly message: string }[]
+  }> {
+    this.calls.push({ method: 'emptyTrash', args: [] })
+    return Promise.resolve({ deletedSessionIds: [], failed: [] })
   }
 
   /**

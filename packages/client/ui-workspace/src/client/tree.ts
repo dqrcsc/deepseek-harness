@@ -75,6 +75,8 @@ export interface SessionNode {
   pinned: boolean
   /** In the registry-global archive set: shown grayed in place and not openable. */
   archived: boolean
+  /** In the registry-global trash set: shown in Trash view only and not openable. */
+  trashed?: boolean
   updatedAt: number
   /** Workspace root the Session works in; absent when the Host reports none or an empty path. */
   cwd?: string
@@ -118,6 +120,8 @@ export interface SearchResultNode {
   failed: boolean
   /** In the registry-global archive set: shown grayed and not openable. */
   archived: boolean
+  /** In the registry-global trash set: shown grayed and not openable. */
+  trashed?: boolean
   snippet?: string
   /** Best-match event sequence number when a content hit matched this session. */
   seq?: SessionSeq
@@ -241,26 +245,29 @@ export function pinCurrentBlank(
 }
 
 /**
- * Archived-row visibility choice: the default hides archived rows, `show`
- * mixes them into their kept slots, and `only` restricts the view (and
- * search) to archived rows.
+ * Row visibility choice: the default hides archived and trashed rows, `show`
+ * mixes archived rows into their kept slots, `only` restricts to archived rows,
+ * and `trash` restricts to trashed rows.
  */
-export type ArchivedFilter = 'default' | 'show' | 'only'
+export type ArchivedFilter = 'default' | 'show' | 'only' | 'trash'
 
 /**
  * Ordinary sessions are visible; among blank sessions, only the current one
  * is visible. Subagent children use their parent header catalog, and side
- * conversations open from their source Session's right Sidebar; archived
- * sessions follow the archived filter, while their accounting slots remain
- * either way so unarchiving restores position.
+ * conversations open from their source Session's right Sidebar; archived and
+ * trashed sessions follow the active visibility filter while keeping their
+ * accounting slots so restoring returns them to position.
  */
 function sessionVisible(
   session: SessionSummary,
   current: SessionId | undefined,
   archived: ReadonlySet<SessionId>,
+  trashed: ReadonlySet<SessionId>,
   archivedFilter: ArchivedFilter,
 ): boolean {
   if (session.origin === 'subagent' || session.origin === 'side') return false
+  if (archivedFilter === 'trash') return trashed.has(session.id)
+  if (trashed.has(session.id)) return false
   if (session.blank && session.id !== current) return false
   switch (archivedFilter) {
     case 'default':
@@ -281,7 +288,9 @@ export interface SessionRowState {
   pinnedSessionIds: readonly SessionId[]
   /** Archive set; members keep their slots and show grayed while visible. */
   archivedSessionIds: readonly SessionId[]
-  /** Archived-row visibility choice applied to lists and search alike. */
+  /** Trash set; members appear only in the Trash view. */
+  trashedSessionIds?: readonly SessionId[]
+  /** Row visibility choice applied to lists and search alike. */
   archivedFilter: ArchivedFilter
 }
 
@@ -354,6 +363,7 @@ function groupByWorkspace(
   list: SessionListState,
   workspaces: readonly WorkspaceView[],
   archived: ReadonlySet<SessionId>,
+  trashed: ReadonlySet<SessionId>,
   archivedFilter: ArchivedFilter,
   ungroupedOrder: readonly string[] | undefined,
 ): Group[] {
@@ -366,12 +376,12 @@ function groupByWorkspace(
       const summary = list.byId[id]
       if (summary === undefined) continue // account may lead the list pull; the row appears when the summary lands
       accounted.add(id)
-      if (!sessionVisible(summary, current, archived, archivedFilter)) continue
+      if (!sessionVisible(summary, current, archived, trashed, archivedFilter)) continue
       members.push(summary)
     }
-    // The archived-only view lists archives, not the Workspace inventory, so
-    // a Workspace without archived Sessions contributes no group.
-    if (archivedFilter === 'only' && members.length === 0) continue
+    // Filtered views (`only` archived / `trash`) list matching Sessions, not the
+    // full Workspace inventory, so empty groups are omitted.
+    if ((archivedFilter === 'only' || archivedFilter === 'trash') && members.length === 0) continue
     groups.push(buildGroup(
       workspace.workspaceId, workspace.workspaceId, workspace.path,
       Date.parse(workspace.createdAt), workspace.title, members,
@@ -380,7 +390,7 @@ function groupByWorkspace(
   const stray = list.ids
     .map(id => list.byId[id])
     .filter((s): s is SessionSummary =>
-      s !== undefined && !accounted.has(s.id) && sessionVisible(s, current, archived, archivedFilter))
+      s !== undefined && !accounted.has(s.id) && sessionVisible(s, current, archived, trashed, archivedFilter))
   if (stray.length > 0) {
     groups.push(buildGroup(
       UNGROUPED_KEY,
@@ -419,11 +429,13 @@ function sessionNode(
   statuses: SessionStatuses,
   pinned: ReadonlySet<SessionId>,
   archived: ReadonlySet<SessionId>,
+  trashed: ReadonlySet<SessionId>,
 ): SessionNode {
   const status = statuses.get(s.id)
   const pendingInteraction = visiblePendingKind(status?.pendingInteraction?.kind)
   // Rows show the checkout the Session works in; grouping stays with the header's original project.
   const root = selectSessionDirectory(list, s.id)
+  const isTrashed = trashed.has(s.id)
   return {
     id: s.id,
     title: sessionTitle(s),
@@ -432,8 +444,9 @@ function sessionNode(
     runningSubagentCount: runningChildCount(list, s.id, statuses),
     completed: status?.completionUnread === true,
     failed: status?.completionFailed === true,
-    pinned: !archived.has(s.id) && pinned.has(s.id),
+    pinned: !archived.has(s.id) && !isTrashed && pinned.has(s.id),
     archived: archived.has(s.id),
+    ...(isTrashed ? { trashed: true } : {}),
     updatedAt: s.updatedAt,
     ...(root === undefined || root === '' ? {} : { cwd: root }),
     ...(pendingInteraction === undefined ? {} : { pendingInteraction }),
@@ -464,6 +477,7 @@ export function deriveGroups(
   view: TreeView,
 ): GroupNode[] {
   const archived = new Set(rowState.archivedSessionIds)
+  const trashed = new Set(rowState.trashedSessionIds ?? [])
   const pinned = new Set(rowState.pinnedSessionIds)
   const expandedGroups = new Set(view.expandedGroups)
   const current = currentRowSessionId(list)
@@ -471,7 +485,7 @@ export function deriveGroups(
     ? undefined
     : owningGroupKey(workspaces, current)
   const groups: GroupNode[] = []
-  for (const g of groupByWorkspace(list, workspaces, archived, rowState.archivedFilter, view.ungroupedOrder)) {
+  for (const g of groupByWorkspace(list, workspaces, archived, trashed, rowState.archivedFilter, view.ungroupedOrder)) {
     const expanded = expandedGroups.has(g.key)
     groups.push({
       key: g.key,
@@ -484,7 +498,7 @@ export function deriveGroups(
       containsCurrent: g.key === currentGroup,
       sessions: expanded
         ? sectionMembers(g.sessions, pinned, archived)
-          .map(session => sessionNode(session, list, statuses, pinned, archived))
+          .map(session => sessionNode(session, list, statuses, pinned, archived, trashed))
         : [],
     })
   }
@@ -505,18 +519,21 @@ export function sessionMemberIds(list: SessionListState): SessionId[] {
  * @param list - sessions list snapshot.
  * @param archivedSessionIds - registry-global archive set.
  * @param archivedFilter - archived-row visibility choice.
+ * @param trashedSessionIds - optional registry-global trash set.
  * @returns known visible Session ids in list order, including ordinary forks and only the current blank.
  */
 export function visibleSessionIds(
   list: SessionListState,
   archivedSessionIds: readonly SessionId[],
   archivedFilter: ArchivedFilter,
+  trashedSessionIds: readonly SessionId[] = [],
 ): SessionId[] {
   const archived = new Set(archivedSessionIds)
+  const trashed = new Set(trashedSessionIds)
   const current = currentRowSessionId(list)
   return list.ids.filter((id) => {
     const s = list.byId[id]
-    return s !== undefined && sessionVisible(s, current, archived, archivedFilter)
+    return s !== undefined && sessionVisible(s, current, archived, trashed, archivedFilter)
   })
 }
 
@@ -536,16 +553,17 @@ export function deriveFlat(
   statuses: SessionStatuses,
 ): SessionNode[] {
   const archived = new Set(rowState.archivedSessionIds)
+  const trashed = new Set(rowState.trashedSessionIds ?? [])
   const pinned = new Set(rowState.pinnedSessionIds)
   const current = currentRowSessionId(list)
   const members = sessionIds.flatMap((id) => {
     const session = list.byId[id]
-    return session !== undefined && sessionVisible(session, current, archived, rowState.archivedFilter)
+    return session !== undefined && sessionVisible(session, current, archived, trashed, rowState.archivedFilter)
       ? [session]
       : []
   })
   return sectionMembers(members, pinned, archived)
-    .map(session => sessionNode(session, list, statuses, pinned, archived))
+    .map(session => sessionNode(session, list, statuses, pinned, archived, trashed))
 }
 
 /** Display label of each Session's Workspace: its first Workspace's title, else its cwd label. */
@@ -568,6 +586,7 @@ function workspaceLabels(workspaces: readonly WorkspaceView[]): (summary: Sessio
  * @param archivedSessionIds - registry-global archive set (members match per the archived filter).
  * @param archivedFilter - archived-row visibility choice; search follows it.
  * @param previous - the index of an earlier list; its prepared titles, labels, and ids are reused.
+ * @param trashedSessionIds - optional registry-global trash set.
  * @returns the index {@link deriveSearchResults} searches.
  */
 export function sessionSearchIndex(
@@ -576,13 +595,15 @@ export function sessionSearchIndex(
   archivedSessionIds: readonly SessionId[],
   archivedFilter: ArchivedFilter,
   previous?: TextSearchIndex<SessionSummary>,
+  trashedSessionIds: readonly SessionId[] = [],
 ): TextSearchIndex<SessionSummary> {
   const archived = new Set(archivedSessionIds)
+  const trashed = new Set(trashedSessionIds)
   const current = currentRowSessionId(list)
   const labelOf = workspaceLabels(workspaces)
   const visible = list.ids.filter((id) => {
     const summary = list.byId[id]
-    return summary !== undefined && !summary.blank && sessionVisible(summary, current, archived, archivedFilter)
+    return summary !== undefined && !summary.blank && sessionVisible(summary, current, archived, trashed, archivedFilter)
   })
   const sessions = orderByRecency(visible, list.byId).map(id => list.byId[id] as SessionSummary)
   const keys = (summary: SessionSummary): SearchKeys => ({ fuzzy: [sessionTitle(summary), labelOf(summary)], substring: [summary.id] })
@@ -603,6 +624,7 @@ export function sessionSearchIndex(
  * @param content - ranked Host content-search page.
  * @param limit - protocol-owned maximum merged row count.
  * @param index - {@link sessionSearchIndex} of the same list, Workspaces, and archive choice.
+ * @param trashedSessionIds - optional registry-global trash set.
  * @returns bounded deduplicated flat rows and a refine-query hint bit.
  */
 export function deriveSearchResults(
@@ -615,9 +637,11 @@ export function deriveSearchResults(
   content: { items: readonly SessionSearchResultItem[]; hasMore: boolean },
   limit: number,
   index: TextSearchIndex<SessionSummary>,
+  trashedSessionIds: readonly SessionId[] = [],
 ): SearchResultSet {
   if (query.trim() === '') return { items: [], hasMore: false }
   const archived = new Set(archivedSessionIds)
+  const trashed = new Set(trashedSessionIds)
   const current = currentRowSessionId(list)
   const labelOf = workspaceLabels(workspaces)
   const contentBySession = new Map<SessionId, SessionSearchResultItem>()
@@ -637,7 +661,7 @@ export function deriveSearchResults(
   for (const summary of orderedLocal) include(summary)
   for (const item of content.items) {
     const summary = list.byId[item.sessionId]
-    if (summary !== undefined && !summary.blank && sessionVisible(summary, current, archived, archivedFilter)) include(summary)
+    if (summary !== undefined && !summary.blank && sessionVisible(summary, current, archived, trashed, archivedFilter)) include(summary)
   }
 
   return {
@@ -657,6 +681,7 @@ export function deriveSearchResults(
         completed: status?.completionUnread === true,
         failed: status?.completionFailed === true,
         archived: archived.has(summary.id),
+        ...(trashed.has(summary.id) ? { trashed: true } : {}),
         ...(match === undefined ? {} : {
           snippet: match.snippet,
           ...(match.seq === undefined ? {} : { seq: match.seq as SessionSeq }),

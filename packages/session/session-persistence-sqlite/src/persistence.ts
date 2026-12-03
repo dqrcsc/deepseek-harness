@@ -9,7 +9,7 @@ import { z } from 'zod'
 import { HarnessError } from '@deepseek-ai/dsh-llm'
 import { assertNever } from '@deepseek-ai/dsh-util-values'
 import { SessionPersistence, SessionAlreadyExistsError, SessionPersistenceNotFoundError, materializeCreateHeader } from '@deepseek-ai/dsh-session-persistence'
-import type { SessionAccess, SessionPersistenceCreateOptions, SessionPersistenceOpenOptions,
+import type { SessionAccess, SessionPersistenceCreateOptions, SessionPersistenceDeleteOptions, SessionPersistenceOpenOptions,
   SessionPersistenceStatOptions, SessionPersistenceListOptions, SessionPersistenceSnapshot } from '@deepseek-ai/dsh-session-persistence'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import type { SessionHeader } from '@deepseek-ai/dsh-session'
@@ -245,6 +245,28 @@ export class SqliteSessionPersistence extends SessionPersistence {
   }
 
   async flush(): Promise<void> { await this.sqlite.flush() }
+
+  async delete(id: SessionId, options?: SessionPersistenceDeleteOptions): Promise<boolean> {
+    options?.signal?.throwIfAborted()
+    await this.start()
+    options?.signal?.throwIfAborted()
+    await this.sqlite.assertRoutingDatabase()
+    // Delete SQLite rows under write ownership first so an ownership refusal leaves routing intact.
+    const markerFile = this.markerPath(id)
+    const deletedSqlite = await this.sqlite.delete(id, options?.signal)
+    if (deletedSqlite) {
+      this.publishedRoutes.delete(id)
+      await rm(markerFile, { force: true })
+    }
+    const deletedJsonl = await this.jsonl.deleteStoredJsonl(id, options?.signal)
+    if (!deletedSqlite && deletedJsonl) {
+      this.publishedRoutes.delete(id)
+      await rm(markerFile, { force: true })
+    }
+    const deleted = deletedSqlite || deletedJsonl
+    if (deleted) this.ctx.emit('session-persistence/deleted', id)
+    return deleted
+  }
 
   /**
    * Reclaim unused SQLite pages and truncate the WAL on an isolated worker connection.

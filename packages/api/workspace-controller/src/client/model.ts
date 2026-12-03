@@ -15,6 +15,9 @@ import type {
   WorkspaceOrderValue,
   WorkspacePinSessionRequest,
   WorkspacePinValue,
+  WorkspaceRestoreSessionRequest,
+  WorkspaceTrashSessionRequest,
+  WorkspaceTrashValue,
   WorkspaceUnarchiveSessionRequest,
   WorkspaceUnpinSessionRequest,
   WorkspaceValue,
@@ -35,6 +38,8 @@ export interface WorkspaceSnapshot {
   readonly archivedSessionIds: WorkspaceArchiveValue['archivedSessionIds']
   /** Complete registry-global pin set, most recently pinned first. */
   readonly pinnedSessionIds: WorkspacePinValue['pinnedSessionIds']
+  /** Complete registry-global trash set in Host order. */
+  readonly trashedSessionIds: WorkspaceTrashValue['trashedSessionIds']
   readonly state: 'idle' | 'loading' | 'error'
   readonly phase: WorkspaceListPhase
   readonly error: RemoteFailure | null
@@ -54,6 +59,8 @@ export interface WorkspaceFollowSink {
   replaceArchived(sessionIds: WorkspaceArchiveValue['archivedSessionIds']): void
   /** Replace the complete pinned Session set. */
   replacePinned(pinnedSessionIds: WorkspacePinValue['pinnedSessionIds']): void
+  /** Replace the complete trashed Session set. */
+  replaceTrashed(trashedSessionIds: WorkspaceTrashValue['trashedSessionIds']): void
 }
 
 /**
@@ -63,6 +70,7 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
   private items: readonly WorkspaceView[] = []
   private archivedSessionIds: WorkspaceArchiveValue['archivedSessionIds'] = []
   private pinnedSessionIds: WorkspacePinValue['pinnedSessionIds'] = []
+  private trashedSessionIds: WorkspaceTrashValue['trashedSessionIds'] = []
   private state: WorkspaceSnapshot['state'] = 'loading'
   private phase: WorkspaceListPhase = 'pending'
   private error: RemoteFailure | null = null
@@ -76,6 +84,8 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
   private archiveRequestSeq = 0
   /** Latest pin-set request; a later request or a pushed set supersedes it. */
   private pinRequestSeq = 0
+  /** Latest trash-set request; a later request or a pushed set supersedes it. */
+  private trashRequestSeq = 0
   /** Host Workspace ids are never reused, so delayed data cannot resurrect a removed row. */
   private readonly removedIds = new Set<WorkspaceId>()
   private readonly listeners = new Set<() => void>()
@@ -258,6 +268,45 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
   }
 
   /**
+   * Move one Session into the trash set and install the returned sets.
+   * @param sessionId - Session to move to trash.
+   * @param options - Whether the Host stops running work instead of refusing.
+   * @returns generated Remote result.
+   */
+  async trashSession(
+    sessionId: WorkspaceTrashSessionRequest['sessionId'],
+    options: Pick<WorkspaceTrashSessionRequest, 'stopActivity'> = {},
+  ): Promise<RemoteResult<WorkspaceTrashValue>> {
+    const requestSeq = ++this.trashRequestSeq
+    const result = await this.remote.trashSession({
+      sessionId,
+      ...(options.stopActivity === true ? { stopActivity: true } : {}),
+    })
+    if (result.ok && requestSeq === this.trashRequestSeq) {
+      this.installTrashed(result.value.trashedSessionIds)
+      this.installArchived(result.value.archivedSessionIds ?? this.archivedSessionIds.filter(id => id !== sessionId))
+      this.installPinned(result.value.pinnedSessionIds ?? this.pinnedSessionIds.filter(id => id !== sessionId))
+    }
+    return result
+  }
+
+  /**
+   * Restore one Session from the trash set and install the returned trash set.
+   * @param sessionId - Session to restore.
+   * @returns generated Remote result.
+   */
+  async restoreSession(
+    sessionId: WorkspaceRestoreSessionRequest['sessionId'],
+  ): Promise<RemoteResult<WorkspaceTrashValue>> {
+    const requestSeq = ++this.trashRequestSeq
+    const result = await this.remote.restoreSession({ sessionId })
+    if (result.ok && requestSeq === this.trashRequestSeq) {
+      this.installTrashed(result.value.trashedSessionIds)
+    }
+    return result
+  }
+
+  /**
    * Replace the projection from one complete stream-generation baseline.
    * @param baseline - complete Workspace and archive projection.
    */
@@ -265,9 +314,11 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
     this.orderFrameGeneration++
     this.archiveRequestSeq++
     this.pinRequestSeq++
+    this.trashRequestSeq++
     this.installViews(baseline.items)
     this.installArchived(baseline.archivedSessionIds)
     this.installPinned(baseline.pinnedSessionIds)
+    this.installTrashed(baseline.trashedSessionIds)
     this.state = 'idle'
     this.phase = 'ready'
     this.error = null
@@ -306,6 +357,15 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
   replacePinned(pinnedSessionIds: WorkspacePinValue['pinnedSessionIds']): void {
     this.pinRequestSeq++
     this.installPinned(pinnedSessionIds)
+  }
+
+  /**
+   * Replace the trashed Session set from the current follow generation.
+   * @param trashedSessionIds - complete Host-confirmed trash set.
+   */
+  replaceTrashed(trashedSessionIds: WorkspaceTrashValue['trashedSessionIds']): void {
+    this.trashRequestSeq++
+    this.installTrashed(trashedSessionIds)
   }
 
   /** Keep the last complete projection visible while a lost carrier reconnects. */
@@ -350,6 +410,7 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
       items: this.items,
       archivedSessionIds: this.archivedSessionIds,
       pinnedSessionIds: this.pinnedSessionIds,
+      trashedSessionIds: this.trashedSessionIds,
       state: this.state,
       phase: this.phase,
       error: this.error,
@@ -367,6 +428,13 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
     if (pinnedSessionIds.length === this.pinnedSessionIds.length
       && pinnedSessionIds.every((id, index) => id === this.pinnedSessionIds[index])) return
     this.pinnedSessionIds = [...pinnedSessionIds]
+    this.invalidate()
+  }
+
+  private installTrashed(trashedSessionIds: WorkspaceTrashValue['trashedSessionIds']): void {
+    if (trashedSessionIds.length === this.trashedSessionIds.length
+      && trashedSessionIds.every((id, index) => id === this.trashedSessionIds[index])) return
+    this.trashedSessionIds = [...trashedSessionIds]
     this.invalidate()
   }
 

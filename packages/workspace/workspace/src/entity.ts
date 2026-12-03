@@ -162,6 +162,17 @@ export class WorkspaceEntity implements Workspace {
       : { ...record, sessionIds: [sessionId, ...record.sessionIds] })
   }
 
+  /**
+   * Drop a permanently deleted session id from this workspace's durable account.
+   * @param sessionId - Deleted session id to remove when present.
+   */
+  async removeSession(sessionId: SessionId): Promise<void> {
+    if (!this.record.sessionIds.includes(sessionId)) return
+    await this.mutate(record => record.sessionIds.includes(sessionId)
+      ? { ...record, sessionIds: record.sessionIds.filter(id => id !== sessionId) }
+      : record)
+  }
+
   async insertSessionBefore(sessionId: SessionId, beforeSessionId?: SessionId): Promise<void> {
     await this.mutate((record) => {
       if (!record.sessionIds.includes(sessionId)) {

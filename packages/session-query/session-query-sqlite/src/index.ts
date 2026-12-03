@@ -265,6 +265,11 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
       const service = childCtx.sessionPersistence
       const binding = { identity: Symbol(), service }
       this._persistenceBinding = binding
+      childCtx.on('session-persistence/deleted', (id: SessionId) => {
+        void this._purgeDeletedSession(id).catch((error: unknown) => {
+          this.ctx.logger.warn(`session-query-sqlite: failed to purge deleted session "${id}": ${String(error)}`)
+        })
+      })
       childCtx.effect(() => () => {
         /* v8 ignore next -- a stale optional-service disposer cannot clear a replacement */
         if (this._persistenceBinding !== binding) return
@@ -622,6 +627,37 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
       db.prepare('DELETE FROM temp.live_docs WHERE session_id = ?').run(id)
       db.prepare('DELETE FROM temp.live_sessions WHERE id = ?').run(id)
     }
+  }
+
+  /** Eagerly purge a deleted session from the open derived index so deleted text and embeddings do not linger until the next search. */
+  private async _purgeDeletedSession(id: SessionId): Promise<void> {
+    if (this._closed || this._db === undefined) return
+    await this._serialized(undefined, () => {
+      if (this._closed || this._db === undefined) return Promise.resolve()
+      const db = this._db
+      let began = false
+      try {
+        db.exec('BEGIN IMMEDIATE')
+        began = true
+        this._deleteSession('persisted', id)
+        db.prepare('DELETE FROM persisted_embeddings WHERE session_id = ?').run(id)
+        this._deleteSession('live', id)
+        const nextGeneration = this._mainGeneration() + 1
+        db.prepare('UPDATE search_state SET global_generation = ? WHERE singleton = 1').run(nextGeneration)
+        db.exec('COMMIT')
+        this._globalGeneration = Math.max(this._globalGeneration, nextGeneration)
+      } catch (error: unknown) {
+        if (began) {
+          try {
+            db.exec('ROLLBACK')
+          } catch (_rollbackFailed) {
+            // The original SQLite failure remains the actionable cause.
+          }
+        }
+        throw error
+      }
+      return Promise.resolve()
+    })
   }
 
   private _replacePersistedSession(

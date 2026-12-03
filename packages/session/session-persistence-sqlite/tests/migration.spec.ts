@@ -22,7 +22,7 @@ async function fixture() {
     reportDerivation: () => {}, reportUpgrade: () => {}, reportSetAside: () => {}, reportRecovery: () => {},
     reportArchive: () => {} })
   const jsonl: JsonlBackend = {
-    hasStoredJsonl: async () => true, list: async () => [],
+    hasStoredJsonl: async () => true, list: async () => [], deleteStoredJsonl: async () => false,
     stat: async () => ({ header, revision: SessionPersistenceRevision('legacy'), eventCount: 0 }),
     prepare: async () => ({ header, inheritedEventCount: SessionLogOffset(0), events: [],
       commit: async publish => publish({ header, inheritedEventCount: SessionLogOffset(0), events: [] }) }),

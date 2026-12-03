@@ -31,6 +31,19 @@ export class WorkspaceArchiveError extends Error {
   }
 }
 
+/**
+ * Moving a Session to trash failed on the Host. `rpcError.code` distinguishes
+ * `workspace/session-active` from a missing session or carrier fault.
+ */
+export class WorkspaceTrashError extends Error {
+  override readonly name = 'WorkspaceTrashError'
+
+  /** @param rpcError - Host business or folded carrier failure. */
+  constructor(readonly rpcError: RemoteFailure) {
+    super(`workspace session trash failed: ${rpcError.code}: ${rpcError.message}`)
+  }
+}
+
 /** Bare observable source for the Workspace Controller snapshot. */
 export interface WorkspaceSource {
   /** Read the identity-stable current snapshot. */
@@ -100,6 +113,19 @@ export interface IWorkspaces {
    * @param sessionId - Session to unpin.
    */
   unpinSession(sessionId: SessionId): Promise<void>
+  /**
+   * Move a Session into the trash set.
+   * @param sessionId - Session to move to trash.
+   * @param options - `stopActivity` asks the Host to stop the Session's running work instead of refusing.
+   * @throws {WorkspaceTrashError} when the Host refuses; without `stopActivity` a Session with
+   *   running work fails as `workspace/session-active`.
+   */
+  trashSession(sessionId: SessionId, options?: { readonly stopActivity?: boolean }): Promise<void>
+  /**
+   * Restore a Session from the trash set.
+   * @param sessionId - Session to restore.
+   */
+  restoreSession(sessionId: SessionId): Promise<void>
   /**
    * Move a Session within one Workspace account.
    * @param workspaceId - owning Workspace.
@@ -173,6 +199,16 @@ export class WorkspaceController extends Service implements IWorkspaces {
   async unpinSession(sessionId: SessionId): Promise<void> {
     const result = await this.model.unpinSession(sessionId)
     if (!result.ok) throw commandError('session unpin', result.error)
+  }
+
+  async trashSession(sessionId: SessionId, options: { readonly stopActivity?: boolean } = {}): Promise<void> {
+    const result = await this.model.trashSession(sessionId, options)
+    if (!result.ok) throw new WorkspaceTrashError(result.error)
+  }
+
+  async restoreSession(sessionId: SessionId): Promise<void> {
+    const result = await this.model.restoreSession(sessionId)
+    if (!result.ok) throw commandError('session restore', result.error)
   }
 
   async insertSessionBefore(

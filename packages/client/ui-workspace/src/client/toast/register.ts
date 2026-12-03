@@ -13,7 +13,7 @@ import { ArchiveToastEntry, ToastEntry, WorkspaceToast } from './Toast.tsx'
 export function registerToasts(
   ctx: Context,
   viewStore: WorkspaceViewStoreHandle,
-  actions: Pick<RowToastActions, 'undoArchive' | 'showArchived' | 'openForkSource'>,
+  actions: Pick<RowToastActions, 'undoArchive' | 'showArchived' | 'undoTrash' | 'showTrash' | 'openForkSource'>,
 ): void {
   const archiveFilterAction: ArchiveToastInjected['filterAction'] = (t, dismiss) => ({
     prefix: t('toast.archivedOr'), label: t('toast.archivedFilter'),
@@ -99,5 +99,55 @@ export function registerToasts(
         }),
       }, ArchiveToastEntry)
     }
+    for (const key of ['trashed', 'stoppedAndTrashed'] as const) {
+      yield ctx.slots.register({
+        name: 'workspace.toast', key, locale: 'workspace',
+        inject: (): ToastDisplayInjected<typeof key> => ({
+          display: (notice, t, dismiss) => ({
+            text: t(`toast.${notice.kind}`), tone: 'success', holdMs: 6000,
+            actions: [
+              { label: t('toast.archivedUndo'), onClick: () => { dismiss(); actions.undoTrash(notice.sessionId) } },
+              { prefix: t('toast.archivedOr'), label: t('toast.viewTrash'), onClick: () => { dismiss(); actions.showTrash() } },
+            ],
+          }),
+        }),
+      }, ToastEntry<PropsRuntime<'workspace.toast', typeof key>>)
+    }
+    yield ctx.slots.register({
+      name: 'workspace.toast', key: 'trashedNotOpenable', locale: 'workspace',
+      inject: (): ToastDisplayInjected<'trashedNotOpenable'> => ({
+        display: (_notice, t) => ({ text: t('toast.trashedNotOpenable'), tone: 'warning' }),
+      }),
+    }, ToastEntry<PropsRuntime<'workspace.toast', 'trashedNotOpenable'>>)
+    yield ctx.slots.register({
+      name: 'workspace.toast', key: 'trashFailed', locale: 'workspace',
+      inject: (): ToastDisplayInjected<'trashFailed'> => ({
+        display: (_notice, t) => ({ text: t('toast.trashFailed'), tone: 'warning' }),
+      }),
+    }, ToastEntry<PropsRuntime<'workspace.toast', 'trashFailed'>>)
+    yield ctx.slots.register({
+      name: 'workspace.toast', key: 'restoreFailed', locale: 'workspace',
+      inject: (): ToastDisplayInjected<'restoreFailed'> => ({
+        display: (_notice, t) => ({ text: t('toast.restoreFailed'), tone: 'warning' }),
+      }),
+    }, ToastEntry<PropsRuntime<'workspace.toast', 'restoreFailed'>>)
+    yield ctx.slots.register({
+      name: 'workspace.toast', key: 'sessionDeleted', locale: 'workspace',
+      inject: (): ToastDisplayInjected<'sessionDeleted'> => ({
+        display: (_notice, t) => ({ text: t('toast.sessionDeleted'), tone: 'success' }),
+      }),
+    }, ToastEntry<PropsRuntime<'workspace.toast', 'sessionDeleted'>>)
+    yield ctx.slots.register({
+      name: 'workspace.toast', key: 'trashEmptied', locale: 'workspace',
+      inject: (): ToastDisplayInjected<'trashEmptied'> => ({
+        display: (notice, t) => ({
+          text: notice.failedCount > 0
+            ? t('toast.trashEmptiedPartial', { deleted: notice.deletedCount, failed: notice.failedCount })
+            : t('toast.trashEmptied', { deleted: notice.deletedCount }),
+          tone: notice.failedCount > 0 ? 'warning' : 'success',
+          holdMs: 6000,
+        }),
+      }),
+    }, ToastEntry<PropsRuntime<'workspace.toast', 'trashEmptied'>>)
   })
 }

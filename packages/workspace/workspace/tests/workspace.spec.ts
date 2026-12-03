@@ -206,7 +206,9 @@ describe('WorkspaceRegistry lifecycle and bootstrap', () => {
     await fiber.await()
     expect(ctx.workspaceRegistry.list()).toEqual([])
     expect(list).toHaveBeenCalledTimes(1)
-    expect(storedState(pool)).toEqual({ initialized: true, workspaceIds: [], archivedSessionIds: [], pinnedSessionIds: [] })
+    expect(storedState(pool)).toEqual({
+      initialized: true, workspaceIds: [], archivedSessionIds: [], pinnedSessionIds: [], trashedSessionIds: [],
+    })
   })
 
   it('bootstraps once from list headers only, in workspace/session createdAt order', async () => {
@@ -241,6 +243,7 @@ describe('WorkspaceRegistry lifecycle and bootstrap', () => {
       workspaceIds: result.registry.list().map(workspace => workspace.id),
       archivedSessionIds: [],
       pinnedSessionIds: [],
+      trashedSessionIds: [],
     })
   })
 
@@ -269,7 +272,9 @@ describe('WorkspaceRegistry lifecycle and bootstrap', () => {
     const second = await harness({ pool, sessions: [header('late', late, 100)] })
     expect(second.list).not.toHaveBeenCalled()
     expect(second.registry.list()).toEqual([])
-    expect(storedState(pool)).toEqual({ initialized: true, workspaceIds: [], archivedSessionIds: [], pinnedSessionIds: [] })
+    expect(storedState(pool)).toEqual({
+      initialized: true, workspaceIds: [], archivedSessionIds: [], pinnedSessionIds: [], trashedSessionIds: [],
+    })
   })
 
   it('reuses partial records after a bootstrap record write fails', async () => {
@@ -523,7 +528,9 @@ describe('WorkspaceRegistry create and lookup', () => {
     await expect(result.registry.delete(workspace.id)).resolves.toBe(false)
     expect(result.registry.get(workspace.id)).toBeUndefined()
     expect(result.registry.list()).toEqual([])
-    expect(storedState(result.pool)).toEqual({ initialized: true, workspaceIds: [], archivedSessionIds: [], pinnedSessionIds: [] })
+    expect(storedState(result.pool)).toEqual({
+      initialized: true, workspaceIds: [], archivedSessionIds: [], pinnedSessionIds: [], trashedSessionIds: [],
+    })
     expect(result.pool.media.get('workspace')!.tables.get('workspaces')!.has(workspace.id)).toBe(false)
     await expect(realpath(dir)).resolves.toBe(dir)
     expect(result.list).toHaveBeenCalledTimes(1)
@@ -568,6 +575,7 @@ describe('WorkspaceRegistry create and lookup', () => {
       workspaceIds: [],
       archivedSessionIds: [],
       pinnedSessionIds: [],
+      trashedSessionIds: [],
       pendingMutation: { operation: 'delete', workspaceId: workspace.id },
     })
     const reregistered = await first.registry.create(dir)
@@ -577,6 +585,7 @@ describe('WorkspaceRegistry create and lookup', () => {
       workspaceIds: [reregistered.id],
       archivedSessionIds: [],
       pinnedSessionIds: [],
+      trashedSessionIds: [],
     })
     await first.fiber.dispose()
 
@@ -1017,7 +1026,9 @@ describe('header-validated membership projection', () => {
     const createRecovery = await harness({ pool: interruptedCreate })
     expect(createRecovery.registry.list()).toEqual([])
     expect(interruptedCreate.media.get('workspace')!.tables.get('workspaces')!.has(createId)).toBe(false)
-    expect(storedState(interruptedCreate)).toEqual({ initialized: true, workspaceIds: [], archivedSessionIds: [], pinnedSessionIds: [] })
+    expect(storedState(interruptedCreate)).toEqual({
+      initialized: true, workspaceIds: [], archivedSessionIds: [], pinnedSessionIds: [], trashedSessionIds: [],
+    })
 
     const interruptedDelete = storedPool(
       [[deleteId, record(deleteDir, [])]],
@@ -1030,7 +1041,9 @@ describe('header-validated membership projection', () => {
     const deleteRecovery = await harness({ pool: interruptedDelete })
     expect(deleteRecovery.registry.list()).toEqual([])
     expect(interruptedDelete.media.get('workspace')!.tables.get('workspaces')!.has(deleteId)).toBe(false)
-    expect(storedState(interruptedDelete)).toEqual({ initialized: true, workspaceIds: [], archivedSessionIds: [], pinnedSessionIds: [] })
+    expect(storedState(interruptedDelete)).toEqual({
+      initialized: true, workspaceIds: [], archivedSessionIds: [], pinnedSessionIds: [], trashedSessionIds: [],
+    })
 
     const corruptPending = storedPool(
       [[deleteId, record(deleteDir, [])]],
@@ -1599,6 +1612,69 @@ describe('archive follow-up lifecycle', () => {
       await result.registry.archiveSession(brandString<SessionId>('cleanup-error'))
       expect(storedState(result.pool).archivedSessionIds).toEqual(['cleanup-error'])
       expect(warning).toHaveBeenCalled()
+    } finally { await result.ctx.fiber.dispose() }
+  })
+})
+
+describe('session trash, restore, and purge', () => {
+  it('moves a session to trash, clears pin and archive, restores it, and purges all references', async () => {
+    const dir = await makeDir('trash-lifecycle')
+    const id = brandString<SessionId>('trash-one')
+    const result = await harness({ sessions: [header('trash-one', dir, 100)] })
+    try {
+      const workspace = result.registry.list()[0]!
+      expect(workspace.sessionIds).toEqual([id])
+
+      await result.registry.pinSession(id)
+      expect(result.registry.pinnedSessionIds).toEqual([id])
+
+      await result.registry.trashSession(id)
+      expect(result.registry.trashedSessionIds).toEqual([id])
+      expect(result.registry.pinnedSessionIds).toEqual([])
+      expect(result.registry.archivedSessionIds).toEqual([])
+      expect(workspace.sessionIds).toEqual([id])
+
+      // Pinning or archiving a trashed session is refused.
+      await expect(result.registry.pinSession(id)).rejects.toThrow(/in trash/)
+      await expect(result.registry.archiveSession(id)).rejects.toThrow(/in trash/)
+
+      // Restoring brings it back to normal visibility in its original workspace slot.
+      await result.registry.restoreSession(id)
+      expect(result.registry.trashedSessionIds).toEqual([])
+      expect(workspace.sessionIds).toEqual([id])
+
+      // Archiving then trashing clears archive membership cleanly.
+      await result.registry.archiveSession(id)
+      expect(result.registry.archivedSessionIds).toEqual([id])
+      await result.registry.trashSession(id)
+      expect(result.registry.trashedSessionIds).toEqual([id])
+      expect(result.registry.archivedSessionIds).toEqual([])
+
+      // Purging permanently removes workspace account, trash set, and header index.
+      await result.registry.purgeSession(id)
+      expect(result.registry.trashedSessionIds).toEqual([])
+      expect(workspace.sessionIds).toEqual([])
+    } finally { await result.ctx.fiber.dispose() }
+  })
+
+  it('refuses trashing an active session unless stopActivity is true', async () => {
+    const id = brandString<SessionId>('trash-active')
+    const result = await harness({ sessions: [header('trash-active')] })
+    try {
+      const stop = vi.fn()
+      result.ctx.on('workspace/session-activity', async (_req, next) => [
+        { kind: 'turn', items: [{ id: 'turn-1' }] },
+        ...(await next()),
+      ])
+      result.ctx.on('workspace/session-stop', stop)
+
+      await expect(result.registry.trashSession(id)).rejects.toThrow(/is active/)
+      expect(result.registry.trashedSessionIds).toEqual([])
+      expect(stop).not.toHaveBeenCalled()
+
+      await result.registry.trashSession(id, { stopActivity: true })
+      expect(result.registry.trashedSessionIds).toEqual([id])
+      expect(stop).toHaveBeenCalledWith({ sessionId: id })
     } finally { await result.ctx.fiber.dispose() }
   })
 })

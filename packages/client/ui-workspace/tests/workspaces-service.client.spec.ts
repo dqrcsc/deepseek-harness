@@ -93,11 +93,13 @@ function workspaceState(
   items: WorkspaceSnapshot['items'] = [],
   archivedSessionIds: readonly SessionId[] = [],
   phase: WorkspaceSnapshot['phase'] = 'ready',
+  trashedSessionIds: readonly SessionId[] = [],
 ): WorkspaceSnapshot {
   return {
     items,
     archivedSessionIds,
     pinnedSessionIds: [],
+    trashedSessionIds,
     phase,
     state: phase === 'ready' ? 'idle' : 'loading',
     error: null,
@@ -166,6 +168,8 @@ class FakeSessions implements ISessions {
   declare readonly searchResultLimit: ISessions['searchResultLimit']
   declare readonly refresh: ISessions['refresh']
   declare readonly search: ISessions['search']
+  declare readonly delete: ISessions['delete']
+  declare readonly emptyTrash: ISessions['emptyTrash']
   declare readonly scope: ISessions['scope']
   declare readonly scopeOf: ISessions['scopeOf']
   declare readonly sessionOf: ISessions['sessionOf']
@@ -234,6 +238,29 @@ class FakeWorkspaces implements IWorkspaces {
     this.list.update(state => ({
       ...state,
       pinnedSessionIds: state.pinnedSessionIds.filter(id => id !== sessionId),
+    }))
+  }
+
+  readonly trashCalls: SessionId[] = []
+  readonly restoreCalls: SessionId[] = []
+
+  async trashSession(sessionId: SessionId): Promise<void> {
+    this.trashCalls.push(sessionId)
+    this.list.update(state => ({
+      ...state,
+      trashedSessionIds: state.trashedSessionIds.includes(sessionId)
+        ? state.trashedSessionIds
+        : [...state.trashedSessionIds, sessionId],
+      archivedSessionIds: state.archivedSessionIds.filter(id => id !== sessionId),
+      pinnedSessionIds: state.pinnedSessionIds.filter(id => id !== sessionId),
+    }))
+  }
+
+  async restoreSession(sessionId: SessionId): Promise<void> {
+    this.restoreCalls.push(sessionId)
+    this.list.update(state => ({
+      ...state,
+      trashedSessionIds: state.trashedSessionIds.filter(id => id !== sessionId),
     }))
   }
 }

@@ -45,7 +45,7 @@ describe('SQLite persistence through the production headless profile', () => {
     expect(stderr).not.toContain('UNHANDLED')
     expect(files).toEqual([])
     expect(answers).toEqual({
-      version: [{ user_version: 3 }],
+      version: [{ user_version: 4 }],
       sessions: [{ sessions: 1, stored: 1 }],
       calls: [
         { provider: 'cli-mock', model: 'cli-mock', input_tokens: 11, output_tokens: 3, cache_read_tokens: 2, reasoning_tokens: null },

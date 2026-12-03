@@ -207,4 +207,43 @@ export class TestWorkspaces implements IWorkspaces {
       draft.pinnedSessionIds = draft.pinnedSessionIds.filter(id => id !== sessionId)
     })
   }
+
+  /**
+   * Move a session to Trash (recorded). The default mirrors the production face's
+   * observable effect: the id joins the trash set and leaves the pin and archive sets.
+   * @param sessionId - session to trash.
+   * @param options - optional stopActivity flag.
+   */
+  async trashSession(sessionId: SessionId, options?: { stopActivity?: boolean }): Promise<void> {
+    this.calls.push({ method: 'trashSession', args: options === undefined ? [sessionId] : [sessionId, options] })
+    const stub = this.stubs.get('trashSession')
+    if (stub !== undefined) {
+      await (stub(sessionId, options) as Promise<void>)
+      return
+    }
+    await this.update((draft) => {
+      if (!draft.trashedSessionIds.includes(sessionId)) {
+        draft.trashedSessionIds = [...draft.trashedSessionIds, sessionId]
+      }
+      draft.pinnedSessionIds = draft.pinnedSessionIds.filter(id => id !== sessionId)
+      draft.archivedSessionIds = draft.archivedSessionIds.filter(id => id !== sessionId)
+    })
+  }
+
+  /**
+   * Restore a session from Trash (recorded). The default mirrors the production face's
+   * observable effect: the id leaves the trash set.
+   * @param sessionId - session to restore.
+   */
+  async restoreSession(sessionId: SessionId): Promise<void> {
+    this.calls.push({ method: 'restoreSession', args: [sessionId] })
+    const stub = this.stubs.get('restoreSession')
+    if (stub !== undefined) {
+      await (stub(sessionId) as Promise<void>)
+      return
+    }
+    await this.update((draft) => {
+      draft.trashedSessionIds = draft.trashedSessionIds.filter(id => id !== sessionId)
+    })
+  }
 }

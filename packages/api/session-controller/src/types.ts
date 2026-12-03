@@ -200,6 +200,7 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     }
     'session/projections-unavailable': Record<string, never>
     'session/writer-held': { readonly sessionId: SessionId }
+    'session/not-trashed': { readonly sessionId: SessionId }
     'session/agent-busy': { readonly reason: string }
     'session/invalid-time-zone': { readonly value: string }
     'session/workspace-attach-failed': { readonly sessionId: SessionId; readonly workspaceId: string }
@@ -357,6 +358,32 @@ export interface SessionForkRequest {
 /** Identity of a newly forked Session. */
 export interface SessionForkValue {
   readonly sessionId: SessionId
+}
+
+/** Request to permanently delete one trashed Session and its subagent descendants. */
+export interface SessionDeleteRequest {
+  readonly sessionId: SessionId
+}
+
+/** Sessions permanently deleted by one `session/delete` call, including cascaded subagents. */
+export interface SessionDeleteValue {
+  readonly deletedSessionIds: readonly SessionId[]
+}
+
+/** Request to permanently delete every Session currently in Trash. */
+export interface SessionEmptyTrashRequest {}
+
+/** Per-session failure when emptying Trash partially fails. */
+export interface SessionEmptyTrashFailure {
+  readonly sessionId: SessionId
+  readonly code: string
+  readonly message: string
+}
+
+/** Outcome of `session/emptyTrash`, reporting every deleted Session and any failures. */
+export interface SessionEmptyTrashValue {
+  readonly deletedSessionIds: readonly SessionId[]
+  readonly failed: readonly SessionEmptyTrashFailure[]
 }
 
 /** Session prompt request. */
