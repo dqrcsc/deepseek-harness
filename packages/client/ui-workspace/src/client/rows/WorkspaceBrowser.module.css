@@ -621,23 +621,76 @@
   overflow-wrap: anywhere;
 }
 
-/* Trash view header strip: item count and Empty trash button above the list. */
-.trashBar {
-  flex: none;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  min-height: 28px;
-  padding: 2px var(--dsh-sidebar-row-padding) 6px;
+/* Independent collapsible Trash drawer rendered below normal Workspaces. */
+.trashSection {
+  margin-top: 4px;
+  padding: 8px 0 16px;
+  border-top: 0.5px solid var(--dsw-alias-border-l4);
   box-sizing: border-box;
 }
 
-.trashBarLabel {
+.trashHeaderRow {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  border-radius: var(--dsw-radius-md);
+  border-inline: var(--dsh-sidebar-paint-inset) solid transparent;
+  background-clip: padding-box;
+  box-sizing: border-box;
+  padding-inline-end: 4px;
+}
+
+.trashToggleButton {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--dsh-sidebar-label-gap);
+  height: 32px;
+  border: none;
+  border-radius: var(--dsw-radius-md);
+  padding: 0 8px 0 calc(var(--dsh-sidebar-row-padding) - var(--dsh-sidebar-paint-inset));
+  box-sizing: border-box;
+  background: transparent;
+  cursor: pointer;
+  text-align: left;
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 20px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.trashChevron,
+.trashIcon,
+.trashGroupChevron,
+.trashGroupFolder {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 20px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.trashArrow {
+  transition: transform 150ms var(--ds-ease-in-out);
+}
+
+.trashArrowOpen {
+  transform: rotate(90deg);
+}
+
+.trashTitle {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.trashCount,
+.trashGroupCount {
+  flex: none;
   font-size: 12px;
   line-height: 18px;
   color: var(--dsw-alias-label-tertiary);
@@ -647,74 +700,92 @@
   flex: none;
   border: none;
   border-radius: var(--dsw-radius-sm);
-  padding: 2px 6px;
+  padding: 3px 6px;
   background: transparent;
   cursor: pointer;
   font-size: 12px;
   font-weight: 500;
   line-height: 18px;
-  color: var(--dsw-alias-state-error-primary);
+  color: var(--dsw-alias-label-tertiary);
 }
 
+.trashToggleButton:focus-visible,
 .trashEmptyAction:focus-visible,
-.trashFooterButton:focus-visible {
+.trashGroupHeader:focus-visible {
   outline: var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
   outline-offset: -2px;
 }
 
-/* Compact Trash entry bar pinned below the scrolling list area. */
-.trashFooter {
-  flex: none;
-  padding-top: 4px;
-  box-sizing: border-box;
+.trashBody {
+  margin-top: 2px;
 }
 
-.trashFooterButton {
+.trashGroups {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.trashGroup {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.trashGroupHeader {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  gap: var(--dsh-sidebar-label-gap);
   width: 100%;
-  height: 32px;
+  height: 30px;
   border: none;
   border-radius: var(--dsw-radius-md);
-  padding: 0 var(--dsh-sidebar-row-padding);
+  border-inline: var(--dsh-sidebar-paint-inset) solid transparent;
+  background-clip: padding-box;
+  padding: 0 8px;
+  padding-inline-start: calc(var(--dsh-sidebar-row-padding) - var(--dsh-sidebar-paint-inset) + var(--dsh-workspace-indent, 0px));
   box-sizing: border-box;
   background: transparent;
   cursor: pointer;
+  text-align: left;
   font-size: 13px;
   font-weight: 400;
   line-height: 20px;
   color: var(--dsw-alias-label-secondary);
 }
 
-.trashFooterActive {
-  background: var(--dsw-alias-interactive-bg-hover);
-  color: var(--dsw-alias-label-primary);
-}
-
-.trashFooterLeading {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--dsh-sidebar-label-gap);
+.trashGroupTitle {
+  flex: 1;
   min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.trashCount {
-  flex: none;
+.trashGroupRows {
+  --dsh-workspace-indent: 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.trashEmptyText {
+  padding: 8px var(--dsh-sidebar-row-padding) 4px calc(var(--dsh-sidebar-row-padding) + 16px + var(--dsh-sidebar-label-gap));
   font-size: 12px;
   line-height: 18px;
   color: var(--dsw-alias-label-tertiary);
 }
 
 @media (hover: hover) {
-  .trashEmptyAction:hover {
-    background: var(--dsw-alias-interactive-bg-hover);
-  }
-
-  .trashFooterButton:hover {
+  .trashToggleButton:hover,
+  .trashGroupHeader:hover {
     background: var(--dsw-alias-interactive-bg-hover);
     color: var(--dsw-alias-label-primary);
+  }
+
+  .trashEmptyAction:hover {
+    background: var(--dsw-alias-interactive-bg-hover);
+    color: var(--dsw-alias-state-error-primary);
   }
 
   .trashRowDeleteButton:hover {
@@ -744,7 +815,8 @@
   .sectionLabel,
   .searchSlot,
   .searchInput,
-  .headerActions {
+  .headerActions,
+  .trashArrow {
     transition: none;
   }
 }

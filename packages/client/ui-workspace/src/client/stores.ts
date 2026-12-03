@@ -28,6 +28,8 @@ type WorkspaceViewState = {
   sessionOrderByAccount: Record<string, string[]>
   /** Archived-row visibility; omitted in pre-filter v5 snapshots and read as 'default'. */
   archivedFilter?: ArchivedFilter
+  /** Whether the inline Trash section at the bottom of the sidebar is expanded. */
+  trashExpanded?: boolean
 }
 
 type SessionOrderSource = {
@@ -73,6 +75,7 @@ type WorkspaceViewActions = {
     source: SessionOrderSource,
   ) => void
   setArchivedFilter: (draft: WorkspaceViewState, filter: ArchivedFilter) => void
+  setTrashExpanded: (draft: WorkspaceViewState, expanded: boolean) => void
 }
 
 /** Copy read-only projections into the persisted mutable store representation. */
@@ -144,6 +147,7 @@ export function createWorkspaceViewStore(): EngineStoreHandle<WorkspaceViewState
         }
       },
       setArchivedFilter: (d, filter: ArchivedFilter) => { d.archivedFilter = filter },
+      setTrashExpanded: (d, expanded: boolean) => { d.trashExpanded = expanded },
     },
   })
 }

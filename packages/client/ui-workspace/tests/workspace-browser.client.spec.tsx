@@ -534,7 +534,7 @@ describe('WorkspaceBrowser', () => {
     expect(screen.getByText('分组方式')).toBeTruthy() // the menu heading label
     expect(screen.getAllByRole('separator')).toHaveLength(2)
     expect(screen.getAllByRole('menuitem').map(item => item.textContent)).toEqual([
-      '按工作区', '按工作区树', '单列表', '手动排序', '最近更新', '隐藏已归档', '全部对话（显示已归档）', '仅显示已归档', '回收站',
+      '按工作区', '按工作区树', '单列表', '手动排序', '最近更新', '隐藏已归档', '全部对话（显示已归档）', '仅显示已归档',
     ])
     expect(screen.getByRole('menuitem', { name: '按工作区' }).querySelector('svg')).toBeTruthy()
     expect(screen.getByRole('menuitem', { name: '手动排序' }).querySelector('svg')).toBeTruthy()
@@ -2915,5 +2915,74 @@ describe('Workspace tree grouping', () => {
     dragEnd(alpha)
     expect(b.props.insertWorkspaceBefore).toHaveBeenCalledOnce()
     expect(b.props.insertWorkspaceBefore).toHaveBeenCalledWith(wid('alpha'), wid('gamma'))
+  })
+
+  it('expands Trash inline underneath normal workspaces grouped by project without hiding the upper list', () => {
+    const sessions = sessionState([
+      summary('alpha-live', 4),
+      summary('alpha-trashed', 3),
+      summary('beta-trashed', 2),
+      summary('loose-trashed', 1),
+    ])
+    const b = mount({
+      useSessions: hook(sessions),
+      useWorkspaces: hook(workspaceState(
+        [workspace('alpha', ['alpha-live', 'alpha-trashed']), workspace('beta', ['beta-trashed'])],
+        [],
+        [],
+        [sid('alpha-trashed'), sid('beta-trashed'), sid('loose-trashed')],
+      )),
+    })
+    act(() => { b.store.actions.setGroupExpanded('alpha', true) })
+
+    // Normal list shows live session; trashed rows stay collapsed inside Trash initially.
+    expect(screen.getByText('alpha-live')).toBeTruthy()
+    expect(screen.queryByText('alpha-trashed')).toBeNull()
+    const trashToggle = screen.getByRole('button', { name: /^回收站/ })
+    expect(trashToggle.getAttribute('aria-expanded')).toBe('false')
+
+    // Expanding Trash reveals project-grouped trashed sessions right below while keeping normal list intact.
+    fireEvent.click(trashToggle)
+    expect(trashToggle.getAttribute('aria-expanded')).toBe('true')
+    expect(screen.getByText('alpha-live')).toBeTruthy()
+    expect(screen.getByText('alpha-trashed')).toBeTruthy()
+    expect(screen.getByText('beta-trashed')).toBeTruthy()
+    expect(screen.getByText('loose-trashed')).toBeTruthy()
+    expect(screen.getByText('未分组')).toBeTruthy()
+
+    // Clicking a trashed session explains it cannot be opened rather than navigating.
+    fireEvent.click(screen.getByText('alpha-trashed'))
+    expect(b.props.notifyTrashedNotOpenable).toHaveBeenCalledOnce()
+    expect(b.props.open).not.toHaveBeenCalled()
+
+    // Collapsing one project inside Trash hides only that project's trashed sessions.
+    const trashTree = screen.getByRole('tree', { name: '回收站' })
+    const betaGroupToggle = within(trashTree).getByRole('button', { name: /^beta/ })
+    fireEvent.click(betaGroupToggle)
+    expect(screen.queryByText('beta-trashed')).toBeNull()
+    expect(screen.getByText('alpha-trashed')).toBeTruthy()
+
+    // Clicking Empty trash requests permanent deletion with the visible trash count without toggling collapse.
+    fireEvent.click(screen.getByRole('button', { name: '清空回收站' }))
+    expect(b.props.requestEmptyTrash).toHaveBeenCalledWith(3)
+    expect(trashToggle.getAttribute('aria-expanded')).toBe('true')
+  })
+
+  it('keeps Trash visible when empty and shows empty copy when expanded', () => {
+    mount({
+      useSessions: hook(sessionState([summary('live', 1)])),
+      useWorkspaces: hook(workspaceState([workspace('alpha', ['live'])])),
+    })
+    const trashToggle = screen.getByRole('button', { name: /^回收站/ })
+    expect(trashToggle.getAttribute('aria-expanded')).toBe('false')
+    expect(screen.queryByRole('button', { name: '清空回收站' })).toBeNull()
+
+    fireEvent.click(trashToggle)
+    expect(trashToggle.getAttribute('aria-expanded')).toBe('true')
+    expect(screen.getByText('回收站为空')).toBeTruthy()
+
+    fireEvent.click(trashToggle)
+    expect(trashToggle.getAttribute('aria-expanded')).toBe('false')
+    expect(screen.getByRole('button', { name: /^回收站/ })).toBeTruthy()
   })
 })

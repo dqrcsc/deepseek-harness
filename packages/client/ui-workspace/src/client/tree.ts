@@ -249,14 +249,15 @@ export function pinCurrentBlank(
  * mixes archived rows into their kept slots, `only` restricts to archived rows,
  * and `trash` restricts to trashed rows.
  */
-export type ArchivedFilter = 'default' | 'show' | 'only' | 'trash'
+export type ArchivedFilter = 'default' | 'show' | 'only'
 
 /**
  * Ordinary sessions are visible; among blank sessions, only the current one
- * is visible. Subagent children use their parent header catalog, and side
- * conversations open from their source Session's right Sidebar; archived and
- * trashed sessions follow the active visibility filter while keeping their
- * accounting slots so restoring returns them to position.
+ * is visible. Subagent children use their parent header catalog, side
+ * conversations open from their source Session's right Sidebar, and trashed
+ * sessions live in the dedicated collapsible Trash section; archived sessions
+ * follow the active visibility filter while keeping their accounting slots so
+ * restoring returns them to position.
  */
 function sessionVisible(
   session: SessionSummary,
@@ -266,7 +267,6 @@ function sessionVisible(
   archivedFilter: ArchivedFilter,
 ): boolean {
   if (session.origin === 'subagent' || session.origin === 'side') return false
-  if (archivedFilter === 'trash') return trashed.has(session.id)
   if (trashed.has(session.id)) return false
   if (session.blank && session.id !== current) return false
   switch (archivedFilter) {
@@ -379,9 +379,9 @@ function groupByWorkspace(
       if (!sessionVisible(summary, current, archived, trashed, archivedFilter)) continue
       members.push(summary)
     }
-    // Filtered views (`only` archived / `trash`) list matching Sessions, not the
-    // full Workspace inventory, so empty groups are omitted.
-    if ((archivedFilter === 'only' || archivedFilter === 'trash') && members.length === 0) continue
+    // The archived-only view lists matching Sessions, not the full Workspace
+    // inventory, so empty groups are omitted.
+    if (archivedFilter === 'only' && members.length === 0) continue
     groups.push(buildGroup(
       workspace.workspaceId, workspace.workspaceId, workspace.path,
       Date.parse(workspace.createdAt), workspace.title, members,
@@ -499,6 +499,82 @@ export function deriveGroups(
       sessions: expanded
         ? sectionMembers(g.sessions, pinned, archived)
           .map(session => sessionNode(session, list, statuses, pinned, archived, trashed))
+        : [],
+    })
+  }
+  return groups
+}
+
+/**
+ * Derive project-grouped trashed sessions for the collapsible Trash section.
+ * Empty Workspaces are omitted; sessions inside each group are ordered by recency
+ * and every group starts expanded unless listed in `collapsedKeys`.
+ * @param list - sessions list snapshot.
+ * @param workspaces - caller-ordered Workspace views for project grouping.
+ * @param trashedSessionIds - registry-global trash set.
+ * @param statuses - unified UI status by Session.
+ * @param collapsedKeys - optional set of Trash project group keys currently folded by the user.
+ * @returns non-empty Trash project groups in Workspace order, followed by Ungrouped if needed.
+ */
+export function deriveTrashGroups(
+  list: SessionListState,
+  workspaces: readonly WorkspaceView[],
+  trashedSessionIds: readonly SessionId[],
+  statuses: SessionStatuses,
+  collapsedKeys: ReadonlySet<string> = new Set(),
+): GroupNode[] {
+  if (trashedSessionIds.length === 0) return []
+  const trashed = new Set(trashedSessionIds)
+  const emptySet = new Set<SessionId>()
+  const accounted = new Set<SessionId>()
+  const groups: GroupNode[] = []
+  const isTopLevelTrashed = (summary: SessionSummary | undefined): summary is SessionSummary =>
+    summary !== undefined
+    && summary.origin !== 'subagent'
+    && summary.origin !== 'side'
+    && trashed.has(summary.id)
+
+  for (const workspace of workspaces) {
+    const memberIds: SessionId[] = []
+    for (const id of workspace.sessionIds) {
+      const summary = list.byId[id]
+      if (summary === undefined) continue
+      accounted.add(id)
+      if (isTopLevelTrashed(summary)) memberIds.push(id)
+    }
+    if (memberIds.length === 0) continue
+    const expanded = !collapsedKeys.has(workspace.workspaceId)
+    const orderedIds = orderByRecency(memberIds, list.byId)
+    groups.push({
+      key: workspace.workspaceId,
+      workspaceId: workspace.workspaceId,
+      cwd: workspace.path,
+      createdAt: Date.parse(workspace.createdAt),
+      label: workspace.title,
+      sessionCount: orderedIds.length,
+      expanded,
+      containsCurrent: false,
+      sessions: expanded
+        ? orderedIds.map(id => sessionNode(list.byId[id] as SessionSummary, list, statuses, emptySet, emptySet, trashed))
+        : [],
+    })
+  }
+
+  const strayIds = list.ids.filter(id => !accounted.has(id) && isTopLevelTrashed(list.byId[id]))
+  if (strayIds.length > 0) {
+    const expanded = !collapsedKeys.has(UNGROUPED_KEY)
+    const orderedIds = orderByRecency(strayIds, list.byId)
+    groups.push({
+      key: UNGROUPED_KEY,
+      workspaceId: undefined,
+      cwd: undefined,
+      createdAt: undefined,
+      label: '',
+      sessionCount: orderedIds.length,
+      expanded,
+      containsCurrent: false,
+      sessions: expanded
+        ? orderedIds.map(id => sessionNode(list.byId[id] as SessionSummary, list, statuses, emptySet, emptySet, trashed))
         : [],
     })
   }

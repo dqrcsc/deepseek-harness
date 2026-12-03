@@ -364,7 +364,7 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
     undoArchive: unarchiveSession,
     showArchived: () => { viewInstance.actions.setArchivedFilter('show') },
     undoTrash: restoreSession,
-    showTrash: () => { viewInstance.actions.setArchivedFilter('trash') },
+    showTrash: () => { viewInstance.actions.setTrashExpanded(true) },
     openForkSource: (sessionId: SessionId) => {
       const snapshot = workspaces.list.getSnapshot()
       if (snapshot.trashedSessionIds.includes(sessionId)) {

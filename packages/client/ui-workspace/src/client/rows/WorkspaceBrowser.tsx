@@ -20,9 +20,9 @@ import { WorkspaceDialogs } from './WorkspaceDialogs.tsx'
 import {
   AnimatedRows, HoverCardGroup, IconArchiveCheckOutlineRegular, IconArchiveOffOutlineRegular, IconArchiveOutlineRegular,
   IconChevronsUpDownOutlineRegular, IconClockOutlineRegular, IconCloseFillRegular,
-  IconFlatListOutlineRegular, IconFolderCloseRegular, IconProjectAddOutlineRegular,
+  IconFlatListOutlineRegular, IconFolderCloseRegular, IconFolderOpenRegular, IconProjectAddOutlineRegular,
   IconQueueOutlineRegular, IconSearchOutlineRegular, IconSlidersTwoOutlineRegular,
-  IconTrashOutlineRegular, IconWorkspaceTreeOutlineRegular, Menu, Tooltip,
+  IconTrashOutlineRegular, IconTriangleRightFillRegular, IconWorkspaceTreeOutlineRegular, Menu, Tooltip,
 } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type {
   SessionListState, SessionSearchResultItem,
@@ -34,8 +34,9 @@ import type { PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { WorkspaceBrowserProps } from '../contract/slots.ts'
 import type { ArchivedFilter, GroupNode, SearchResultNode, SessionNode, SessionOrderBy, SessionRowState } from '../tree.ts'
 import {
-  currentRowSessionId, deriveFlat, deriveGroups, deriveSearchResults, orderByRecency, sessionSearchIndex, owningGroupKey,
-  owningParentFolder, pinCurrentBlank, reconcileManualOrder, sessionMemberIds, UNGROUPED_KEY,
+  currentRowSessionId, deriveFlat, deriveGroups, deriveSearchResults, deriveTrashGroups, orderByRecency,
+  sessionSearchIndex, owningGroupKey, owningParentFolder, pinCurrentBlank, reconcileManualOrder, sessionMemberIds,
+  UNGROUPED_KEY,
 } from '../tree.ts'
 import { ProjectRowItem, SearchResultItem, SessionNodeItem } from './Rows.tsx'
 import { FLAT_SESSION_ORDER_KEY, type SessionGroupBy } from '../stores.ts'
@@ -167,12 +168,11 @@ function ViewOptionsMenu({ groupBy, orderBy, archivedFilter, onGroupPick, onOrde
         { id: 'hide-archived', label: t('viewOptions.hideArchived'), icon: <IconArchiveOffOutlineRegular /> },
         { id: 'show-archived', label: t('viewOptions.showArchived'), icon: <IconQueueOutlineRegular /> },
         { id: 'only-archived', label: t('viewOptions.onlyArchived'), icon: <IconArchiveCheckOutlineRegular /> },
-        { id: 'trash', label: t('viewOptions.trash'), icon: <IconTrashOutlineRegular /> },
       ]}
       selectedIds={[
         groupBy,
         orderBy,
-        { default: 'hide-archived', show: 'show-archived', only: 'only-archived', trash: 'trash' }[archivedFilter],
+        { default: 'hide-archived', show: 'show-archived', only: 'only-archived' }[archivedFilter],
       ]}
       onSelect={(id) => {
         if (id === 'workspace' || id === 'workspace-tree' || id === 'flat') onGroupPick(id)
@@ -180,7 +180,6 @@ function ViewOptionsMenu({ groupBy, orderBy, archivedFilter, onGroupPick, onOrde
         else if (id === 'hide-archived') onArchivedFilterPick('default')
         else if (id === 'show-archived') onArchivedFilterPick('show')
         else if (id === 'only-archived') onArchivedFilterPick('only')
-        else if (id === 'trash') onArchivedFilterPick('trash')
         setOpen(false)
       }}
       align="end"
@@ -296,17 +295,14 @@ type SessionTreeProps = Pick<
   onSessionRevealed: (sessionId: SessionId) => void
 }
 
-/** The list-empty placeholder — a glyph over the text; filtered views name their filter and offer the way back. */
+/** The list-empty placeholder — a glyph over the text; the archived-only view names its filter and offers the way back. */
 function EmptySessions({ rowState, onLeaveArchivedOnly, t }: Pick<SessionTreeProps, 'rowState' | 'onLeaveArchivedOnly' | 't'>) {
   const archivedOnly = rowState.archivedFilter === 'only'
-  const trashView = rowState.archivedFilter === 'trash'
   return (
     <div className={css.emptyState} data-row-key="empty">
-      {trashView
-        ? <IconTrashOutlineRegular size={24} />
-        : archivedOnly ? <IconArchiveOutlineRegular size={24} /> : <IconQueueOutlineRegular size={24} />}
-      <div>{trashView ? t('empty.noneTrashed') : archivedOnly ? t('empty.noneArchived') : t('empty.none')}</div>
-      {(archivedOnly || trashView) && (
+      {archivedOnly ? <IconArchiveOutlineRegular size={24} /> : <IconQueueOutlineRegular size={24} />}
+      <div>{archivedOnly ? t('empty.noneArchived') : t('empty.none')}</div>
+      {archivedOnly && (
         <button type="button" className={css.emptyAction} onClick={onLeaveArchivedOnly}>
           {t('empty.viewOthers')}
         </button>
@@ -789,6 +785,159 @@ function FlatList({
   )
 }
 
+/** Independent collapsible Trash drawer at the bottom of the list, grouped by Workspace. */
+function TrashSection({
+  list,
+  workspaces,
+  trashedSessionIds,
+  trashCount,
+  expanded,
+  onToggle,
+  onEmptyTrash,
+  useSessionStatus,
+  useSessionAccess,
+  open,
+  onSessionRenameRequest,
+  renderSlot,
+  renderFactorySlot,
+  useContextMenuOpener,
+  useContextMenu,
+  home,
+  t,
+}: Pick<
+  SessionTreeProps,
+  | 'useSessionStatus'
+  | 'useSessionAccess'
+  | 'open'
+  | 'onSessionRenameRequest'
+  | 'renderSlot'
+  | 'renderFactorySlot'
+  | 'useContextMenuOpener'
+  | 'useContextMenu'
+  | 'home'
+  | 't'
+> & {
+  list: SessionListState
+  workspaces: readonly WorkspaceView[]
+  trashedSessionIds: readonly SessionId[]
+  trashCount: number
+  expanded: boolean
+  onToggle: () => void
+  onEmptyTrash: (count: number) => void
+}) {
+  const statuses = useSessionStatus(s => s)
+  const [collapsedProjects, setCollapsedProjects] = useState<ReadonlySet<string>>(() => new Set())
+  const sectionRef = useRef<HTMLDivElement>(null)
+  const prevExpanded = useRef(expanded)
+  useEffect(() => {
+    const justExpanded = expanded && !prevExpanded.current
+    prevExpanded.current = expanded
+    if (justExpanded) sectionRef.current?.scrollIntoView({ block: 'nearest' })
+  }, [expanded])
+
+  const groups = useMemo(
+    () => (expanded ? deriveTrashGroups(list, workspaces, trashedSessionIds, statuses, collapsedProjects) : []),
+    [collapsedProjects, expanded, list, statuses, trashedSessionIds, workspaces],
+  )
+  const toggleGroup = (key: string): void => {
+    setCollapsedProjects((current) => {
+      const next = new Set(current)
+      if (next.has(key)) next.delete(key)
+      else next.add(key)
+      return next
+    })
+  }
+  const now = Date.now()
+
+  return (
+    <div ref={sectionRef} className={clsx(css.trashSection, css.wide)} data-sidebar-trash-section="">
+      <div className={css.trashHeaderRow}>
+        <button
+          type="button"
+          className={css.trashToggleButton}
+          aria-expanded={expanded}
+          onClick={onToggle}
+        >
+          <span className={css.trashChevron}>
+            <IconTriangleRightFillRegular className={clsx(css.trashArrow, expanded && css.trashArrowOpen)} />
+          </span>
+          <span className={css.trashIcon}>
+            <IconTrashOutlineRegular size={14} />
+          </span>
+          <span className={css.trashTitle}>{t('trash.label')}</span>
+          {trashCount > 0 && <span className={css.trashCount}>{trashCount}</span>}
+        </button>
+        {trashCount > 0 && (
+          <button
+            type="button"
+            className={css.trashEmptyAction}
+            onClick={() => { onEmptyTrash(trashCount) }}
+          >
+            {t('trash.emptyAction')}
+          </button>
+        )}
+      </div>
+      {expanded && (
+        <HoverCardGroup className={css.trashBody}>
+          {groups.length === 0
+            ? <div className={css.trashEmptyText}>{t('empty.noneTrashed')}</div>
+            : (
+              <div className={css.trashGroups} role="tree" aria-label={t('trash.label')}>
+                {groups.map((group) => {
+                  const label = group.workspaceId === undefined ? t('group.ungrouped') : group.label
+                  return (
+                    <div
+                      key={group.key}
+                      className={css.trashGroup}
+                      style={{ '--dsh-workspace-indent': '12px' } as CSSProperties}
+                    >
+                      <button
+                        type="button"
+                        className={css.trashGroupHeader}
+                        aria-expanded={group.expanded}
+                        onClick={() => { toggleGroup(group.key) }}
+                      >
+                        <span className={css.trashGroupChevron}>
+                          <IconTriangleRightFillRegular className={clsx(css.trashArrow, group.expanded && css.trashArrowOpen)} />
+                        </span>
+                        <span className={css.trashGroupFolder}>
+                          {group.expanded ? <IconFolderOpenRegular /> : <IconFolderCloseRegular />}
+                        </span>
+                        <span className={css.trashGroupTitle}>{label}</span>
+                        <span className={css.trashGroupCount}>{group.sessionCount}</span>
+                      </button>
+                      {group.expanded && (
+                        <div className={css.trashGroupRows} role="group">
+                          {group.sessions.map(node => (
+                            <SessionNodeItem
+                              key={node.id}
+                              node={node}
+                              currentId={undefined}
+                              now={now}
+                              onOpen={open}
+                              onRenameRequest={onSessionRenameRequest}
+                              renderSlot={renderSlot}
+                              renderFactorySlot={renderFactorySlot}
+                              useContextMenu={useContextMenu}
+                              useContextMenuOpener={useContextMenuOpener}
+                              home={home}
+                              useSessionAccess={useSessionAccess}
+                              t={t}
+                            />
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )
+                })}
+              </div>
+            )}
+        </HoverCardGroup>
+      )}
+    </div>
+  )
+}
+
 interface RemoteSearchState {
   query: string
   status: 'idle' | 'loading' | 'ready' | 'error'
@@ -988,9 +1137,13 @@ export function WorkspaceBrowser({
   const directoryFlowAvailable = useDirectoryFlow(occupied => occupied)
   const groupBy = useStore(s => s.groupBy)
   const orderBy = useStore(s => s.orderBy)
-  // Persisted view blobs written before the archived filter existed rehydrate
-  // without the field; they read as the default hide-archived view.
-  const archivedFilter = useStore(s => s.archivedFilter ?? 'default')
+  // Persisted view blobs written before the archived filter existed (or from
+  // the earlier trash-filter mode) normalize to the default hide-archived view.
+  const rawArchivedFilter = useStore(s => s.archivedFilter)
+  const archivedFilter: ArchivedFilter = rawArchivedFilter === 'show' || rawArchivedFilter === 'only'
+    ? rawArchivedFilter
+    : 'default'
+  const trashExpanded = useStore(s => s.trashExpanded ?? false)
   const groupExpansion = useStore(s => s.groupExpansion)
   const sessionOrderByAccount = useStore(s => s.sessionOrderByAccount)
   // Archived and trashed sessions are not openable: the row stays visible under
@@ -1406,22 +1559,6 @@ export function WorkspaceBrowser({
         </Tooltip>
       </div>}
 
-      {/* Trash-view header bar: item count + Empty trash action. */}
-      {wide && normalizedQuery === '' && archivedFilter === 'trash' && (
-        <div className={clsx(css.trashBar, css.wide)} data-sidebar-trash-bar="">
-          <span className={css.trashBarLabel}>{t('trash.header', { n: trashCount })}</span>
-          {trashCount > 0 && (
-            <button
-              type="button"
-              className={css.trashEmptyAction}
-              onClick={() => { requestEmptyTrash(trashCount) }}
-            >
-              {t('trash.emptyAction')}
-            </button>
-          )}
-        </div>
-      )}
-
       {/* Always-mounted seat keeps the region's flex slot while the list
           itself is wide-only. */}
       <div ref={wide ? bindScrollerRef : undefined} className={css.listArea} data-sidebar-list-area="">
@@ -1444,80 +1581,85 @@ export function WorkspaceBrowser({
               t={t}
             />
           )
-          : groupBy === 'flat'
-            ? (
-              <FlatList
-                useSessionAccess={useSessionAccess}
-                usePanelInfo={usePanelInfo}
+          : (
+            <>
+              {groupBy === 'flat'
+                ? (
+                  <FlatList
+                    useSessionAccess={useSessionAccess}
+                    usePanelInfo={usePanelInfo}
+                    list={list}
+                    sessionIds={orderedFlatSessionIds}
+                    rowState={rowState}
+                    onLeaveArchivedOnly={leaveArchivedOnly}
+                    workspaceReady={workspaceReady}
+                    animationResetKey={`${groupBy}/${orderBy}/${archivedFilter}`}
+                    useSessionStatus={useSessionStatus}
+                    open={guardedOpen}
+                    onSessionRenameRequest={requestSessionRename}
+                    renderSlot={renderSlot}
+                    renderFactorySlot={renderFactorySlot} useContextMenu={useContextMenu}
+                    useContextMenuOpener={useContextMenuOpener}
+                    setSessionOrder={saveSessionOrder}
+                    revealSessionId={revealSessionId}
+                    onSessionRevealed={acknowledgeSessionReveal}
+                    home={home}
+                    t={t}
+                  />
+                )
+                : (
+                  <SessionTree
+                    useSessionAccess={useSessionAccess}
+                    useWorkspaceAccess={useWorkspaceAccess}
+                    usePanelInfo={usePanelInfo}
+                    list={list}
+                    shortcuts={shortcuts}
+                    useSessionStatus={useSessionStatus}
+                    onSessionRenameRequest={requestSessionRename}
+                    renderSlot={renderSlot}
+                    renderFactorySlot={renderFactorySlot} useContextMenu={useContextMenu}
+                    useContextMenuOpener={useContextMenuOpener}
+                    workspaces={orderedWorkspaces}
+                    ungroupedSessionIds={orderedUngroupedSessionIds}
+                    workspaceReady={workspaceReady}
+                    nestWorkspaces={groupBy === 'workspace-tree'}
+                    animationResetKey={`${groupBy}/${orderBy}/${archivedFilter}`}
+                    groupExpansion={groupExpansion}
+                    setGroupExpanded={actions.setGroupExpanded}
+                    setSessionOrder={saveSessionOrder}
+                    rowState={rowState}
+                    onLeaveArchivedOnly={leaveArchivedOnly}
+                    startSession={startSession}
+                    open={guardedOpen}
+                    insertWorkspaceBefore={insertWorkspaceBefore}
+                    revealSessionId={revealSessionId}
+                    onSessionRevealed={acknowledgeSessionReveal}
+                    home={home}
+                    t={t}
+                  />
+                )}
+              <TrashSection
                 list={list}
-                sessionIds={orderedFlatSessionIds}
-                rowState={rowState}
-                onLeaveArchivedOnly={leaveArchivedOnly}
-                workspaceReady={workspaceReady}
-                animationResetKey={`${groupBy}/${orderBy}/${archivedFilter}`}
-                useSessionStatus={useSessionStatus}
-                open={guardedOpen}
-                onSessionRenameRequest={requestSessionRename}
-                renderSlot={renderSlot}
-                renderFactorySlot={renderFactorySlot} useContextMenu={useContextMenu}
-                useContextMenuOpener={useContextMenuOpener}
-                setSessionOrder={saveSessionOrder}
-                revealSessionId={revealSessionId}
-                onSessionRevealed={acknowledgeSessionReveal}
-                home={home}
-                t={t}
-              />
-            )
-            : (
-              <SessionTree
-                useSessionAccess={useSessionAccess}
-                useWorkspaceAccess={useWorkspaceAccess}
-                usePanelInfo={usePanelInfo}
-                list={list}
-                shortcuts={shortcuts}
-                useSessionStatus={useSessionStatus}
-                onSessionRenameRequest={requestSessionRename}
-                renderSlot={renderSlot}
-                renderFactorySlot={renderFactorySlot} useContextMenu={useContextMenu}
-                useContextMenuOpener={useContextMenuOpener}
                 workspaces={orderedWorkspaces}
-                ungroupedSessionIds={orderedUngroupedSessionIds}
-                workspaceReady={workspaceReady}
-                nestWorkspaces={groupBy === 'workspace-tree'}
-                animationResetKey={`${groupBy}/${orderBy}/${archivedFilter}`}
-                groupExpansion={groupExpansion}
-                setGroupExpanded={actions.setGroupExpanded}
-                setSessionOrder={saveSessionOrder}
-                rowState={rowState}
-                onLeaveArchivedOnly={leaveArchivedOnly}
-                startSession={startSession}
+                trashedSessionIds={trashedSessionIds}
+                trashCount={trashCount}
+                expanded={trashExpanded}
+                onToggle={() => { actions.setTrashExpanded(!trashExpanded) }}
+                onEmptyTrash={requestEmptyTrash}
+                useSessionStatus={useSessionStatus}
+                useSessionAccess={useSessionAccess}
                 open={guardedOpen}
-                insertWorkspaceBefore={insertWorkspaceBefore}
-                revealSessionId={revealSessionId}
-                onSessionRevealed={acknowledgeSessionReveal}
+                onSessionRenameRequest={requestSessionRename}
+                renderSlot={renderSlot}
+                renderFactorySlot={renderFactorySlot}
+                useContextMenu={useContextMenu}
+                useContextMenuOpener={useContextMenuOpener}
                 home={home}
                 t={t}
               />
-            ))}
+            </>
+          ))}
       </div>
-
-      {/* Compact Trash toggle footer: visible when Trash has items or is active. */}
-      {wide && normalizedQuery === '' && (trashCount > 0 || archivedFilter === 'trash') && (
-        <div className={clsx(css.trashFooter, css.wide)}>
-          <button
-            type="button"
-            className={clsx(css.trashFooterButton, archivedFilter === 'trash' && css.trashFooterActive)}
-            aria-pressed={archivedFilter === 'trash'}
-            onClick={() => { actions.setArchivedFilter(archivedFilter === 'trash' ? 'default' : 'trash') }}
-          >
-            <span className={css.trashFooterLeading}>
-              <IconTrashOutlineRegular size={14} />
-              <span>{t('trash.label')}</span>
-            </span>
-            {trashCount > 0 && <span className={css.trashCount}>{trashCount}</span>}
-          </button>
-        </div>
-      )}
 
       {workspaceActionRequest !== null && <WorkspaceDialogs key={`${workspaceActionRequest.action}/${workspaceActionRequest.workspaceId}`}
         request={workspaceActionRequest} workspaces={workspaces} renameWorkspace={renameWorkspace} deleteWorkspace={deleteWorkspace}

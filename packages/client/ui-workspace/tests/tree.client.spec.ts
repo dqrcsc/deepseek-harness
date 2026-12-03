@@ -10,8 +10,9 @@ import type { JsonValue } from '@deepseek-ai/dsh-util-values'
 import type { SessionProjectionSnapshot } from '@deepseek-ai/dsh-api-session-controller/client'
 import {
   type ArchivedFilter,
-  currentRowSessionId, deriveFlat, deriveGroups, deriveSearchResults, orderByRecency, sessionSearchIndex, owningGroupKey,
-  owningParentFolder, pinCurrentBlank, reconcileManualOrder, sessionMemberIds, visibleSessionIds, workspaceLabel, UNGROUPED_KEY,
+  currentRowSessionId, deriveFlat, deriveGroups, deriveSearchResults, deriveTrashGroups, orderByRecency, sessionSearchIndex,
+  owningGroupKey, owningParentFolder, pinCurrentBlank, reconcileManualOrder, sessionMemberIds, visibleSessionIds,
+  workspaceLabel, UNGROUPED_KEY,
 } from '../src/client/tree.ts'
 import { createWorkspaceViewStore } from '../src/client/stores.ts'
 
@@ -1068,56 +1069,47 @@ it('leaves unnamed history titles empty for locale-owned row labels', () => {
   expect(deriveFlat(sessions, [item.id], noRows, noAttention)[0]?.title).toBe('')
 })
 
-describe('trash filtering', () => {
-  it('excludes trashed sessions from default, show, and only views and isolates them to trash view', () => {
-    const active = summary('active', 3)
-    const arch = summary('arch', 2)
-    const trashed = summary('trashed', 1)
-    const sessions = list(active, arch, trashed)
-    const ws = [workspace('alpha', ['active', 'arch', 'trashed']), workspace('empty', [])]
+describe('trash filtering and project grouping', () => {
+  it('excludes trashed sessions from main lists and groups them by project in deriveTrashGroups', () => {
+    const active = summary('active', 4)
+    const arch = summary('arch', 3)
+    const trashedAlpha = summary('trashed-alpha', 2)
+    const trashedLoose = summary('trashed-loose', 1)
+    const sessions = list(active, arch, trashedAlpha, trashedLoose)
+    const ws = [workspace('alpha', ['active', 'arch', 'trashed-alpha']), workspace('empty', [])]
+    const trashedIds = [trashedAlpha.id, trashedLoose.id]
 
-    expect(visibleSessionIds(sessions, archived('arch'), 'default', [trashed.id])).toEqual([active.id])
-    expect(visibleSessionIds(sessions, archived('arch'), 'show', [trashed.id])).toEqual([active.id, arch.id])
-    expect(visibleSessionIds(sessions, archived('arch'), 'only', [trashed.id])).toEqual([arch.id])
-    expect(visibleSessionIds(sessions, archived('arch'), 'trash', [trashed.id])).toEqual([trashed.id])
+    expect(visibleSessionIds(sessions, archived('arch'), 'default', trashedIds)).toEqual([active.id])
+    expect(visibleSessionIds(sessions, archived('arch'), 'show', trashedIds)).toEqual([active.id, arch.id])
+    expect(visibleSessionIds(sessions, archived('arch'), 'only', trashedIds)).toEqual([arch.id])
 
-    const trashGroups = deriveGroups(
-      sessions,
-      ws,
-      { pinnedSessionIds: [], archivedSessionIds: [arch.id], trashedSessionIds: [trashed.id], archivedFilter: 'trash' },
-      noAttention,
-      view(['alpha', 'empty']),
-    )
-    expect(trashGroups.map(group => group.key)).toEqual(['alpha'])
-    expect(trashGroups[0]?.sessions.map(row => [row.id, row.trashed])).toEqual([[trashed.id, true]])
+    const trashGroups = deriveTrashGroups(sessions, ws, trashedIds, noAttention)
+    expect(trashGroups.map(group => [group.key, group.expanded, group.sessionCount])).toEqual([
+      ['alpha', true, 1],
+      [UNGROUPED_KEY, true, 1],
+    ])
+    expect(trashGroups[0]?.sessions.map(row => [row.id, row.trashed])).toEqual([[trashedAlpha.id, true]])
+    expect(trashGroups[1]?.sessions.map(row => [row.id, row.trashed])).toEqual([[trashedLoose.id, true]])
 
-    const trashFlat = deriveFlat(
-      sessions,
-      [active.id, arch.id, trashed.id],
-      { pinnedSessionIds: [], archivedSessionIds: [arch.id], trashedSessionIds: [trashed.id], archivedFilter: 'trash' },
-      noAttention,
-    )
-    expect(trashFlat.map(row => [row.id, row.trashed])).toEqual([[trashed.id, true]])
+    const foldedAlpha = deriveTrashGroups(sessions, ws, trashedIds, noAttention, new Set(['alpha']))
+    expect(foldedAlpha[0]?.expanded).toBe(false)
+    expect(foldedAlpha[0]?.sessions).toEqual([])
+    expect(foldedAlpha[1]?.expanded).toBe(true)
   })
 
-  it('excludes trashed sessions from search outside the trash filter', () => {
+  it('excludes trashed sessions from main search across all archive filters', () => {
     const kept = summary('kept', 2)
     kept.title = kept.displayTitle = 'Needle kept'
     const trashed = summary('trashed', 1)
     trashed.title = trashed.displayTitle = 'Needle trashed'
     const sessions = list(kept, trashed)
-    const idxDefault = sessionSearchIndex(sessions, [], noArchive, 'default', undefined, [trashed.id])
-    const defaultResult = deriveSearchResults(
-      sessions, [], 'needle', noArchive, 'default', noAttention,
-      { items: [{ sessionId: trashed.id, snippet: 'needle body' }], hasMore: false }, 10, idxDefault, [trashed.id],
-    )
-    expect(defaultResult.items.map(item => item.id)).toEqual([kept.id])
-
-    const idxTrash = sessionSearchIndex(sessions, [], noArchive, 'trash', undefined, [trashed.id])
-    const trashResult = deriveSearchResults(
-      sessions, [], 'needle', noArchive, 'trash', noAttention,
-      { items: [], hasMore: false }, 10, idxTrash, [trashed.id],
-    )
-    expect(trashResult.items.map(item => [item.id, item.trashed])).toEqual([[trashed.id, true]])
+    for (const filter of ['default', 'show', 'only'] as const) {
+      const idx = sessionSearchIndex(sessions, [], noArchive, filter, undefined, [trashed.id])
+      const result = deriveSearchResults(
+        sessions, [], 'needle', noArchive, filter, noAttention,
+        { items: [{ sessionId: trashed.id, snippet: 'needle body' }], hasMore: false }, 10, idx, [trashed.id],
+      )
+      expect(result.items.some(item => item.id === trashed.id)).toBe(false)
+    }
   })
 })
