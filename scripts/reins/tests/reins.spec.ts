@@ -11,8 +11,10 @@ import { delimiter, dirname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { c as createTar } from 'tar'
 import { afterEach, describe, expect, it } from 'vitest'
+import { injectInstallerDefaultFallback } from '../../build-reins-release.ts'
 import { runReinsCli } from '../cli.ts'
 import {
+  FALLBACK_MIRROR_DISABLED,
   RotatingLogWriter,
   compareVersions,
   extractWebLaunchUrl,
@@ -42,11 +44,15 @@ import {
 } from '../shims.ts'
 import { buildDaemonChildEnv, runSupervisor } from '../supervisor.ts'
 import {
+  buildFallbackReleaseAssetUrl,
   buildReleaseAssetUrl,
   fetchReleaseManifest,
+  fetchReleaseManifestWithSource,
   performRollback,
   performUpgrade,
+  resolveEffectiveFallbackMirror,
   type DaemonTransactionHooks,
+  type FallbackAttemptEvent,
   type FetchLike,
 } from '../upgrader.ts'
 
@@ -86,6 +92,7 @@ function seedSyntheticSlot(
   version: string,
   target: ReleaseTarget = 'darwin-arm64',
   platform: NodeJS.Platform = process.platform,
+  fallbackMirror?: string,
 ): string {
   const slot = resolveReleaseSlotPaths(releasesDir, version, platform)
   mkdirSync(dirname(slot.nodeExecutable), { recursive: true })
@@ -120,6 +127,7 @@ function seedSyntheticSlot(
     target,
     builtAt: '2026-11-16T00:00:00.000Z',
     repo: 'dqrcsc/deepseek-harness',
+    ...(fallbackMirror !== undefined ? { fallbackMirror } : {}),
   }
   writeFileSync(slot.releaseManifestFile, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8')
   return slot.slotDir
@@ -733,6 +741,378 @@ describe('Reins dual-slot upgrader, automatic rollback, CLI personas, and POSIX 
       expect(run.stdout).toContain('postinstall-stub-ok')
       expect(readCurrentVersion(join(installRoot, 'current'))).toBe('v1.0.0')
       expect(existsSync(join(installRoot, 'releases', 'v1.0.0', 'release.json'))).toBe(true)
+    },
+  )
+
+  it('automatically fails over to built-in and configured fallback mirrors on manifest or archive failure', async () => {
+    expect(
+      buildFallbackReleaseAssetUrl(
+        'dqrcsc/deepseek-harness',
+        'releases/latest/download/latest.json',
+        'http://203.0.113.10:18080/reins/',
+      ),
+    ).toBe('http://203.0.113.10:18080/reins/releases/latest/download/latest.json')
+    expect(
+      buildReleaseAssetUrl(
+        'dqrcsc/deepseek-harness',
+        'releases/latest/download/latest.json',
+        'http://203.0.113.10:18080/reins/{path}',
+      ),
+    ).toBe('http://203.0.113.10:18080/reins/releases/latest/download/latest.json')
+    expect(
+      resolveEffectiveFallbackMirror({
+        builtInFallback: 'http://203.0.113.10:18080/reins/',
+      }),
+    ).toBe('http://203.0.113.10:18080/reins')
+    expect(
+      resolveEffectiveFallbackMirror({
+        configFallback: FALLBACK_MIRROR_DISABLED,
+        builtInFallback: 'http://203.0.113.10:18080/reins',
+      }),
+    ).toBeUndefined()
+
+    const rootDir = createTempDir('reins-fallback-')
+    const archiveBuildDir = createTempDir('reins-fallback-archives-')
+    const paths = resolveReinsPaths(rootDir, {}, 'darwin')
+    const builtInMirror = 'http://203.0.113.10:18080/reins'
+
+    seedSyntheticSlot(paths.releasesDir, 'v1.0.0', 'darwin-arm64', 'darwin', builtInMirror)
+    writeCurrentVersion(paths.currentFile, 'v1.0.0')
+    const config = readReinsConfig(paths.configFile)
+
+    const buildArchive = async (ver: string): Promise<{ file: string; path: string; sha256: string; bytes: number }> => {
+      const stageParent = join(archiveBuildDir, `stage-${ver}`)
+      const slotDir = seedSyntheticSlot(stageParent, ver, 'darwin-arm64', 'darwin', builtInMirror)
+      const file = `reins-${ver}-darwin-arm64.tar.gz`
+      const archivePath = join(archiveBuildDir, file)
+      await createTar({ gzip: true, cwd: slotDir, file: archivePath, portable: true }, ['release.json', 'node', 'app', 'supervisor'])
+      const sha256 = await sha256File(archivePath)
+      const bytes = readFileSync(archivePath).byteLength
+      return { file, path: archivePath, sha256, bytes }
+    }
+
+    const v110 = await buildArchive('v1.1.0')
+    const v120 = await buildArchive('v1.2.0')
+
+    const makeHooks = (): DaemonTransactionHooks => ({
+      isRunning: () => false,
+      stop: async () => {},
+      startAndVerify: async () => {},
+      syncShims: () => {
+        syncCommandShims(paths, config, { env: { PATH: '' }, platform: 'darwin' })
+      },
+    })
+
+    // Case 1: Primary GitHub fails manifest -> falls back to built-in release.json mirror, then downloads archive from fallback first.
+    const manifestV110: LatestReleaseManifest = {
+      schemaVersion: 1,
+      editionVersion: 'v1.1.0',
+      tag: 'reins-v1.1.0',
+      dshCoreVersion: '0.2.3-alpha.3',
+      commit: '111111111111',
+      publishedAt: '2026-12-03T00:00:00.000Z',
+      assets: {
+        'darwin-arm64': { file: v110.file, sha256: v110.sha256, bytes: v110.bytes },
+      },
+    }
+    const requestedUrlsCase1: string[] = []
+    const fallbackEventsCase1: FallbackAttemptEvent[] = []
+    const fetchCase1: FetchLike = async (url: string): Promise<Response> => {
+      requestedUrlsCase1.push(url)
+      if (url.startsWith('https://github.com/')) {
+        throw new Error('connect ETIMEDOUT github.com')
+      }
+      if (url === `${builtInMirror}/releases/latest/download/latest.json`) {
+        return new Response(JSON.stringify(manifestV110), { status: 200 })
+      }
+      if (url === `${builtInMirror}/releases/download/reins-v1.1.0/${v110.file}`) {
+        return new Response(readFileSync(v110.path), { status: 200 })
+      }
+      return new Response('not found', { status: 404 })
+    }
+
+    const res1 = await performUpgrade({
+      paths,
+      config,
+      hooks: makeHooks(),
+      targetOverride: 'darwin-arm64',
+      fetchImpl: fetchCase1,
+      platform: 'darwin',
+      onFallback: (event) => {
+        fallbackEventsCase1.push(event)
+      },
+    })
+    expect(res1.outcome).toBe('upgraded')
+    expect(res1.usedFallback).toBe(true)
+    expect(res1.resolvedSource).toBe(builtInMirror)
+    expect(fallbackEventsCase1).toHaveLength(1)
+    expect(fallbackEventsCase1[0]?.stage).toBe('manifest')
+    expect(requestedUrlsCase1).toEqual([
+      'https://github.com/dqrcsc/deepseek-harness/releases/latest/download/latest.json',
+      `${builtInMirror}/releases/latest/download/latest.json`,
+      `${builtInMirror}/releases/download/reins-v1.1.0/${v110.file}`,
+    ])
+
+    // Case 2: Primary GitHub serves manifest OK, but returns corrupted archive -> automatically fails over to fallback mirror for archive.
+    const manifestV120: LatestReleaseManifest = {
+      schemaVersion: 1,
+      editionVersion: 'v1.2.0',
+      tag: 'reins-v1.2.0',
+      dshCoreVersion: '0.2.3-alpha.3',
+      commit: '222222222222',
+      publishedAt: '2026-12-03T01:00:00.000Z',
+      assets: {
+        'darwin-arm64': { file: v120.file, sha256: v120.sha256, bytes: v120.bytes },
+      },
+    }
+    const fallbackEventsCase2: FallbackAttemptEvent[] = []
+    const fetchCase2: FetchLike = async (url: string): Promise<Response> => {
+      if (url === 'https://github.com/dqrcsc/deepseek-harness/releases/latest/download/latest.json') {
+        return new Response(JSON.stringify(manifestV120), { status: 200 })
+      }
+      if (url === `https://github.com/dqrcsc/deepseek-harness/releases/download/reins-v1.2.0/${v120.file}`) {
+        return new Response(Buffer.from('corrupted-payload'), { status: 200 })
+      }
+      if (url === `${builtInMirror}/releases/download/reins-v1.2.0/${v120.file}`) {
+        return new Response(readFileSync(v120.path), { status: 200 })
+      }
+      return new Response('not found', { status: 404 })
+    }
+
+    const res2 = await performUpgrade({
+      paths,
+      config,
+      hooks: makeHooks(),
+      targetOverride: 'darwin-arm64',
+      fetchImpl: fetchCase2,
+      platform: 'darwin',
+      onFallback: (event) => {
+        fallbackEventsCase2.push(event)
+      },
+    })
+    expect(res2.outcome).toBe('upgraded')
+    expect(res2.targetVersion).toBe('v1.2.0')
+    expect(res2.usedFallback).toBe(true)
+    expect(fallbackEventsCase2).toHaveLength(1)
+    expect(fallbackEventsCase2[0]?.stage).toBe('archive')
+
+    // Case 3: Disabling fallbackMirror with "off" prevents hitting built-in fallback.
+    await expect(
+      performUpgrade({
+        paths,
+        config,
+        hooks: makeHooks(),
+        checkOnly: true,
+        fallbackMirrorOverride: 'off',
+        fetchImpl: fetchCase1,
+        platform: 'darwin',
+      }),
+    ).rejects.toThrow(/ETIMEDOUT/u)
+
+    // Case 4: fetchReleaseManifestWithSource reports source metadata accurately.
+    const manifestWithSource = await fetchReleaseManifestWithSource({
+      repo: 'dqrcsc/deepseek-harness',
+      fallbackMirrors: [builtInMirror],
+      fetchImpl: fetchCase1,
+    })
+    expect(manifestWithSource.source.isFallback).toBe(true)
+    expect(manifestWithSource.source.label).toBe(builtInMirror)
+  })
+
+  it('manages fallbackMirror via CLI config, checks both sources in doctor, and injects installer defaults', async () => {
+    const rootDir = createTempDir('reins-fallback-cli-')
+    const fakeHome = createTempDir('reins-fallback-home-')
+    const paths = resolveReinsPaths(rootDir, {}, 'darwin')
+    const builtInMirror = 'http://203.0.113.10:18080/reins'
+    const freePort = await allocateTestPort()
+    seedSyntheticSlot(paths.releasesDir, 'v1.0.0', 'darwin-arm64', 'darwin', builtInMirror)
+    writeCurrentVersion(paths.currentFile, 'v1.0.0')
+    writeReinsConfig(paths.configFile, {
+      ...readReinsConfig(paths.configFile),
+      port: freePort,
+    })
+
+    const runCapture = async (
+      argv: readonly string[],
+      fetchImpl?: FetchLike,
+    ): Promise<{ code: number; stdout: string; stderr: string }> => {
+      let stdout = ''
+      let stderr = ''
+      const code = await runReinsCli(argv, {
+        env: { PATH: paths.binDir },
+        platform: 'darwin',
+        userHome: fakeHome,
+        stdout: (t) => { stdout += t },
+        stderr: (t) => { stderr += t },
+        ...(fetchImpl !== undefined ? { fetchImpl } : {}),
+      })
+      return { code, stdout, stderr }
+    }
+
+    const listDefault = await runCapture(['--root', rootDir, 'config', 'list'])
+    expect(listDefault.code).toBe(0)
+    expect(listDefault.stdout).toContain(`${builtInMirror} (built-in)`)
+
+    const setCustom = await runCapture([
+      '--root',
+      rootDir,
+      'config',
+      'set',
+      'fallbackMirror',
+      'https://mirror.example.com/reins/',
+    ])
+    expect(setCustom.code).toBe(0)
+    const getCustom = await runCapture(['--root', rootDir, 'config', 'get', 'fallbackMirror'])
+    expect(getCustom.stdout.trim()).toBe('https://mirror.example.com/reins')
+
+    const setOff = await runCapture(['--root', rootDir, 'config', 'set', 'fallbackMirror', 'off'])
+    expect(setOff.code).toBe(0)
+    expect(readReinsConfig(paths.configFile).fallbackMirror).toBe(FALLBACK_MIRROR_DISABLED)
+
+    const clearFallback = await runCapture(['--root', rootDir, 'config', 'set', 'fallbackMirror', 'clear'])
+    expect(clearFallback.code).toBe(0)
+    expect(readReinsConfig(paths.configFile).fallbackMirror).toBeUndefined()
+
+    const doctorFetch: FetchLike = async (url: string): Promise<Response> => {
+      if (url.startsWith('https://github.com/')) {
+        throw new Error('blocked github')
+      }
+      if (url === `${builtInMirror}/releases/latest/download/latest.json`) {
+        return new Response(
+          JSON.stringify({
+            schemaVersion: 1,
+            editionVersion: 'v1.0.9',
+            tag: 'reins-v1.0.9',
+            dshCoreVersion: '0.2.3-alpha.3',
+            commit: 'abcdef123456',
+            publishedAt: '2026-12-03T00:00:00.000Z',
+            assets: {},
+          }),
+          { status: 200 },
+        )
+      }
+      return new Response('not found', { status: 404 })
+    }
+    const doctorRes = await runCapture(['--root', rootDir, 'doctor'], doctorFetch)
+    expect(doctorRes.code).toBe(0)
+    expect(doctorRes.stdout).toContain('GitHub 更新源连通性: 无法连接')
+    expect(doctorRes.stdout).toContain(`备选更新源连通性: 可访问 ${builtInMirror} (最新发版 v1.0.9)`)
+
+    const shTemplate = readFileSync(join(repoRoot, 'scripts', 'reins', 'install.sh'), 'utf8')
+    const ps1Template = readFileSync(join(repoRoot, 'scripts', 'reins', 'install.ps1'), 'utf8')
+    const injectedSh = injectInstallerDefaultFallback(shTemplate, `${builtInMirror}/`, 'sh')
+    const injectedPs1 = injectInstallerDefaultFallback(ps1Template, `${builtInMirror}/`, 'ps1')
+    expect(injectedSh).toContain(`REINS_DEFAULT_FALLBACK_MIRROR='${builtInMirror}'`)
+    expect(injectedPs1).toContain(`$DefaultFallbackMirror = '${builtInMirror}'`)
+    expect(() => injectInstallerDefaultFallback(shTemplate, 'ftp://invalid', 'sh')).toThrow(/Invalid fallbackMirror/u)
+  })
+
+  it.skipIf(process.platform === 'win32')(
+    'executes injected install.sh end-to-end with automatic failover from dead primary to built-in fallback mirror',
+    async () => {
+      const installRoot = createTempDir('reins-sh-fallback-home-')
+      const buildDir = createTempDir('reins-sh-fallback-build-')
+      const deadPort = await allocateTestPort()
+      const slotSource = seedSyntheticSlot(join(buildDir, 'slots'), 'v1.0.9', 'darwin-arm64', 'darwin')
+      const archiveName = 'reins-v1.0.9-darwin-arm64.tar.gz'
+      const archivePath = join(buildDir, archiveName)
+      await createTar(
+        { gzip: true, cwd: slotSource, file: archivePath, portable: true },
+        ['release.json', 'node', 'app', 'supervisor'],
+      )
+      const archiveSha = await sha256File(archivePath)
+      const archiveBytes = readFileSync(archivePath).byteLength
+
+      const latest: LatestReleaseManifest = {
+        schemaVersion: 1,
+        editionVersion: 'v1.0.9',
+        tag: 'reins-v1.0.9',
+        dshCoreVersion: '0.2.3-alpha.3',
+        commit: 'fedcba654321',
+        publishedAt: '2026-12-03T04:00:00.000Z',
+        assets: {
+          'darwin-arm64': { file: archiveName, sha256: archiveSha, bytes: archiveBytes },
+        },
+      }
+
+      const server: HttpServer = createHttpServer((req, res) => {
+        if (req.url === '/reins/releases/latest/download/latest.json') {
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          res.end(JSON.stringify(latest, null, 2))
+          return
+        }
+        if (req.url === `/reins/releases/download/reins-v1.0.9/${archiveName}`) {
+          res.writeHead(200, { 'Content-Type': 'application/gzip' })
+          res.end(readFileSync(archivePath))
+          return
+        }
+        res.writeHead(404)
+        res.end('not found')
+      })
+
+      const serverPort = await new Promise<number>((resolvePort, rejectPort) => {
+        server.once('error', rejectPort)
+        server.listen({ host: '127.0.0.1', port: 0 }, () => {
+          const addr = server.address()
+          if (addr === null || typeof addr === 'string') {
+            rejectPort(new Error('Expected TCP port'))
+            return
+          }
+          resolvePort(addr.port)
+        })
+      })
+      cleanupTasks.push(
+        () =>
+          new Promise<void>((resolveClose) => {
+            server.close(() => {
+              resolveClose()
+            })
+          }),
+      )
+
+      const fallbackBaseUrl = `http://127.0.0.1:${String(serverPort)}/reins`
+      const injectedInstaller = join(buildDir, 'install.sh')
+      writeFileSync(
+        injectedInstaller,
+        injectInstallerDefaultFallback(
+          readFileSync(join(repoRoot, 'scripts', 'reins', 'install.sh'), 'utf8'),
+          fallbackBaseUrl,
+          'sh',
+        ),
+        { encoding: 'utf8', mode: 0o755 },
+      )
+
+      const run = await new Promise<{ readonly status: number | null; readonly stdout: string; readonly stderr: string }>(
+        (resolveRun, rejectRun) => {
+          const child = spawn('bash', [injectedInstaller], {
+            env: {
+              ...process.env,
+              REINS_HOME: installRoot,
+              REINS_TARGET: 'darwin-arm64',
+              REINS_GITHUB_MIRROR: `http://127.0.0.1:${String(deadPort)}/dqrcsc/deepseek-harness`,
+            },
+            stdio: ['ignore', 'pipe', 'pipe'],
+          })
+          let stdout = ''
+          let stderr = ''
+          child.stdout.setEncoding('utf8')
+          child.stderr.setEncoding('utf8')
+          child.stdout.on('data', (chunk: string) => {
+            stdout += chunk
+          })
+          child.stderr.on('data', (chunk: string) => {
+            stderr += chunk
+          })
+          child.once('error', rejectRun)
+          child.once('close', (status) => {
+            resolveRun({ status, stdout, stderr })
+          })
+        },
+      )
+      expect(run.status, `install.sh failover failed:\nstdout=${run.stdout}\nstderr=${run.stderr}`).toBe(0)
+      expect(run.stderr).toContain('自动切换至备选源')
+      expect(run.stdout).toContain('postinstall-stub-ok')
+      expect(readCurrentVersion(join(installRoot, 'current'))).toBe('v1.0.9')
     },
   )
 })

@@ -14,6 +14,8 @@ $ReinsHome = if ($env:REINS_HOME) {
   Join-Path $HOME 'AppData\Local\Reins'
 }
 $Mirror = if ($env:REINS_GITHUB_MIRROR) { $env:REINS_GITHUB_MIRROR.Trim().TrimEnd('/') } else { '' }
+$DefaultFallbackMirror = ''
+$FallbackMirror = if ($env:REINS_FALLBACK_MIRROR) { $env:REINS_FALLBACK_MIRROR.Trim().TrimEnd('/') } else { $DefaultFallbackMirror }
 $RequestedVersion = if ($env:REINS_VERSION) { $env:REINS_VERSION.Trim() } else { '' }
 $Target = 'win32-x64'
 
@@ -21,13 +23,39 @@ function Write-ReinsStep([string]$Message) {
   Write-Host "==> $Message" -ForegroundColor Cyan
 }
 
+function Write-ReinsWarn([string]$Message) {
+  Write-Host "warn: $Message" -ForegroundColor Yellow
+}
+
+function Test-FallbackDisabled([string]$Value) {
+  if (-not $Value) { return $true }
+  $Lower = $Value.Trim().ToLowerInvariant()
+  return ($Lower -eq 'off' -or $Lower -eq 'none')
+}
+
 function Get-AssetUrl([string]$AssetPath) {
   $Clean = $AssetPath.TrimStart('/')
   $Canonical = "https://github.com/$ReinsRepo/$Clean"
   if (-not $Mirror) { return $Canonical }
   if ($Mirror.Contains('{url}')) { return $Mirror.Replace('{url}', $Canonical) }
+  if ($Mirror.Contains('{path}')) { return $Mirror.Replace('{path}', $Clean) }
   if ($Mirror.EndsWith("/$ReinsRepo")) { return "$Mirror/$Clean" }
   return "$Mirror/$Canonical"
+}
+
+function Get-FallbackAssetUrl([string]$AssetPath) {
+  $Clean = $AssetPath.TrimStart('/')
+  $Canonical = "https://github.com/$ReinsRepo/$Clean"
+  if ($FallbackMirror.Contains('{url}')) { return $FallbackMirror.Replace('{url}', $Canonical) }
+  if ($FallbackMirror.Contains('{path}')) { return $FallbackMirror.Replace('{path}', $Clean) }
+  return "$FallbackMirror/$Clean"
+}
+
+function Test-HasFallbackMirror() {
+  if (Test-FallbackDisabled $FallbackMirror) { return $false }
+  $PrimaryProbe = Get-AssetUrl 'releases/latest/download/latest.json'
+  $FallbackProbe = Get-FallbackAssetUrl 'releases/latest/download/latest.json'
+  return ($PrimaryProbe -ne $FallbackProbe)
 }
 
 function ConvertTo-NormalizedVersion([string]$Raw) {
@@ -47,10 +75,24 @@ $TempRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("reins-install-" + [Gui
 New-Item -ItemType Directory -Path $TempRoot -Force | Out-Null
 
 try {
-  $ManifestUrl = Get-AssetUrl $ManifestPath
+  $HasFallback = Test-HasFallbackMirror
+  $ActiveSource = 'primary'
+  $ManifestPrimaryUrl = Get-AssetUrl $ManifestPath
   Write-ReinsStep "正在获取发布清单 ($ReinsRepo, target=$Target)..."
   $ManifestFile = Join-Path $TempRoot 'latest.json'
-  Invoke-WebRequest -Uri $ManifestUrl -OutFile $ManifestFile -UseBasicParsing
+
+  if ($HasFallback) {
+    try {
+      Invoke-WebRequest -Uri $ManifestPrimaryUrl -OutFile $ManifestFile -UseBasicParsing -TimeoutSec 15
+    } catch {
+      $ManifestFallbackUrl = Get-FallbackAssetUrl $ManifestPath
+      Write-ReinsWarn "主源获取发布清单失败，正在自动切换至备选源 ($FallbackMirror)..."
+      $ActiveSource = 'fallback'
+      Invoke-WebRequest -Uri $ManifestFallbackUrl -OutFile $ManifestFile -UseBasicParsing -TimeoutSec 30
+    }
+  } else {
+    Invoke-WebRequest -Uri $ManifestPrimaryUrl -OutFile $ManifestFile -UseBasicParsing -TimeoutSec 30
+  }
 
   $Manifest = Get-Content -LiteralPath $ManifestFile -Raw -Encoding UTF8 | ConvertFrom-Json
   $EditionVersion = [string]$Manifest.editionVersion
@@ -62,16 +104,54 @@ try {
 
   $AssetFile = [string]$Asset.file
   $ExpectedSha256 = ([string]$Asset.sha256).ToLowerInvariant()
-  $ArchiveUrl = Get-AssetUrl "releases/download/$ReleaseTag/$AssetFile"
+  $ArchiveRelPath = "releases/download/$ReleaseTag/$AssetFile"
   $ArchivePath = Join-Path $TempRoot $AssetFile
 
-  Write-ReinsStep "正在下载 执辔 Reins $EditionVersion ($AssetFile)..."
-  Invoke-WebRequest -Uri $ArchiveUrl -OutFile $ArchivePath -UseBasicParsing
+  $CandidateUrls = if ($HasFallback) {
+    if ($ActiveSource -eq 'fallback') {
+      @(
+        @{ Label = "备选源 ($FallbackMirror)"; Url = (Get-FallbackAssetUrl $ArchiveRelPath) },
+        @{ Label = '主源'; Url = (Get-AssetUrl $ArchiveRelPath) }
+      )
+    } else {
+      @(
+        @{ Label = '主源'; Url = (Get-AssetUrl $ArchiveRelPath) },
+        @{ Label = "备选源 ($FallbackMirror)"; Url = (Get-FallbackAssetUrl $ArchiveRelPath) }
+      )
+    }
+  } else {
+    @(@{ Label = '主源'; Url = (Get-AssetUrl $ArchiveRelPath) })
+  }
 
-  Write-ReinsStep "正在校验 SHA-256 完整性..."
-  $ActualSha256 = (Get-FileHash -LiteralPath $ArchivePath -Algorithm SHA256).Hash.ToLowerInvariant()
-  if ($ActualSha256 -ne $ExpectedSha256) {
-    throw "SHA-256 校验失败: 期望 $ExpectedSha256，实际 $ActualSha256"
+  Write-ReinsStep "正在下载 执辔 Reins $EditionVersion ($AssetFile) 并校验 SHA-256..."
+  $DownloadSucceeded = $false
+  $LastDownloadError = $null
+  for ($i = 0; $i -lt $CandidateUrls.Count; $i++) {
+    $Candidate = $CandidateUrls[$i]
+    if (Test-Path -LiteralPath $ArchivePath) {
+      Remove-Item -LiteralPath $ArchivePath -Force -ErrorAction SilentlyContinue
+    }
+    try {
+      Invoke-WebRequest -Uri $Candidate.Url -OutFile $ArchivePath -UseBasicParsing
+      $ActualSha256 = (Get-FileHash -LiteralPath $ArchivePath -Algorithm SHA256).Hash.ToLowerInvariant()
+      if ($ActualSha256 -ne $ExpectedSha256) {
+        throw "SHA-256 校验失败: 期望 $ExpectedSha256，实际 $ActualSha256"
+      }
+      $DownloadSucceeded = $true
+      break
+    } catch {
+      $LastDownloadError = $_
+      if (Test-Path -LiteralPath $ArchivePath) {
+        Remove-Item -LiteralPath $ArchivePath -Force -ErrorAction SilentlyContinue
+      }
+      if ($i -lt ($CandidateUrls.Count - 1)) {
+        $NextLabel = $CandidateUrls[$i + 1].Label
+        Write-ReinsWarn "$($Candidate.Label) 下载或校验失败，正在自动切换至 $NextLabel..."
+      }
+    }
+  }
+  if (-not $DownloadSucceeded) {
+    throw "所有更新源均无法下载并通过 SHA-256 校验 ($AssetFile): $LastDownloadError"
   }
 
   $ExtractDir = Join-Path $TempRoot 'extracted'

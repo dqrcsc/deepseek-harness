@@ -242,6 +242,9 @@ export function resolveReleaseSlotPaths(
   }
 }
 
+/** Sentinel value for `config.fallbackMirror` or `--fallback-mirror` disabling built-in fallback mirrors. */
+export const FALLBACK_MIRROR_DISABLED = 'off'
+
 /** User-editable host configuration persisted in `config.json`. */
 export interface ReinsConfig {
   /** Loopback port bound by `dsh --profile web`. */
@@ -250,10 +253,36 @@ export interface ReinsConfig {
   readonly host: string
   /** Optional mirror base prefix prepended to GitHub Release URLs. */
   readonly mirror?: string | undefined
+  /** Optional fallback static release mirror used when the primary source fails (`"off"` disables built-in fallback). */
+  readonly fallbackMirror?: string | undefined
   /** Enabled optional brand command aliases (`loom`, `lumen`). */
   readonly enabledAliases: readonly BrandAliasName[]
   /** GitHub repository slug (`owner/repo`) supplying release updates. */
   readonly repo: string
+}
+
+/**
+ * Check whether a fallback-mirror setting explicitly disables fallback mirrors (`off` or `none`).
+ * @param value - Candidate setting string.
+ * @returns True when `value` explicitly disables fallback mirrors.
+ */
+export function isFallbackMirrorDisabled(value: string | undefined): boolean {
+  const normalized = value?.trim().toLowerCase()
+  return normalized === FALLBACK_MIRROR_DISABLED || normalized === 'none'
+}
+
+/**
+ * Validate and normalize an HTTP(S) mirror URL by trimming whitespace and trailing slashes.
+ * @param raw - Raw mirror URL input.
+ * @param label - Human-readable label for validation errors.
+ * @returns Normalized HTTP(S) URL without trailing slashes.
+ */
+export function normalizeHttpMirrorUrl(raw: string, label: string): string {
+  const trimmed = raw.trim().replace(/\/+$/u, '')
+  if (!/^https?:\/\/\S+$/iu.test(trimmed)) {
+    throw new Error(`Invalid ${label} ${JSON.stringify(raw)}; expected an http:// or https:// URL`)
+  }
+  return trimmed
 }
 
 /**
@@ -319,6 +348,12 @@ export function readReinsConfig(configFile: string): ReinsConfig {
   const mirror = typeof parsed.mirror === 'string' && parsed.mirror.trim() !== ''
     ? parsed.mirror.trim().replace(/\/+$/u, '')
     : undefined
+  const rawFallbackMirror = typeof parsed.fallbackMirror === 'string' ? parsed.fallbackMirror.trim() : ''
+  const fallbackMirror = rawFallbackMirror === ''
+    ? undefined
+    : isFallbackMirrorDisabled(rawFallbackMirror)
+      ? FALLBACK_MIRROR_DISABLED
+      : rawFallbackMirror.replace(/\/+$/u, '')
   const repo = typeof parsed.repo === 'string' && parsed.repo.trim() !== ''
     ? parsed.repo.trim()
     : DEFAULT_GITHUB_REPO
@@ -331,6 +366,7 @@ export function readReinsConfig(configFile: string): ReinsConfig {
     port,
     host,
     ...(mirror !== undefined ? { mirror } : {}),
+    ...(fallbackMirror !== undefined ? { fallbackMirror } : {}),
     enabledAliases,
     repo,
   }
@@ -343,10 +379,15 @@ export function readReinsConfig(configFile: string): ReinsConfig {
  */
 export function writeReinsConfig(configFile: string, config: ReinsConfig): void {
   validatePort(config.port)
+  const fallbackValue = config.fallbackMirror?.trim()
+  const normalizedFallback = fallbackValue !== undefined && fallbackValue !== ''
+    ? (isFallbackMirrorDisabled(fallbackValue) ? FALLBACK_MIRROR_DISABLED : fallbackValue.replace(/\/+$/u, ''))
+    : undefined
   const payload: Record<string, unknown> = {
     port: config.port,
     host: config.host,
     ...(config.mirror !== undefined && config.mirror !== '' ? { mirror: config.mirror.replace(/\/+$/u, '') } : {}),
+    ...(normalizedFallback !== undefined ? { fallbackMirror: normalizedFallback } : {}),
     enabledAliases: [...new Set(config.enabledAliases)],
     repo: config.repo,
   }
@@ -460,6 +501,8 @@ export interface ReleaseManifest {
   readonly builtAt: string
   /** Source GitHub repository slug (`owner/repo`). */
   readonly repo: string
+  /** Optional built-in fallback static release mirror injected at build time. */
+  readonly fallbackMirror?: string | undefined
 }
 
 /**
@@ -471,7 +514,7 @@ export function parseReleaseManifest(value: unknown): ReleaseManifest {
   if (!isJsonRecord(value) || value.schemaVersion !== 1) {
     throw new Error('Invalid release.json: expected schemaVersion 1')
   }
-  const { editionVersion, dshCoreVersion, commit, nodeVersion, target, builtAt, repo } = value
+  const { editionVersion, dshCoreVersion, commit, nodeVersion, target, builtAt, repo, fallbackMirror } = value
   if (
     typeof editionVersion !== 'string'
     || typeof dshCoreVersion !== 'string'
@@ -484,6 +527,9 @@ export function parseReleaseManifest(value: unknown): ReleaseManifest {
   ) {
     throw new Error('Invalid release.json: missing required string fields or unsupported target')
   }
+  const normalizedFallback = typeof fallbackMirror === 'string' && fallbackMirror.trim() !== ''
+    ? fallbackMirror.trim().replace(/\/+$/u, '')
+    : undefined
   return {
     schemaVersion: 1,
     editionVersion: normalizeVersionTag(editionVersion),
@@ -493,6 +539,7 @@ export function parseReleaseManifest(value: unknown): ReleaseManifest {
     target,
     builtAt,
     repo,
+    ...(normalizedFallback !== undefined ? { fallbackMirror: normalizedFallback } : {}),
   }
 }
 

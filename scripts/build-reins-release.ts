@@ -22,8 +22,10 @@ import {
   DEFAULT_GITHUB_REPO,
   atomicWriteText,
   isExecutedAsMain,
+  isFallbackMirrorDisabled,
   isJsonRecord,
   isReleaseTarget,
+  normalizeHttpMirrorUrl,
   normalizeVersionTag,
   parseLatestReleaseManifest,
   resolveHostReleaseTarget,
@@ -397,6 +399,48 @@ async function packSlotArchive(slotDir: string, archivePath: string, target: Rel
   )
 }
 
+/**
+ * Inject a build-time default fallback mirror URL into `install.sh` or `install.ps1`.
+ * When `fallbackMirror` is omitted or disabled, returns the template unchanged.
+ * @param template - Source contents of `scripts/reins/install.sh` or `scripts/reins/install.ps1`.
+ * @param fallbackMirror - Optional fallback static mirror URL injected at release build time.
+ * @param kind - Installer script dialect (`sh` or `ps1`).
+ * @returns Rendered installer script contents.
+ */
+export function injectInstallerDefaultFallback(
+  template: string,
+  fallbackMirror: string | undefined,
+  kind: 'sh' | 'ps1',
+): string {
+  const trimmed = fallbackMirror?.trim()
+  if (trimmed === undefined || trimmed === '' || isFallbackMirrorDisabled(trimmed)) {
+    return template
+  }
+  const normalized = normalizeHttpMirrorUrl(trimmed, 'fallbackMirror')
+  if (kind === 'sh') {
+    const marker = 'REINS_DEFAULT_FALLBACK_MIRROR=""'
+    if (!template.includes(marker)) {
+      throw new Error('scripts/reins/install.sh is missing REINS_DEFAULT_FALLBACK_MIRROR="" placeholder')
+    }
+    const escaped = normalized.replaceAll('\'', '\'\\\'\'')
+    return template.replace(marker, `REINS_DEFAULT_FALLBACK_MIRROR='${escaped}'`)
+  }
+  const marker = '$DefaultFallbackMirror = \'\''
+  if (!template.includes(marker)) {
+    throw new Error('scripts/reins/install.ps1 is missing $DefaultFallbackMirror = \'\' placeholder')
+  }
+  const escaped = normalized.replaceAll('\'', '\'\'')
+  return template.replace(marker, `$DefaultFallbackMirror = '${escaped}'`)
+}
+
+function normalizeOptionalFallbackMirror(raw: string | undefined): string | undefined {
+  const trimmed = raw?.trim()
+  if (trimmed === undefined || trimmed === '' || isFallbackMirrorDisabled(trimmed)) {
+    return undefined
+  }
+  return normalizeHttpMirrorUrl(trimmed, 'fallbackMirror')
+}
+
 /** Options controlling `buildReinsReleaseTarget`. */
 export interface BuildReinsReleaseOptions {
   /** Target platform-arch triple. */
@@ -405,6 +449,8 @@ export interface BuildReinsReleaseOptions {
   readonly editionVersion: string
   /** Source GitHub repository (`owner/repo`). */
   readonly repo: string
+  /** Optional fallback static release mirror embedded into `release.json` and finalized installers. */
+  readonly fallbackMirror?: string | undefined
   /** Output directory receiving archives and manifests (defaults to `.reins-dist`). */
   readonly outDir: string
   /** Scratch staging directory (defaults to `.reins-build`). */
@@ -510,6 +556,7 @@ export async function buildReinsReleaseTarget(options: BuildReinsReleaseOptions)
 
   const rootPkg = JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf8')) as { version: string }
   const commit = resolveGitCommitShort()
+  const normalizedFallbackMirror = normalizeOptionalFallbackMirror(options.fallbackMirror)
   const releaseManifest: ReleaseManifest = {
     schemaVersion: 1,
     editionVersion,
@@ -519,6 +566,7 @@ export async function buildReinsReleaseTarget(options: BuildReinsReleaseOptions)
     target: options.target,
     builtAt: new Date().toISOString(),
     repo: options.repo,
+    ...(normalizedFallbackMirror !== undefined ? { fallbackMirror: normalizedFallbackMirror } : {}),
   }
   writeFileSync(join(slotDir, 'release.json'), `${JSON.stringify(releaseManifest, null, 2)}\n`, 'utf8')
 
@@ -560,7 +608,10 @@ export async function buildReinsReleaseTarget(options: BuildReinsReleaseOptions)
   )
 
   if (options.writeManifest) {
-    await finalizeReleaseDirectory(outDir, { editionVersion })
+    await finalizeReleaseDirectory(outDir, {
+      editionVersion,
+      fallbackMirror: normalizedFallbackMirror,
+    })
   }
 
   console.log(`build-reins-release: built ${archivePath} (${(bytes / (1024 * 1024)).toFixed(1)} MiB, sha256=${sha256})`)
@@ -570,13 +621,14 @@ export async function buildReinsReleaseTarget(options: BuildReinsReleaseOptions)
 /**
  * Assemble `latest.json`, `SHA256SUMS.txt`, `install.sh`, and `install.ps1` from built `*.asset.json` records in `outDir`.
  * @param outDir - Directory containing built release archives and `.asset.json` sidecars.
- * @param options - Optional expected edition version and required targets check.
+ * @param options - Optional expected edition version, fallback mirror injection, and required targets check.
  * @returns Validated `LatestReleaseManifest` written to `<outDir>/latest.json`.
  */
 export async function finalizeReleaseDirectory(
   outDir: string,
   options: {
     readonly editionVersion?: string | undefined
+    readonly fallbackMirror?: string | undefined
     readonly requireTargets?: readonly ReleaseTarget[] | undefined
   } = {},
 ): Promise<LatestReleaseManifest> {
@@ -644,11 +696,22 @@ export async function finalizeReleaseDirectory(
     }
   }
 
+  const normalizedFallbackMirror = normalizeOptionalFallbackMirror(options.fallbackMirror)
   const installShDest = join(resolvedOut, 'install.sh')
   const installPs1Dest = join(resolvedOut, 'install.ps1')
-  await copyFile(join(repoRoot, 'scripts', 'reins', 'install.sh'), installShDest)
+  const installShContent = injectInstallerDefaultFallback(
+    readFileSync(join(repoRoot, 'scripts', 'reins', 'install.sh'), 'utf8'),
+    normalizedFallbackMirror,
+    'sh',
+  )
+  const installPs1Content = injectInstallerDefaultFallback(
+    readFileSync(join(repoRoot, 'scripts', 'reins', 'install.ps1'), 'utf8'),
+    normalizedFallbackMirror,
+    'ps1',
+  )
+  writeFileSync(installShDest, installShContent, 'utf8')
   await chmod(installShDest, 0o755)
-  await copyFile(join(repoRoot, 'scripts', 'reins', 'install.ps1'), installPs1Dest)
+  writeFileSync(installPs1Dest, installPs1Content, 'utf8')
 
   const latestManifest = parseLatestReleaseManifest({
     schemaVersion: 1,
@@ -689,6 +752,7 @@ function usage(): string {
     '  --target <triple>          darwin-arm64 | darwin-x64 | win32-x64 (defaults to host)',
     '  --edition-version <ver>    Edition version tag such as v1.0.0 or reins-v1.0.0',
     '  --repo <owner/repo>        GitHub repository slug (default: dqrcsc/deepseek-harness)',
+    '  --fallback-mirror <url>    Optional default fallback static mirror injected into release.json and installers',
     '  --out-dir <dir>            Output directory (default: .reins-dist)',
     '  --work-dir <dir>           Staging directory (default: .reins-build)',
     '  --cache-dir <dir>          Node runtime download cache directory',
@@ -719,6 +783,7 @@ if (isExecutedAsMain(import.meta.url)) {
       target: { type: 'string' },
       'edition-version': { type: 'string' },
       repo: { type: 'string' },
+      'fallback-mirror': { type: 'string' },
       'out-dir': { type: 'string' },
       'work-dir': { type: 'string' },
       'cache-dir': { type: 'string' },
@@ -736,9 +801,12 @@ if (isExecutedAsMain(import.meta.url)) {
     process.exit(0)
   }
 
+  const fallbackMirror = values['fallback-mirror'] ?? process.env.REINS_FALLBACK_MIRROR
+
   if (values['finalize-manifest'] !== undefined) {
     const manifest = await finalizeReleaseDirectory(values['finalize-manifest'], {
       editionVersion: values['edition-version'],
+      fallbackMirror,
       requireTargets: values['require-all-targets']
         ? ['darwin-arm64', 'darwin-x64', 'win32-x64']
         : undefined,
@@ -753,6 +821,7 @@ if (isExecutedAsMain(import.meta.url)) {
       target,
       editionVersion,
       repo: values.repo ?? DEFAULT_GITHUB_REPO,
+      fallbackMirror,
       outDir: values['out-dir'] ?? join(repoRoot, '.reins-dist'),
       workDir: values['work-dir'] ?? join(repoRoot, '.reins-build'),
       cacheDir: values['cache-dir'] ?? join(tmpdir(), 'dsh-primary-runtime-downloads'),

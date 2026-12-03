@@ -7,14 +7,26 @@ set -euo pipefail
 REINS_REPO="${REINS_REPO:-dqrcsc/deepseek-harness}"
 REINS_HOME="${REINS_HOME:-$HOME/.reins}"
 REINS_GITHUB_MIRROR="${REINS_GITHUB_MIRROR:-}"
+REINS_DEFAULT_FALLBACK_MIRROR=""
+REINS_FALLBACK_MIRROR="${REINS_FALLBACK_MIRROR:-$REINS_DEFAULT_FALLBACK_MIRROR}"
 REINS_VERSION="${REINS_VERSION:-}"
 
 log_info() {
   printf '\033[1;36m==>\033[0m %s\n' "$*"
 }
 
+log_warn() {
+  printf '\033[1;33mwarn:\033[0m %s\n' "$*" >&2
+}
+
 log_error() {
   printf '\033[1;31merror:\033[0m %s\n' "$*" >&2
+}
+
+is_fallback_disabled() {
+  local lower
+  lower="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
+  [ "$lower" = "off" ] || [ "$lower" = "none" ]
 }
 
 build_asset_url() {
@@ -23,12 +35,35 @@ build_asset_url() {
   if [ -n "$REINS_GITHUB_MIRROR" ]; then
     local mirror_trimmed="${REINS_GITHUB_MIRROR%/}"
     case "$mirror_trimmed" in
+      *"{url}"*) printf '%s' "${mirror_trimmed//\{url\}/$canonical}" ;;
+      *"{path}"*) printf '%s' "${mirror_trimmed//\{path\}/$asset_path}" ;;
       *"/${REINS_REPO}") printf '%s/%s' "$mirror_trimmed" "$asset_path" ;;
       *) printf '%s/%s' "$mirror_trimmed" "$canonical" ;;
     esac
   else
     printf '%s' "$canonical"
   fi
+}
+
+build_fallback_asset_url() {
+  local asset_path="${1#/}"
+  local canonical="https://github.com/${REINS_REPO}/${asset_path}"
+  local fallback_trimmed="${REINS_FALLBACK_MIRROR%/}"
+  case "$fallback_trimmed" in
+    *"{url}"*) printf '%s' "${fallback_trimmed//\{url\}/$canonical}" ;;
+    *"{path}"*) printf '%s' "${fallback_trimmed//\{path\}/$asset_path}" ;;
+    *) printf '%s/%s' "$fallback_trimmed" "$asset_path" ;;
+  esac
+}
+
+has_fallback_mirror() {
+  if [ -z "$REINS_FALLBACK_MIRROR" ] || is_fallback_disabled "$REINS_FALLBACK_MIRROR"; then
+    return 1
+  fi
+  local probe_primary probe_fallback
+  probe_primary="$(build_asset_url "releases/latest/download/latest.json")"
+  probe_fallback="$(build_fallback_asset_url "releases/latest/download/latest.json")"
+  [ "$probe_primary" != "$probe_fallback" ]
 }
 
 compute_sha256() {
@@ -90,16 +125,27 @@ else
   MANIFEST_PATH="releases/latest/download/latest.json"
 fi
 
-MANIFEST_URL="$(build_asset_url "$MANIFEST_PATH")"
 TMP_WORK="$(mktemp -d "${TMPDIR:-/tmp}/reins-install.XXXXXX")"
 cleanup() {
   rm -rf "$TMP_WORK"
 }
 trap cleanup EXIT
 
-log_info "正在获取发布清单 (${REINS_REPO}, target=${TARGET})..."
+ACTIVE_SOURCE="primary"
 MANIFEST_FILE="$TMP_WORK/latest.json"
-curl -fsSL --retry 3 --connect-timeout 15 "$MANIFEST_URL" -o "$MANIFEST_FILE"
+MANIFEST_PRIMARY_URL="$(build_asset_url "$MANIFEST_PATH")"
+
+log_info "正在获取发布清单 (${REINS_REPO}, target=${TARGET})..."
+if has_fallback_mirror; then
+  MANIFEST_FALLBACK_URL="$(build_fallback_asset_url "$MANIFEST_PATH")"
+  if ! curl -fsSL --retry 1 --connect-timeout 8 --max-time 15 "$MANIFEST_PRIMARY_URL" -o "$MANIFEST_FILE"; then
+    log_warn "主源获取发布清单失败，正在自动切换至备选源 (${REINS_FALLBACK_MIRROR})..."
+    ACTIVE_SOURCE="fallback"
+    curl -fsSL --retry 2 --connect-timeout 15 --max-time 30 "$MANIFEST_FALLBACK_URL" -o "$MANIFEST_FILE"
+  fi
+else
+  curl -fsSL --retry 3 --connect-timeout 15 "$MANIFEST_PRIMARY_URL" -o "$MANIFEST_FILE"
+fi
 
 COMPACT_JSON="$(tr -d '\r\n\t ' < "$MANIFEST_FILE")"
 EDITION_VERSION="$(printf '%s' "$COMPACT_JSON" | sed -n 's/.*"editionVersion":"\([^"]*\)".*/\1/p')"
@@ -113,17 +159,52 @@ if [ -z "$EDITION_VERSION" ] || [ -z "$RELEASE_TAG" ] || [ -z "$ASSET_FILE" ] ||
   exit 1
 fi
 
-ARCHIVE_URL="$(build_asset_url "releases/download/${RELEASE_TAG}/${ASSET_FILE}")"
+ARCHIVE_REL_PATH="releases/download/${RELEASE_TAG}/${ASSET_FILE}"
 ARCHIVE_PATH="$TMP_WORK/$ASSET_FILE"
 
-log_info "正在下载 执辔 Reins ${EDITION_VERSION} (${ASSET_FILE})..."
-curl -fL --retry 3 --connect-timeout 20 "$ARCHIVE_URL" -o "$ARCHIVE_PATH"
+download_and_verify_archive() {
+  local url="$1"
+  local retry_count="$2"
+  local connect_timeout="$3"
+  rm -f "$ARCHIVE_PATH"
+  if ! curl -fL --retry "$retry_count" --connect-timeout "$connect_timeout" --speed-limit 1024 --speed-time 60 "$url" -o "$ARCHIVE_PATH"; then
+    rm -f "$ARCHIVE_PATH"
+    return 1
+  fi
+  local actual_sha256
+  actual_sha256="$(compute_sha256 "$ARCHIVE_PATH")"
+  if [ "$actual_sha256" != "$EXPECTED_SHA256" ]; then
+    log_warn "SHA-256 校验失败 (${url}): 期望 ${EXPECTED_SHA256}，实际 ${actual_sha256}"
+    rm -f "$ARCHIVE_PATH"
+    return 1
+  fi
+  return 0
+}
 
-log_info "正在校验 SHA-256 完整性..."
-ACTUAL_SHA256="$(compute_sha256 "$ARCHIVE_PATH")"
-if [ "$ACTUAL_SHA256" != "$EXPECTED_SHA256" ]; then
-  log_error "SHA-256 校验失败: 期望 ${EXPECTED_SHA256}，实际 ${ACTUAL_SHA256}"
-  exit 1
+log_info "正在下载 执辔 Reins ${EDITION_VERSION} (${ASSET_FILE}) 并校验 SHA-256..."
+if has_fallback_mirror; then
+  if [ "$ACTIVE_SOURCE" = "fallback" ]; then
+    FIRST_URL="$(build_fallback_asset_url "$ARCHIVE_REL_PATH")"
+    SECOND_URL="$(build_asset_url "$ARCHIVE_REL_PATH")"
+    SECOND_LABEL="主源"
+  else
+    FIRST_URL="$(build_asset_url "$ARCHIVE_REL_PATH")"
+    SECOND_URL="$(build_fallback_asset_url "$ARCHIVE_REL_PATH")"
+    SECOND_LABEL="备选源 (${REINS_FALLBACK_MIRROR})"
+  fi
+  if ! download_and_verify_archive "$FIRST_URL" 1 15; then
+    log_warn "下载或校验失败，正在自动切换至${SECOND_LABEL}..."
+    if ! download_and_verify_archive "$SECOND_URL" 2 20; then
+      log_error "所有更新源均无法下载并通过 SHA-256 校验 (${ASSET_FILE})。"
+      exit 1
+    fi
+  fi
+else
+  PRIMARY_ARCHIVE_URL="$(build_asset_url "$ARCHIVE_REL_PATH")"
+  if ! download_and_verify_archive "$PRIMARY_ARCHIVE_URL" 3 20; then
+    log_error "下载或 SHA-256 校验失败: ${PRIMARY_ARCHIVE_URL}"
+    exit 1
+  fi
 fi
 
 mkdir -p "$REINS_HOME/releases"

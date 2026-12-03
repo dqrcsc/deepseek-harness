@@ -10,11 +10,14 @@ import { homedir } from 'node:os'
 import { delimiter, join, resolve } from 'node:path'
 import {
   DEFAULT_GITHUB_REPO,
+  FALLBACK_MIRROR_DISABLED,
   SUPPORTED_ALIASES,
   atomicWriteText,
   isBrandAliasName,
   isExecutedAsMain,
+  isFallbackMirrorDisabled,
   isProcessAlive,
+  normalizeHttpMirrorUrl,
   probePortAvailable,
   readCurrentVersion,
   readDaemonStatus,
@@ -44,11 +47,12 @@ import {
 } from './shims.ts'
 import {
   DEFAULT_UPGRADE_HEALTH_TIMEOUT_MS,
-  fetchReleaseManifest,
+  fetchReleaseManifestWithSource,
   listInstalledVersions,
   performRollback,
   performUpgrade,
   readSlotReleaseManifest,
+  resolveEffectiveFallbackMirror,
   type DaemonTransactionHooks,
   type FetchLike,
 } from './upgrader.ts'
@@ -341,19 +345,27 @@ function copySlotIconIfPresent(paths: ReinsPaths, version: string | undefined): 
   return iconTarget
 }
 
+function readBuiltInFallbackMirror(paths: ReinsPaths, platform: NodeJS.Platform): string | undefined {
+  const activeVersion = readCurrentVersion(paths.currentFile)
+  if (activeVersion === undefined) return undefined
+  const slot = resolveReleaseSlotPaths(paths.releasesDir, activeVersion, platform)
+  return readSlotReleaseManifest(slot)?.fallbackMirror
+}
+
 function renderHelpText(brand: BrandIdentity, subcommand?: string): string {
   const cmd = brand.command
   if (subcommand === 'upgrade' || subcommand === 'update') {
     return [
       `${brand.displayName} — upgrade / update`,
       '',
-      `用法 / Usage: ${cmd} upgrade [--check] [--version <tag>] [--force] [--mirror <url>]`,
+      `用法 / Usage: ${cmd} upgrade [--check] [--version <tag>] [--force] [--mirror <url>] [--fallback-mirror <url|off>]`,
       '',
       '选项 / Options:',
-      '  --check            仅检查 GitHub Releases 是否有新版本，不下载安装',
-      '  --version <ver>    指定安装特定版本（如 v1.1.0 或 reins-v1.1.0）',
-      '  --force            即使当前已是该版本也重新下载校验并覆盖槽位',
-      '  --mirror <url>     本次升级临时指定 GitHub Release 加速镜像前缀',
+      '  --check                    仅检查是否有新版本，不下载安装',
+      '  --version <ver>            指定安装特定版本（如 v1.1.0 或 reins-v1.1.0）',
+      '  --force                    即使当前已是该版本也重新下载校验并覆盖槽位',
+      '  --mirror <url>             本次升级临时指定主镜像加速前缀',
+      '  --fallback-mirror <url|off> 本次升级临时指定备选静态镜像（或传 off 禁用回退）',
       '',
     ].join('\n')
   }
@@ -363,9 +375,10 @@ function renderHelpText(brand: BrandIdentity, subcommand?: string): string {
       '',
       '用法 / Usage:',
       `  ${cmd} config list`,
-      `  ${cmd} config get <port|host|mirror|repo>`,
+      `  ${cmd} config get <port|host|mirror|fallbackMirror|repo>`,
       `  ${cmd} config set port <1024-65535>`,
       `  ${cmd} config set mirror <https://mirror.example.com | clear>`,
+      `  ${cmd} config set fallbackMirror <http://host:port/reins | off | clear>`,
       '',
     ].join('\n')
   }
@@ -414,7 +427,7 @@ function parseCliInvocation(argv: readonly string[]): ParsedCliInvocation {
   const positionals: string[] = []
   const flags: Record<string, string | boolean> = {}
 
-  const valueFlags = new Set(['--invoked-as', '--root', '--version', '--mirror', '-n', '--lines'])
+  const valueFlags = new Set(['--invoked-as', '--root', '--version', '--mirror', '--fallback-mirror', '-n', '--lines'])
   for (let i = 0; i < argv.length; i += 1) {
     const token = argv[i]
     if (token === undefined) continue
@@ -625,6 +638,9 @@ export async function runReinsCli(
         const mirrorOverride = typeof parsed.flags['--mirror'] === 'string'
           ? parsed.flags['--mirror']
           : env.REINS_GITHUB_MIRROR
+        const fallbackMirrorOverride = typeof parsed.flags['--fallback-mirror'] === 'string'
+          ? parsed.flags['--fallback-mirror']
+          : env.REINS_FALLBACK_MIRROR
         const hooks = createTransactionHooks(paths, platform, ctx)
 
         out(checkOnly ? `正在检查 ${config.repo} 的最新发布版本...` : `正在同步 ${config.repo} 发布版本...`)
@@ -636,23 +652,29 @@ export async function runReinsCli(
           force,
           requestedVersion,
           mirrorOverride,
+          fallbackMirrorOverride,
           fetchImpl: ctx.fetchImpl,
           platform,
+          onFallback: (event) => {
+            const stageLabel = event.stage === 'manifest' ? '发布清单' : '安装包'
+            out(`主源 (${event.failedSource}) 获取${stageLabel}失败，已自动切换至备选源 (${event.nextSource})...`)
+          },
         })
 
+        const sourceHint = result.usedFallback === true ? ' [通过备选源]' : ''
         if (result.outcome === 'up-to-date') {
-          out(`${brand.displayName} 当前已是最新版本 (${result.targetVersion})。`)
+          out(`${brand.displayName} 当前已是最新版本 (${result.targetVersion})${sourceHint}。`)
           return 0
         }
         if (result.outcome === 'update-available') {
           out(
-            `发现新版本: ${result.previousVersion ?? '未安装'} -> ${result.targetVersion} (DSH Core ${result.manifest.dshCoreVersion}, Commit ${result.manifest.commit})`,
+            `发现新版本: ${result.previousVersion ?? '未安装'} -> ${result.targetVersion} (DSH Core ${result.manifest.dshCoreVersion}, Commit ${result.manifest.commit})${sourceHint}`,
           )
           out(`执行 "${brand.command} upgrade" 即可一键完成后台无损升级。`)
           return 0
         }
         out(
-          `${brand.displayName} 已升级完成: ${result.previousVersion ?? 'initial'} -> ${result.targetVersion} (健康检查通过，服务已在后台就绪)`,
+          `${brand.displayName} 已升级完成: ${result.previousVersion ?? 'initial'} -> ${result.targetVersion}${sourceHint} (健康检查通过，服务已在后台就绪)`,
         )
         return 0
       }
@@ -668,7 +690,7 @@ export async function runReinsCli(
       }
 
       case 'config': {
-        return handleConfigCommand(paths, brand, subArgs, out)
+        return handleConfigCommand(paths, brand, subArgs, platform, out)
       }
 
       case 'alias': {
@@ -774,13 +796,20 @@ async function handleStatusCommand(
 
   if (flags['--check'] === true || flags['--check-update'] === true) {
     try {
-      const remote = await fetchReleaseManifest({
+      const effectiveFallback = resolveEffectiveFallbackMirror({
+        override: (ctx.env ?? process.env).REINS_FALLBACK_MIRROR,
+        configFallback: config.fallbackMirror,
+        builtInFallback: manifest?.fallbackMirror,
+      })
+      const remote = await fetchReleaseManifestWithSource({
         repo: config.repo,
         mirror: config.mirror,
+        fallbackMirrors: effectiveFallback !== undefined ? [effectiveFallback] : [],
         fetchImpl: ctx.fetchImpl,
         timeoutMs: 8_000,
       })
-      out(`  远程最新 : ${remote.editionVersion} (${remote.tag})`)
+      const sourceHint = remote.source.isFallback ? ' [备选源]' : ''
+      out(`  远程最新 : ${remote.manifest.editionVersion} (${remote.manifest.tag})${sourceHint}`)
     } catch (checkErr) {
       out(`  远程最新 : 检查失败 (${checkErr instanceof Error ? checkErr.message : String(checkErr)})`)
     }
@@ -792,36 +821,50 @@ function handleConfigCommand(
   paths: ReinsPaths,
   brand: BrandIdentity,
   subArgs: readonly string[],
+  platform: NodeJS.Platform,
   out: (line: string) => void,
 ): number {
   const action = (subArgs[0] ?? 'list').toLowerCase()
   const config = readReinsConfig(paths.configFile)
+  const builtInFallback = readBuiltInFallbackMirror(paths, platform)
 
   if (action === 'list') {
+    const fallbackDisplay = config.fallbackMirror === FALLBACK_MIRROR_DISABLED
+      ? '(disabled)'
+      : config.fallbackMirror !== undefined
+        ? config.fallbackMirror
+        : builtInFallback !== undefined
+          ? `${builtInFallback} (built-in)`
+          : '(none)'
     out(`配置文件: ${paths.configFile}`)
     out(`  port           = ${String(config.port)}`)
     out(`  host           = ${config.host}`)
     out(`  mirror         = ${config.mirror ?? '(direct GitHub)'}`)
+    out(`  fallbackMirror = ${fallbackDisplay}`)
     out(`  repo           = ${config.repo}`)
     out(`  enabledAliases = ${config.enabledAliases.join(', ') || '(none)'}`)
     return 0
   }
 
   if (action === 'get') {
-    const key = subArgs[1]
+    const rawKey = subArgs[1]
+    const key = rawKey === 'fallback-mirror' ? 'fallbackMirror' : rawKey
     if (key === 'port') out(String(config.port))
     else if (key === 'host') out(config.host)
     else if (key === 'mirror') out(config.mirror ?? '')
-    else if (key === 'repo') out(config.repo)
-    else throw new Error(`Unsupported config key ${JSON.stringify(key)}; expected port, host, mirror, or repo`)
+    else if (key === 'fallbackMirror') {
+      out(config.fallbackMirror ?? builtInFallback ?? '')
+    } else if (key === 'repo') out(config.repo)
+    else throw new Error(`Unsupported config key ${JSON.stringify(rawKey)}; expected port, host, mirror, fallbackMirror, or repo`)
     return 0
   }
 
   if (action === 'set') {
-    const key = subArgs[1]
+    const rawKey = subArgs[1]
+    const key = rawKey === 'fallback-mirror' ? 'fallbackMirror' : rawKey
     const rawValue = subArgs[2]
     if (key === undefined || rawValue === undefined) {
-      throw new Error(`Usage: ${brand.command} config set <port|host|mirror|repo> <value>`)
+      throw new Error(`Usage: ${brand.command} config set <port|host|mirror|fallbackMirror|repo> <value>`)
     }
     let updated: ReinsConfig
     if (key === 'port') {
@@ -835,17 +878,33 @@ function handleConfigCommand(
       const cleared = rawValue.trim() === '' || rawValue.trim().toLowerCase() === 'clear' || rawValue.trim().toLowerCase() === 'none'
       const { mirror: _prevMirror, ...rest } = config
       updated = cleared ? rest : { ...rest, mirror: rawValue.trim().replace(/\/+$/u, '') }
+    } else if (key === 'fallbackMirror') {
+      const trimmed = rawValue.trim()
+      const lower = trimmed.toLowerCase()
+      const { fallbackMirror: _prevFallback, ...rest } = config
+      if (trimmed === '' || lower === 'clear' || lower === 'default') {
+        updated = rest
+      } else if (isFallbackMirrorDisabled(trimmed)) {
+        updated = { ...rest, fallbackMirror: FALLBACK_MIRROR_DISABLED }
+      } else {
+        updated = { ...rest, fallbackMirror: normalizeHttpMirrorUrl(trimmed, 'fallbackMirror') }
+      }
     } else if (key === 'repo') {
       if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/u.test(rawValue.trim())) {
         throw new Error(`Invalid GitHub repository slug ${JSON.stringify(rawValue)}; expected owner/repo`)
       }
       updated = { ...config, repo: rawValue.trim() }
     } else {
-      throw new Error(`Unsupported config key ${JSON.stringify(key)}; expected port, host, mirror, or repo`)
+      throw new Error(`Unsupported config key ${JSON.stringify(rawKey)}; expected port, host, mirror, fallbackMirror, or repo`)
     }
 
     writeReinsConfig(paths.configFile, updated)
-    out(`已更新配置 ${key} = ${key === 'mirror' ? (updated.mirror ?? '(cleared)') : String(updated[key])}`)
+    const printedValue = key === 'mirror'
+      ? (updated.mirror ?? '(cleared)')
+      : key === 'fallbackMirror'
+        ? (updated.fallbackMirror ?? (builtInFallback !== undefined ? `${builtInFallback} (built-in)` : '(cleared)'))
+        : String(updated[key])
+    out(`已更新配置 ${key} = ${printedValue}`)
     if ((key === 'port' || key === 'host') && getLiveDaemonStatus(paths) !== undefined) {
       out(`提示: 后台服务正在运行，请执行 "${brand.command} restart" 使新监听地址生效。`)
     }
@@ -988,18 +1047,43 @@ async function handleDoctorCommand(
     out(`  [WARN] 用户 PATH 配置: 当前终端尚未加载 ${paths.binDir}（重开终端窗口或刷新 Shell 配置后生效）`)
   }
 
+  const effectiveFallback = resolveEffectiveFallbackMirror({
+    override: env.REINS_FALLBACK_MIRROR,
+    configFallback: config.fallbackMirror,
+    builtInFallback: readBuiltInFallbackMirror(paths, platform),
+  })
+
   try {
-    const manifest = await fetchReleaseManifest({
+    const primaryRes = await fetchReleaseManifestWithSource({
       repo: config.repo,
       mirror: config.mirror,
       fetchImpl: ctx.fetchImpl,
       timeoutMs: 8_000,
     })
-    out(`  [OK]   GitHub 更新源连通性: 可访问 ${config.repo} (最新发版 ${manifest.editionVersion})`)
+    out(`  [OK]   GitHub 更新源连通性: 可访问 ${config.repo} (最新发版 ${primaryRes.manifest.editionVersion})`)
   } catch (netErr) {
     out(
-      `  [WARN] GitHub 更新源连通性: 无法连接 (${netErr instanceof Error ? netErr.message : String(netErr)})；可通过 "${brand.command} config set mirror <加速前缀>" 配置镜像`,
+      `  [WARN] GitHub 更新源连通性: 无法连接 (${netErr instanceof Error ? netErr.message : String(netErr)})；可通过 "${brand.command} config set mirror <加速前缀>" 配置主镜像`,
     )
+  }
+
+  if (effectiveFallback !== undefined) {
+    const fallbackProbeMirror = effectiveFallback.includes('{url}') || effectiveFallback.includes('{path}')
+      ? effectiveFallback
+      : `${effectiveFallback}/{path}`
+    try {
+      const fallbackRes = await fetchReleaseManifestWithSource({
+        repo: config.repo,
+        mirror: fallbackProbeMirror,
+        fetchImpl: ctx.fetchImpl,
+        timeoutMs: 8_000,
+      })
+      out(`  [OK]   备选更新源连通性: 可访问 ${effectiveFallback} (最新发版 ${fallbackRes.manifest.editionVersion})`)
+    } catch (fallbackErr) {
+      out(
+        `  [WARN] 备选更新源连通性: 无法连接 ${effectiveFallback} (${fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr)})`,
+      )
+    }
   }
 
   return failures === 0 ? 0 : 1
@@ -1081,12 +1165,18 @@ async function handleInternalPostinstall(
     : existingConfig.port
   const host = env.REINS_HOST?.trim() || existingConfig.host
   const mirror = env.REINS_GITHUB_MIRROR?.trim() || existingConfig.mirror
+  const builtInFallback = readBuiltInFallbackMirror(paths, platform)
+  const rawEnvFallback = env.REINS_FALLBACK_MIRROR?.trim()
+  const fallbackMirror = rawEnvFallback !== undefined && rawEnvFallback !== '' && rawEnvFallback.replace(/\/+$/u, '') !== builtInFallback
+    ? (isFallbackMirrorDisabled(rawEnvFallback) ? FALLBACK_MIRROR_DISABLED : rawEnvFallback.replace(/\/+$/u, ''))
+    : existingConfig.fallbackMirror
   const repo = env.REINS_REPO?.trim() || existingConfig.repo || DEFAULT_GITHUB_REPO
 
   const nextConfig: ReinsConfig = {
     port,
     host,
     ...(mirror !== undefined && mirror !== '' ? { mirror } : {}),
+    ...(fallbackMirror !== undefined && fallbackMirror !== '' ? { fallbackMirror } : {}),
     enabledAliases: existingConfig.enabledAliases,
     repo,
   }
