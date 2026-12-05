@@ -2,10 +2,12 @@
 /** Client tests for ReinsUpdateSource, ReinsUpdateRow, and ReinsUpdateModal (including busy-task gating). */
 
 import { useSyncExternalStore } from 'react'
+import { allowAllAccess, contextMenuHook, responsiveHooks, themeHooks } from '@deepseek-ai/dsh-client-test-runtime'
+import type { GlobalStandardProps } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ReinsUpdateStatusResponse } from '../src/types.ts'
-import { zh, type SettingsKey } from '../src/client/locales.ts'
+import { zh } from '../src/client/locales.ts'
 import { ReinsUpdateModal } from '../src/client/ReinsUpdateModal.tsx'
 import { ReinsUpdateRow } from '../src/client/ReinsUpdateRow.tsx'
 import { ReinsUpdateSource, type ReinsUpdateView } from '../src/client/reins-update-source.ts'
@@ -14,14 +16,30 @@ afterEach(() => {
   cleanup()
 })
 
-function t(key: SettingsKey, params?: Readonly<Record<string, string | number>>): string {
-  let template: string = zh[key]
+const zhDictionary: Readonly<Record<string, string>> = zh
+
+function t(key: string, params?: Readonly<Record<string, unknown>>): string {
+  let template = zhDictionary[key] ?? key
   if (params !== undefined) {
     for (const [k, v] of Object.entries(params)) {
-      template = template.replaceAll(`{${k}}`, String(v))
+      template = template.replaceAll(`{${k}}`, typeof v === 'string' || typeof v === 'number' ? String(v) : '')
     }
   }
   return template
+}
+
+const unusedHook = (() => { throw new Error('unused by reins update tests') }) as never
+const globalProps: GlobalStandardProps = {
+  useSessions: unusedHook,
+  useSessionStatus: unusedHook,
+  usePanelInfo: selector => selector({ activePanelId: null }),
+  useSessionRetainInfo: () => undefined,
+  useResource: (() => ({ status: 'none' as const, value: undefined, failure: undefined, reload: () => {} })) as GlobalStandardProps['useResource'],
+  useWorkspaces: unusedHook,
+  ...allowAllAccess,
+  useContextMenu: contextMenuHook(),
+  ...responsiveHooks(),
+  ...themeHooks(),
 }
 
 function makeUseStore(source: ReinsUpdateSource) {
@@ -70,6 +88,7 @@ describe('Reins Web auto-update client', () => {
 
       const { rerender } = render(
         <ReinsUpdateRow
+          {...globalProps}
           t={t}
           useReinsUpdate={makeUseStore(source)}
           checkNow={() => source.checkNow()}
@@ -86,6 +105,7 @@ describe('Reins Web auto-update client', () => {
       await source.refresh()
       rerender(
         <ReinsUpdateRow
+          {...globalProps}
           t={t}
           useReinsUpdate={makeUseStore(source)}
           checkNow={() => source.checkNow()}
@@ -142,6 +162,7 @@ describe('Reins Web auto-update client', () => {
 
       render(
         <ReinsUpdateModal
+          {...globalProps}
           t={t}
           useReinsUpdate={makeUseStore(source)}
           close={() => { source.closeDialog() }}
