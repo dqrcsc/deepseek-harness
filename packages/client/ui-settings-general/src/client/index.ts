@@ -40,6 +40,9 @@ import type { DesktopUpdateBridge } from '../types.ts'
 import { DesktopChannelSource, type DesktopChannelSnapshot } from './desktop-channel-source.ts'
 import { DesktopChannelRow, DesktopChannelToast } from './DesktopChannelRow.tsx'
 import { DesktopUpdateSource } from './desktop-update-source.ts'
+import { ReinsUpdateSource } from './reins-update-source.ts'
+import { ReinsUpdateModal } from './ReinsUpdateModal.tsx'
+import { ReinsUpdateRow } from './ReinsUpdateRow.tsx'
 import { CloseLabel, HeaderContent, TriggerContent } from './chrome.tsx'
 import { GeneralSection, type GeneralSectionInjected } from './GeneralSection.tsx'
 import { SettingsSectionView } from './SettingsSectionView.tsx'
@@ -120,7 +123,47 @@ export function apply(ctx: ClientContext): void {
   ctx.effect(() => ctx.locale.register(NS, { zh, en, ja, es, fr, de, ru, pt }), 'ui-settings-general: dictionaries')
   const connection = ctx.get('connection') as ConnectionHandle
   const carrier = (globalThis as typeof globalThis & { dshDesktop?: { protocolVersion: number; updates?: DesktopUpdateBridge } }).dshDesktop
-  const desktopUpdate = new DesktopUpdateSource(carrier?.protocolVersion === 1 ? carrier.updates : undefined)
+  const desktopBridge = carrier?.protocolVersion === 1 ? carrier.updates : undefined
+  let reinsUpdateDisposers: Array<() => void> = []
+  const reinsUpdate = desktopBridge === undefined
+    ? new ReinsUpdateSource({
+      onAvailable: () => {
+        if (reinsUpdate === undefined) return
+        reinsUpdateDisposers.push(
+          ctx.slots.inject('settings.general.group.updates.item', () => ctx.slots.register({
+            name: 'settings.general.group.updates.item',
+            id: 'reins-auto-update',
+            order: 95,
+            locale: NS,
+            inject: () => ({
+              hooks: { reinsUpdate: reinsUpdate.store },
+              checkNow: () => reinsUpdate.checkNow(),
+              openDialog: () => { reinsUpdate.openDialog() },
+            }),
+          }, ReinsUpdateRow)),
+          ctx.slots.inject('shell.overlay', () => ctx.slots.register({
+            name: 'shell.overlay',
+            id: 'reins-update-modal',
+            locale: NS,
+            inject: () => ({
+              hooks: { reinsUpdate: reinsUpdate.store },
+              close: () => { reinsUpdate.closeDialog() },
+              refresh: () => reinsUpdate.refresh(),
+              apply: () => reinsUpdate.applyUpdate(),
+            }),
+          }, ReinsUpdateModal)),
+        )
+      },
+    })
+    : undefined
+  if (reinsUpdate !== undefined) {
+    ctx.effect(() => () => {
+      reinsUpdate.dispose()
+      for (const dispose of reinsUpdateDisposers) dispose()
+      reinsUpdateDisposers = []
+    }, 'ui-settings-general: reins update observer')
+  }
+  const desktopUpdate = new DesktopUpdateSource(desktopBridge ?? reinsUpdate?.asDesktopBridge())
   ctx.effect(() => () => { desktopUpdate.dispose() }, 'ui-settings-general: desktop update carrier')
   const channelBridge = carrier?.protocolVersion === 1 ? carrier.updates?.channels : undefined
   if (channelBridge !== undefined) {

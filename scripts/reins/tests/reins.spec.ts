@@ -15,6 +15,7 @@ import { injectInstallerDefaultFallback } from '../../build-reins-release.ts'
 import { runReinsCli } from '../cli.ts'
 import {
   FALLBACK_MIRROR_DISABLED,
+  REINS_UPDATE_RUN_DIR_ENV,
   RotatingLogWriter,
   compareVersions,
   extractWebLaunchUrl,
@@ -23,12 +24,14 @@ import {
   readCurrentVersion,
   readDaemonStatus,
   readReinsConfig,
+  readReinsUpdateState,
   resolveBrandIdentity,
   resolveReinsPaths,
   resolveReleaseSlotPaths,
   sha256File,
   writeCurrentVersion,
   writeReinsConfig,
+  writeUpdateApplySignal,
   type LatestReleaseManifest,
   type ReleaseManifest,
   type ReleaseTarget,
@@ -276,6 +279,7 @@ describe('Reins background supervisor isolation, crash recovery, and port-confli
     expect(childEnv.DSH_PROFILE).toBeUndefined()
     expect(childEnv.REINS_HOME).toBeUndefined()
     expect(childEnv.DSH_TELEMETRY_DISABLED).toBe('1')
+    expect(childEnv[REINS_UPDATE_RUN_DIR_ENV]).toBe(paths.runDir)
     expect(childEnv.HOME).toBe('/Users/dev')
   })
 
@@ -803,7 +807,7 @@ describe('Reins dual-slot upgrader, automatic rollback, CLI personas, and POSIX 
       },
     })
 
-    // Case 1: Primary GitHub fails manifest -> falls back to built-in release.json mirror, then downloads archive from fallback first.
+    // Case 1: Built-in CVM mirror is tried FIRST and succeeds directly without hitting GitHub.
     const manifestV110: LatestReleaseManifest = {
       schemaVersion: 1,
       editionVersion: 'v1.1.0',
@@ -843,17 +847,15 @@ describe('Reins dual-slot upgrader, automatic rollback, CLI personas, and POSIX 
       },
     })
     expect(res1.outcome).toBe('upgraded')
-    expect(res1.usedFallback).toBe(true)
+    expect(res1.usedFallback).toBe(false)
     expect(res1.resolvedSource).toBe(builtInMirror)
-    expect(fallbackEventsCase1).toHaveLength(1)
-    expect(fallbackEventsCase1[0]?.stage).toBe('manifest')
+    expect(fallbackEventsCase1).toHaveLength(0)
     expect(requestedUrlsCase1).toEqual([
-      'https://github.com/dqrcsc/deepseek-harness/releases/latest/download/latest.json',
       `${builtInMirror}/releases/latest/download/latest.json`,
       `${builtInMirror}/releases/download/reins-v1.1.0/${v110.file}`,
     ])
 
-    // Case 2: Primary GitHub serves manifest OK, but returns corrupted archive -> automatically fails over to fallback mirror for archive.
+    // Case 2: CVM primary serves manifest OK, but returns corrupted archive -> automatically fails over to GitHub fallback for archive.
     const manifestV120: LatestReleaseManifest = {
       schemaVersion: 1,
       editionVersion: 'v1.2.0',
@@ -867,13 +869,13 @@ describe('Reins dual-slot upgrader, automatic rollback, CLI personas, and POSIX 
     }
     const fallbackEventsCase2: FallbackAttemptEvent[] = []
     const fetchCase2: FetchLike = async (url: string): Promise<Response> => {
-      if (url === 'https://github.com/dqrcsc/deepseek-harness/releases/latest/download/latest.json') {
+      if (url === `${builtInMirror}/releases/latest/download/latest.json`) {
         return new Response(JSON.stringify(manifestV120), { status: 200 })
       }
-      if (url === `https://github.com/dqrcsc/deepseek-harness/releases/download/reins-v1.2.0/${v120.file}`) {
+      if (url === `${builtInMirror}/releases/download/reins-v1.2.0/${v120.file}`) {
         return new Response(Buffer.from('corrupted-payload'), { status: 200 })
       }
-      if (url === `${builtInMirror}/releases/download/reins-v1.2.0/${v120.file}`) {
+      if (url === `https://github.com/dqrcsc/deepseek-harness/releases/download/reins-v1.2.0/${v120.file}`) {
         return new Response(readFileSync(v120.path), { status: 200 })
       }
       return new Response('not found', { status: 404 })
@@ -893,10 +895,11 @@ describe('Reins dual-slot upgrader, automatic rollback, CLI personas, and POSIX 
     expect(res2.outcome).toBe('upgraded')
     expect(res2.targetVersion).toBe('v1.2.0')
     expect(res2.usedFallback).toBe(true)
+    expect(res2.resolvedSource).toBe('GitHub')
     expect(fallbackEventsCase2).toHaveLength(1)
     expect(fallbackEventsCase2[0]?.stage).toBe('archive')
 
-    // Case 3: Disabling fallbackMirror with "off" prevents hitting built-in fallback.
+    // Case 3: Disabling fallbackMirror with "off" skips the CVM mirror and hits GitHub directly.
     await expect(
       performUpgrade({
         paths,
@@ -909,14 +912,28 @@ describe('Reins dual-slot upgrader, automatic rollback, CLI personas, and POSIX 
       }),
     ).rejects.toThrow(/ETIMEDOUT/u)
 
-    // Case 4: fetchReleaseManifestWithSource reports source metadata accurately.
+    // Case 4: fetchReleaseManifestWithSource reports CVM primary metadata accurately and falls back to GitHub when CVM fails.
     const manifestWithSource = await fetchReleaseManifestWithSource({
       repo: 'dqrcsc/deepseek-harness',
       fallbackMirrors: [builtInMirror],
       fetchImpl: fetchCase1,
     })
-    expect(manifestWithSource.source.isFallback).toBe(true)
+    expect(manifestWithSource.source.isFallback).toBe(false)
     expect(manifestWithSource.source.label).toBe(builtInMirror)
+
+    const manifestFallbackToGitHub = await fetchReleaseManifestWithSource({
+      repo: 'dqrcsc/deepseek-harness',
+      fallbackMirrors: [builtInMirror],
+      fetchImpl: async (url: string): Promise<Response> => {
+        if (url.startsWith(builtInMirror)) throw new Error('CVM unreachable')
+        if (url === 'https://github.com/dqrcsc/deepseek-harness/releases/latest/download/latest.json') {
+          return new Response(JSON.stringify(manifestV120), { status: 200 })
+        }
+        return new Response('not found', { status: 404 })
+      },
+    })
+    expect(manifestFallbackToGitHub.source.isFallback).toBe(true)
+    expect(manifestFallbackToGitHub.source.label).toBe('GitHub')
   })
 
   it('manages fallbackMirror via CLI config, checks both sources in doctor, and injects installer defaults', async () => {
@@ -996,7 +1013,14 @@ describe('Reins dual-slot upgrader, automatic rollback, CLI personas, and POSIX 
     const doctorRes = await runCapture(['--root', rootDir, 'doctor'], doctorFetch)
     expect(doctorRes.code).toBe(0)
     expect(doctorRes.stdout).toContain('GitHub 更新源连通性: 无法连接')
-    expect(doctorRes.stdout).toContain(`备选更新源连通性: 可访问 ${builtInMirror} (最新发版 v1.0.9)`)
+    expect(doctorRes.stdout).toContain(`优先镜像更新源 (CVM)连通性: 可访问 ${builtInMirror} (最新发版 v1.0.9)`)
+
+    const setAutoOff = await runCapture(['--root', rootDir, 'config', 'set', 'autoUpdate', 'false'])
+    expect(setAutoOff.code).toBe(0)
+    expect(readReinsConfig(paths.configFile).autoUpdate).toBe(false)
+    const setInterval = await runCapture(['--root', rootDir, 'config', 'set', 'updateCheckIntervalMinutes', '60'])
+    expect(setInterval.code).toBe(0)
+    expect(readReinsConfig(paths.configFile).updateCheckIntervalMinutes).toBe(60)
 
     const shTemplate = readFileSync(join(repoRoot, 'scripts', 'reins', 'install.sh'), 'utf8')
     const ps1Template = readFileSync(join(repoRoot, 'scripts', 'reins', 'install.ps1'), 'utf8')
@@ -1115,4 +1139,151 @@ describe('Reins dual-slot upgrader, automatic rollback, CLI personas, and POSIX 
       expect(readCurrentVersion(join(installRoot, 'current'))).toBe('v1.0.9')
     },
   )
+
+  it('silently detects, downloads, and stages updates in supervisor and hands off on update-apply.signal', async () => {
+    const rootDir = createTempDir('reins-sup-autoupdate-')
+    const archiveBuildDir = createTempDir('reins-sup-autoupdate-archives-')
+    const paths = resolveReinsPaths(rootDir)
+    const port = await allocateTestPort()
+    const cvmMirror = 'http://203.0.113.50:18080/reins'
+    seedSyntheticSlot(paths.releasesDir, 'v1.0.9', 'darwin-arm64', process.platform, cvmMirror)
+    writeCurrentVersion(paths.currentFile, 'v1.0.9')
+    writeReinsConfig(paths.configFile, {
+      port,
+      host: '127.0.0.1',
+      enabledAliases: ['loom', 'lumen'],
+      repo: 'dqrcsc/deepseek-harness',
+      autoUpdate: true,
+      updateCheckIntervalMinutes: 30,
+    })
+
+    const stageParent = join(archiveBuildDir, 'stage-v1.1.0')
+    const slotDirV110 = seedSyntheticSlot(stageParent, 'v1.1.0', 'darwin-arm64', process.platform, cvmMirror)
+    const archiveFile = 'reins-v1.1.0-darwin-arm64.tar.gz'
+    const archivePath = join(archiveBuildDir, archiveFile)
+    await createTar({ gzip: true, cwd: slotDirV110, file: archivePath, portable: true }, ['release.json', 'node', 'app', 'supervisor'])
+    const archiveSha = await sha256File(archivePath)
+    const archiveBytes = readFileSync(archivePath).byteLength
+
+    const manifestV110: LatestReleaseManifest = {
+      schemaVersion: 1,
+      editionVersion: 'v1.1.0',
+      tag: 'reins-v1.1.0',
+      dshCoreVersion: '0.2.3-alpha.3',
+      commit: '999999999999',
+      publishedAt: '2026-12-05T00:00:00.000Z',
+      assets: {
+        'darwin-arm64': { file: archiveFile, sha256: archiveSha, bytes: archiveBytes },
+      },
+    }
+
+    const mockChildScript = join(rootDir, 'mock-child.mjs')
+    writeFileSync(
+      mockChildScript,
+      [
+        `console.log("  dsh web: http://127.0.0.1:${String(port)}/?token=autoupdate_test")`,
+        'const timer = setInterval(() => {}, 1000)',
+        'process.on("SIGTERM", () => { clearInterval(timer); process.exit(0) })',
+        '',
+      ].join('\n'),
+      'utf8',
+    )
+
+    let applyHandoff: { readonly fromVersion: string; readonly toVersion: string } | undefined
+    const requestedUrls: string[] = []
+    const supPromise = runSupervisor({
+      rootDir,
+      nodeExecutableOverride: process.execPath,
+      childArgsOverride: [mockChildScript],
+      childEnvOverride: buildDaemonChildEnv(paths, { PATH: process.env.PATH ?? '' }, 'linux'),
+      autoUpdateOverride: true,
+      initialUpdateCheckDelayMs: 30,
+      updateCheckIntervalMs: 60_000,
+      updateTargetOverride: 'darwin-arm64',
+      fetchImpl: async (url: string): Promise<Response> => {
+        requestedUrls.push(url)
+        if (url === `${cvmMirror}/releases/latest/download/latest.json`) {
+          return new Response(JSON.stringify(manifestV110), { status: 200 })
+        }
+        if (url === `${cvmMirror}/releases/download/reins-v1.1.0/${archiveFile}`) {
+          return new Response(readFileSync(archivePath), { status: 200 })
+        }
+        return new Response('not found', { status: 404 })
+      },
+      onApplyUpgradeOverride: (event) => {
+        applyHandoff = event
+      },
+    })
+
+    const deadline = Date.now() + 8_000
+    while (Date.now() < deadline) {
+      const state = readReinsUpdateState(paths.updateStateFile)
+      if (state?.phase === 'ready') break
+      await new Promise(resolveSleep => setTimeout(resolveSleep, 50))
+    }
+
+    const readyState = readReinsUpdateState(paths.updateStateFile)
+    expect(readyState?.phase).toBe('ready')
+    expect(readyState?.currentVersion).toBe('v1.0.9')
+    expect(readyState?.targetVersion).toBe('v1.1.0')
+    expect(readyState?.resolvedSource).toBe(cvmMirror)
+    expect(readCurrentVersion(paths.currentFile)).toBe('v1.0.9')
+    expect(requestedUrls).toEqual([
+      `${cvmMirror}/releases/latest/download/latest.json`,
+      `${cvmMirror}/releases/download/reins-v1.1.0/${archiveFile}`,
+    ])
+
+    writeUpdateApplySignal(paths.updateApplySignalFile, 'v1.1.0')
+    const exitCode = await supPromise
+    expect(exitCode).toBe(0)
+    expect(applyHandoff).toEqual({ fromVersion: 'v1.0.9', toVersion: 'v1.1.0' })
+    expect(readReinsUpdateState(paths.updateStateFile)?.phase).toBe('installing')
+  })
+
+  it('activates staged releases via internal-finish-upgrade and rolls back when health check fails', async () => {
+    const rootDir = createTempDir('reins-finish-upgrade-')
+    const paths = resolveReinsPaths(rootDir, {}, 'darwin')
+    seedSyntheticSlot(paths.releasesDir, 'v1.0.8', 'darwin-arm64', 'darwin')
+    seedSyntheticSlot(paths.releasesDir, 'v1.0.9', 'darwin-arm64', 'darwin')
+    seedSyntheticSlot(paths.releasesDir, 'v1.1.0', 'darwin-arm64', 'darwin')
+    writeCurrentVersion(paths.currentFile, 'v1.0.9')
+
+    const healthySupervisorStub = join(rootDir, 'healthy-supervisor.mjs')
+    writeFileSync(
+      healthySupervisorStub,
+      [
+        'import { writeFileSync } from "node:fs"',
+        `const statusFile = ${JSON.stringify(paths.statusFile)}`,
+        `const webUrlFile = ${JSON.stringify(paths.webUrlFile)}`,
+        'const now = new Date().toISOString()',
+        'writeFileSync(webUrlFile, "http://127.0.0.1:3180/?token=ok\\n")',
+        'writeFileSync(statusFile, JSON.stringify({ state: "running", pid: process.pid, host: "127.0.0.1", port: 3180, version: "v1.1.0", baseUrl: "http://127.0.0.1:3180/", startedAt: now, updatedAt: now }))',
+        'setTimeout(() => process.exit(0), 2500)',
+        '',
+      ].join('\n'),
+      'utf8',
+    )
+
+    let stdout = ''
+    const code = await runReinsCli(
+      ['--root', rootDir, 'internal-finish-upgrade', '--from', 'v1.0.9', '--to', 'v1.1.0'],
+      {
+        env: { PATH: '' },
+        platform: 'darwin',
+        supervisorNodeOverride: process.execPath,
+        supervisorScriptOverride: healthySupervisorStub,
+        stdout: (text) => { stdout += text },
+        stderr: () => {},
+      },
+    )
+    expect(code).toBe(0)
+    expect(stdout).toContain('upgraded v1.0.9 -> v1.1.0')
+    expect(readCurrentVersion(paths.currentFile)).toBe('v1.1.0')
+    expect(existsSync(join(paths.releasesDir, 'v1.0.8'))).toBe(false)
+    expect(readReinsUpdateState(paths.updateStateFile)?.phase).toBe('idle')
+    expect(readReinsUpdateState(paths.updateStateFile)?.currentVersion).toBe('v1.1.0')
+
+    // Clean up stub supervisor process after verifying activation.
+    await runReinsCli(['--root', rootDir, 'stop'], { env: { PATH: '' }, platform: 'darwin', stdout: () => {}, stderr: () => {} })
+  })
 })

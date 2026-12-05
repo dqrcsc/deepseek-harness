@@ -9,7 +9,9 @@ import { createInterface } from 'node:readline/promises'
 import { homedir } from 'node:os'
 import { delimiter, join, resolve } from 'node:path'
 import {
+  DEFAULT_AUTO_UPDATE,
   DEFAULT_GITHUB_REPO,
+  DEFAULT_UPDATE_CHECK_INTERVAL_MINUTES,
   FALLBACK_MIRROR_DISABLED,
   SUPPORTED_ALIASES,
   atomicWriteText,
@@ -18,17 +20,21 @@ import {
   isFallbackMirrorDisabled,
   isProcessAlive,
   normalizeHttpMirrorUrl,
+  normalizeVersionTag,
   probePortAvailable,
   readCurrentVersion,
   readDaemonStatus,
   readReinsConfig,
+  readReinsUpdateState,
   resolveBrandIdentity,
   resolveHostReleaseTarget,
   resolveReinsPaths,
   resolveReleaseSlotPaths,
   validatePort,
+  validateUpdateCheckIntervalMinutes,
   writeDaemonStatus,
   writeReinsConfig,
+  writeReinsUpdateState,
   type BrandAliasName,
   type BrandIdentity,
   type DaemonStatus,
@@ -47,6 +53,7 @@ import {
 } from './shims.ts'
 import {
   DEFAULT_UPGRADE_HEALTH_TIMEOUT_MS,
+  activateStagedRelease,
   fetchReleaseManifestWithSource,
   listInstalledVersions,
   performRollback,
@@ -375,10 +382,12 @@ function renderHelpText(brand: BrandIdentity, subcommand?: string): string {
       '',
       '用法 / Usage:',
       `  ${cmd} config list`,
-      `  ${cmd} config get <port|host|mirror|fallbackMirror|repo>`,
+      `  ${cmd} config get <port|host|mirror|fallbackMirror|repo|autoUpdate|updateCheckIntervalMinutes>`,
       `  ${cmd} config set port <1024-65535>`,
       `  ${cmd} config set mirror <https://mirror.example.com | clear>`,
       `  ${cmd} config set fallbackMirror <http://host:port/reins | off | clear>`,
+      `  ${cmd} config set autoUpdate <true|false>`,
+      `  ${cmd} config set updateCheckIntervalMinutes <5-1440>`,
       '',
     ].join('\n')
   }
@@ -427,7 +436,7 @@ function parseCliInvocation(argv: readonly string[]): ParsedCliInvocation {
   const positionals: string[] = []
   const flags: Record<string, string | boolean> = {}
 
-  const valueFlags = new Set(['--invoked-as', '--root', '--version', '--mirror', '--fallback-mirror', '-n', '--lines'])
+  const valueFlags = new Set(['--invoked-as', '--root', '--version', '--mirror', '--fallback-mirror', '--from', '--to', '-n', '--lines'])
   for (let i = 0; i < argv.length; i += 1) {
     const token = argv[i]
     if (token === undefined) continue
@@ -718,6 +727,10 @@ export async function runReinsCli(
         return await handleInternalPostinstall(paths, brand, env, platform, ctx, out)
       }
 
+      case 'internal-finish-upgrade': {
+        return await handleInternalFinishUpgrade(paths, parsed.flags, platform, ctx, out)
+      }
+
       default: {
         err(`${brand.command}: 未知子命令 "${subcommand}"。执行 "${brand.command} help" 查看可用命令。`)
         return 1
@@ -793,6 +806,10 @@ async function handleStatusCommand(
   out(`  安装目录 : ${paths.rootDir}`)
   out(`  数据目录 : ${paths.dataDir}`)
   out(`  命令入口 : ${['reins', ...config.enabledAliases].join(', ')}`)
+  const updateState = readReinsUpdateState(paths.updateStateFile)
+  if (updateState?.phase === 'ready' && updateState.targetVersion !== undefined) {
+    out(`  待装更新 : ${updateState.targetVersion} (已静默下载校验完成，可在工作台点击「安装并重启」或执行 "${brand.command} upgrade")`)
+  }
 
   if (flags['--check'] === true || flags['--check-update'] === true) {
     try {
@@ -837,34 +854,50 @@ function handleConfigCommand(
           ? `${builtInFallback} (built-in)`
           : '(none)'
     out(`配置文件: ${paths.configFile}`)
-    out(`  port           = ${String(config.port)}`)
-    out(`  host           = ${config.host}`)
-    out(`  mirror         = ${config.mirror ?? '(direct GitHub)'}`)
-    out(`  fallbackMirror = ${fallbackDisplay}`)
-    out(`  repo           = ${config.repo}`)
-    out(`  enabledAliases = ${config.enabledAliases.join(', ') || '(none)'}`)
+    out(`  port                       = ${String(config.port)}`)
+    out(`  host                       = ${config.host}`)
+    out(`  mirror                     = ${config.mirror ?? '(default: CVM mirror first, GitHub fallback)'}`)
+    out(`  fallbackMirror             = ${fallbackDisplay}`)
+    out(`  repo                       = ${config.repo}`)
+    out(`  autoUpdate                 = ${String(config.autoUpdate ?? DEFAULT_AUTO_UPDATE)}`)
+    out(`  updateCheckIntervalMinutes = ${String(config.updateCheckIntervalMinutes ?? DEFAULT_UPDATE_CHECK_INTERVAL_MINUTES)}`)
+    out(`  enabledAliases             = ${config.enabledAliases.join(', ') || '(none)'}`)
     return 0
   }
 
   if (action === 'get') {
     const rawKey = subArgs[1]
-    const key = rawKey === 'fallback-mirror' ? 'fallbackMirror' : rawKey
+    const key = rawKey === 'fallback-mirror'
+      ? 'fallbackMirror'
+      : rawKey === 'auto-update'
+        ? 'autoUpdate'
+        : rawKey === 'update-check-interval-minutes'
+          ? 'updateCheckIntervalMinutes'
+          : rawKey
     if (key === 'port') out(String(config.port))
     else if (key === 'host') out(config.host)
     else if (key === 'mirror') out(config.mirror ?? '')
     else if (key === 'fallbackMirror') {
       out(config.fallbackMirror ?? builtInFallback ?? '')
     } else if (key === 'repo') out(config.repo)
-    else throw new Error(`Unsupported config key ${JSON.stringify(rawKey)}; expected port, host, mirror, fallbackMirror, or repo`)
+    else if (key === 'autoUpdate') out(String(config.autoUpdate ?? DEFAULT_AUTO_UPDATE))
+    else if (key === 'updateCheckIntervalMinutes') out(String(config.updateCheckIntervalMinutes ?? DEFAULT_UPDATE_CHECK_INTERVAL_MINUTES))
+    else throw new Error(`Unsupported config key ${JSON.stringify(rawKey)}; expected port, host, mirror, fallbackMirror, repo, autoUpdate, or updateCheckIntervalMinutes`)
     return 0
   }
 
   if (action === 'set') {
     const rawKey = subArgs[1]
-    const key = rawKey === 'fallback-mirror' ? 'fallbackMirror' : rawKey
+    const key = rawKey === 'fallback-mirror'
+      ? 'fallbackMirror'
+      : rawKey === 'auto-update'
+        ? 'autoUpdate'
+        : rawKey === 'update-check-interval-minutes'
+          ? 'updateCheckIntervalMinutes'
+          : rawKey
     const rawValue = subArgs[2]
     if (key === undefined || rawValue === undefined) {
-      throw new Error(`Usage: ${brand.command} config set <port|host|mirror|fallbackMirror|repo> <value>`)
+      throw new Error(`Usage: ${brand.command} config set <port|host|mirror|fallbackMirror|repo|autoUpdate|updateCheckIntervalMinutes> <value>`)
     }
     let updated: ReinsConfig
     if (key === 'port') {
@@ -894,8 +927,17 @@ function handleConfigCommand(
         throw new Error(`Invalid GitHub repository slug ${JSON.stringify(rawValue)}; expected owner/repo`)
       }
       updated = { ...config, repo: rawValue.trim() }
+    } else if (key === 'autoUpdate') {
+      const lower = rawValue.trim().toLowerCase()
+      if (lower !== 'true' && lower !== 'false' && lower !== 'on' && lower !== 'off' && lower !== '1' && lower !== '0') {
+        throw new Error(`Invalid autoUpdate value ${JSON.stringify(rawValue)}; expected true or false`)
+      }
+      updated = { ...config, autoUpdate: lower === 'true' || lower === 'on' || lower === '1' }
+    } else if (key === 'updateCheckIntervalMinutes') {
+      const nextMinutes = validateUpdateCheckIntervalMinutes(Number.parseInt(rawValue, 10))
+      updated = { ...config, updateCheckIntervalMinutes: nextMinutes }
     } else {
-      throw new Error(`Unsupported config key ${JSON.stringify(rawKey)}; expected port, host, mirror, fallbackMirror, or repo`)
+      throw new Error(`Unsupported config key ${JSON.stringify(rawKey)}; expected port, host, mirror, fallbackMirror, repo, autoUpdate, or updateCheckIntervalMinutes`)
     }
 
     writeReinsConfig(paths.configFile, updated)
@@ -1053,6 +1095,26 @@ async function handleDoctorCommand(
     builtInFallback: readBuiltInFallbackMirror(paths, platform),
   })
 
+  if (effectiveFallback !== undefined) {
+    const cvmLabel = config.mirror === undefined ? '优先镜像更新源 (CVM)' : '备选更新源'
+    const fallbackProbeMirror = effectiveFallback.includes('{url}') || effectiveFallback.includes('{path}')
+      ? effectiveFallback
+      : `${effectiveFallback}/{path}`
+    try {
+      const fallbackRes = await fetchReleaseManifestWithSource({
+        repo: config.repo,
+        mirror: fallbackProbeMirror,
+        fetchImpl: ctx.fetchImpl,
+        timeoutMs: 8_000,
+      })
+      out(`  [OK]   ${cvmLabel}连通性: 可访问 ${effectiveFallback} (最新发版 ${fallbackRes.manifest.editionVersion})`)
+    } catch (fallbackErr) {
+      out(
+        `  [WARN] ${cvmLabel}连通性: 无法连接 ${effectiveFallback} (${fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr)})`,
+      )
+    }
+  }
+
   try {
     const primaryRes = await fetchReleaseManifestWithSource({
       repo: config.repo,
@@ -1065,25 +1127,6 @@ async function handleDoctorCommand(
     out(
       `  [WARN] GitHub 更新源连通性: 无法连接 (${netErr instanceof Error ? netErr.message : String(netErr)})；可通过 "${brand.command} config set mirror <加速前缀>" 配置主镜像`,
     )
-  }
-
-  if (effectiveFallback !== undefined) {
-    const fallbackProbeMirror = effectiveFallback.includes('{url}') || effectiveFallback.includes('{path}')
-      ? effectiveFallback
-      : `${effectiveFallback}/{path}`
-    try {
-      const fallbackRes = await fetchReleaseManifestWithSource({
-        repo: config.repo,
-        mirror: fallbackProbeMirror,
-        fetchImpl: ctx.fetchImpl,
-        timeoutMs: 8_000,
-      })
-      out(`  [OK]   备选更新源连通性: 可访问 ${effectiveFallback} (最新发版 ${fallbackRes.manifest.editionVersion})`)
-    } catch (fallbackErr) {
-      out(
-        `  [WARN] 备选更新源连通性: 无法连接 ${effectiveFallback} (${fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr)})`,
-      )
-    }
   }
 
   return failures === 0 ? 0 : 1
@@ -1149,6 +1192,67 @@ async function handleUninstallCommand(
     out(`您的本地会话、记忆库与凭据已安全保留于: ${paths.dataDir}`)
   }
   return 0
+}
+
+async function handleInternalFinishUpgrade(
+  paths: ReinsPaths,
+  flags: Readonly<Record<string, string | boolean>>,
+  platform: NodeJS.Platform,
+  ctx: CliExecutionContext,
+  out: (line: string) => void,
+): Promise<number> {
+  const rawTo = typeof flags['--to'] === 'string' ? flags['--to'] : undefined
+  if (rawTo === undefined || rawTo.trim() === '') {
+    throw new Error('internal-finish-upgrade requires --to <version>')
+  }
+  const targetVersion = normalizeVersionTag(rawTo)
+  const rawFrom = typeof flags['--from'] === 'string' ? flags['--from'] : undefined
+  const previousVersion = rawFrom !== undefined && rawFrom.trim() !== ''
+    ? normalizeVersionTag(rawFrom)
+    : readCurrentVersion(paths.currentFile)
+  const hooks = createTransactionHooks(paths, platform, ctx)
+
+  writeReinsUpdateState(paths.updateStateFile, {
+    schemaVersion: 1,
+    phase: 'installing',
+    currentVersion: previousVersion ?? targetVersion,
+    targetVersion,
+    percent: 100,
+    updatedAt: new Date().toISOString(),
+  })
+
+  try {
+    const result = await activateStagedRelease({
+      paths,
+      targetVersion,
+      previousVersion,
+      hooks,
+      healthTimeoutMs: DEFAULT_UPGRADE_HEALTH_TIMEOUT_MS,
+      platform,
+      restartOnRollback: true,
+    })
+    writeReinsUpdateState(paths.updateStateFile, {
+      schemaVersion: 1,
+      phase: 'idle',
+      currentVersion: result.targetVersion,
+      checkedAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    })
+    out(`upgraded ${result.previousVersion ?? 'initial'} -> ${result.targetVersion}`)
+    return 0
+  } catch (upgradeError) {
+    const message = upgradeError instanceof Error ? upgradeError.message : String(upgradeError)
+    const activeAfter = readCurrentVersion(paths.currentFile) ?? previousVersion ?? targetVersion
+    writeReinsUpdateState(paths.updateStateFile, {
+      schemaVersion: 1,
+      phase: 'error',
+      currentVersion: activeAfter,
+      targetVersion,
+      updatedAt: new Date().toISOString(),
+      error: message,
+    })
+    throw upgradeError
+  }
 }
 
 async function handleInternalPostinstall(

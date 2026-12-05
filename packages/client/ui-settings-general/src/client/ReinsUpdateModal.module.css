@@ -1,0 +1,97 @@
+.dialog {
+  width: min(480px, 100%);
+}
+
+.body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.transitions {
+  display: grid;
+  grid-template-columns: max-content minmax(0, max-content) 48px minmax(0, max-content);
+  justify-content: start;
+  align-items: center;
+  gap: 8px 12px;
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.label {
+  color: var(--dsw-alias-label-secondary);
+}
+
+.version {
+  font-family: var(--ds-font-family-code);
+  overflow-wrap: anywhere;
+}
+
+.current {
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.target {
+  color: var(--dsw-alias-label-primary);
+  font-weight: 500;
+}
+
+.arrow {
+  position: relative;
+  height: 0;
+  border-top: 1px dashed var(--dsw-alias-label-tertiary);
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.arrow::after {
+  position: absolute;
+  top: -3.5px;
+  right: -1px;
+  border-top: 3px solid transparent;
+  border-bottom: 3px solid transparent;
+  border-left: 5px solid currentColor;
+  content: '';
+}
+
+.busyBox {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-alias-bg-module-platform);
+  color: var(--dsw-alias-label-primary);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.busyIcon {
+  flex: none;
+  margin-top: 3px;
+  color: var(--dsw-alias-state-warning-primary);
+}
+
+.busyContent {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.busyCounts {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.errorText {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.installingHint {
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--dsw-alias-label-secondary);
+}

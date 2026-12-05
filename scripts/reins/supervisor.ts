@@ -7,8 +7,12 @@ import { chmodSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, write
 import { homedir } from 'node:os'
 import { parseArgs } from 'node:util'
 import {
+  DEFAULT_AUTO_UPDATE,
+  DEFAULT_UPDATE_CHECK_INTERVAL_MINUTES,
+  REINS_UPDATE_RUN_DIR_ENV,
   RotatingLogWriter,
   atomicWriteText,
+  compareVersions,
   extractWebLaunchUrl,
   isExecutedAsMain,
   isJsonRecord,
@@ -16,12 +20,22 @@ import {
   probePortAvailable,
   readCurrentVersion,
   readReinsConfig,
+  readReinsUpdateState,
+  readUpdateApplySignal,
   resolveReinsPaths,
   resolveReleaseSlotPaths,
   writeDaemonStatus,
+  writeReinsUpdateState,
   type DaemonLifecycleState,
   type ReinsPaths,
+  type ReinsUpdateState,
+  type ReleaseTarget,
 } from './shared.ts'
+import {
+  isStagedReleaseSlotReady,
+  stageReleaseUpdate,
+  type FetchLike,
+} from './upgrader.ts'
 
 export { probePortAvailable } from './shared.ts'
 
@@ -30,6 +44,7 @@ const HEALTHY_UPTIME_RESET_MS = 30_000
 const MAX_CONSECUTIVE_CRASHES = 5
 const STOP_POLL_INTERVAL_MS = 150
 const CHILD_EXIT_GRACE_MS = 4_000
+const DEFAULT_INITIAL_UPDATE_CHECK_DELAY_MS = 30_000
 
 /**
  * Enrich `PATH` on macOS using the user's login shell so Agent commands find Homebrew, pyenv, nvm, and cargo.
@@ -94,6 +109,7 @@ export function buildDaemonChildEnv(
   }
   childEnv.DSH_HOME = paths.dataDir
   childEnv.DSH_TELEMETRY_DISABLED = '1'
+  childEnv[REINS_UPDATE_RUN_DIR_ENV] = paths.runDir
   return childEnv
 }
 
@@ -189,6 +205,20 @@ export interface SupervisorRunOptions {
   readonly maxLogBytes?: number | undefined
   /** Optional backoff delays in milliseconds for crash-recovery tests. */
   readonly backoffDelaysMs?: readonly number[] | undefined
+  /** Optional override enabling/disabling background auto-update checks (defaults to `config.autoUpdate`). */
+  readonly autoUpdateOverride?: boolean | undefined
+  /** Optional delay in milliseconds before the first background update check (defaults to 30,000 ms). */
+  readonly initialUpdateCheckDelayMs?: number | undefined
+  /** Optional periodic background update check interval in milliseconds. */
+  readonly updateCheckIntervalMs?: number | undefined
+  /** Optional fetch implementation override for offline auto-updater unit tests. */
+  readonly fetchImpl?: FetchLike | undefined
+  /** Optional release target triple override for cross-platform auto-updater tests. */
+  readonly updateTargetOverride?: ReleaseTarget | undefined
+  /** Optional hook overriding detached `internal-finish-upgrade` spawning in unit tests. */
+  readonly onApplyUpgradeOverride?: (
+    (event: { readonly fromVersion: string; readonly toVersion: string }) => Promise<void> | void
+  ) | undefined
 }
 
 interface ChildExitOutcome {
@@ -215,6 +245,7 @@ export async function runSupervisor(options: SupervisorRunOptions = {}): Promise
   }
 
   rmSync(paths.stopSignalFile, { force: true })
+  rmSync(paths.updateApplySignalFile, { force: true })
   rmSync(paths.webUrlFile, { force: true })
 
   const logger = new RotatingLogWriter(paths.daemonLogFile, options.maxLogBytes)
@@ -272,6 +303,143 @@ export async function runSupervisor(options: SupervisorRunOptions = {}): Promise
   const isStopRequested = (): boolean => control.stopRequested || existsSync(paths.stopSignalFile)
   let activeChild: ChildProcess | undefined
   let sleepWake: (() => void) | undefined
+  let pendingApplyTarget: string | undefined
+
+  const writeUpdateState = (partial: Omit<ReinsUpdateState, 'schemaVersion' | 'currentVersion' | 'updatedAt'>): void => {
+    writeReinsUpdateState(paths.updateStateFile, {
+      schemaVersion: 1,
+      currentVersion: activeVersion,
+      updatedAt: new Date().toISOString(),
+      ...partial,
+    })
+  }
+
+  const existingUpdateState = readReinsUpdateState(paths.updateStateFile)
+  const existingReadyState = existingUpdateState?.phase === 'ready'
+    && existingUpdateState.targetVersion !== undefined
+    && compareVersions(existingUpdateState.targetVersion, activeVersion) > 0
+    && isStagedReleaseSlotReady(paths.releasesDir, existingUpdateState.targetVersion)
+    ? existingUpdateState
+    : undefined
+  if (existingReadyState !== undefined) {
+    writeUpdateState({
+      phase: 'ready',
+      targetVersion: existingReadyState.targetVersion,
+      percent: 100,
+      ...(existingReadyState.resolvedSource !== undefined ? { resolvedSource: existingReadyState.resolvedSource } : {}),
+      ...(existingReadyState.checkedAt !== undefined ? { checkedAt: existingReadyState.checkedAt } : {}),
+      ...(existingReadyState.downloadedAt !== undefined ? { downloadedAt: existingReadyState.downloadedAt } : {}),
+    })
+  } else {
+    writeUpdateState({
+      phase: 'idle',
+      ...(existingUpdateState?.checkedAt !== undefined ? { checkedAt: existingUpdateState.checkedAt } : {}),
+    })
+  }
+
+  const isStoppingOrApplying = (): boolean => control.stopRequested || pendingApplyTarget !== undefined
+  let updateCheckInFlight = false
+  const runAutoUpdateCheck = async (manual: boolean): Promise<void> => {
+    if (updateCheckInFlight || isStoppingOrApplying()) return
+    const liveConfig = readReinsConfig(paths.configFile)
+    const enabled = options.autoUpdateOverride ?? liveConfig.autoUpdate ?? DEFAULT_AUTO_UPDATE
+    if (!manual && !enabled) return
+
+    updateCheckInFlight = true
+    const beforeState = readReinsUpdateState(paths.updateStateFile)
+    const readyBeforeState = beforeState?.phase === 'ready'
+      && beforeState.targetVersion !== undefined
+      && compareVersions(beforeState.targetVersion, activeVersion) > 0
+      && isStagedReleaseSlotReady(paths.releasesDir, beforeState.targetVersion)
+      ? beforeState
+      : undefined
+    const checkStartedAt = new Date().toISOString()
+
+    try {
+      if (manual || readyBeforeState === undefined) {
+        writeUpdateState({
+          phase: 'checking',
+          ...(beforeState?.checkedAt !== undefined ? { checkedAt: beforeState.checkedAt } : {}),
+        })
+      }
+      const staged = await stageReleaseUpdate({
+        paths,
+        config: liveConfig,
+        fetchImpl: options.fetchImpl,
+        targetOverride: options.updateTargetOverride,
+        onFallback: (event) => {
+          logger.writeLine(
+            `[${new Date().toISOString()}] updater: ${event.stage} failed on ${event.failedSource} (${event.reason}); failing over to ${event.nextSource}`,
+          )
+        },
+        onProgress: (percent, targetVersion, sourceLabel) => {
+          if (isStoppingOrApplying()) return
+          writeUpdateState({
+            phase: 'downloading',
+            targetVersion,
+            percent,
+            resolvedSource: sourceLabel,
+            checkedAt: checkStartedAt,
+          })
+        },
+        onVerifying: (targetVersion, sourceLabel) => {
+          if (isStoppingOrApplying()) return
+          writeUpdateState({
+            phase: 'verifying',
+            targetVersion,
+            percent: 100,
+            resolvedSource: sourceLabel,
+            checkedAt: checkStartedAt,
+          })
+        },
+      })
+      if (isStoppingOrApplying()) return
+      if (staged.outcome === 'ready') {
+        const downloadedAt = staged.alreadyStaged && beforeState?.downloadedAt !== undefined
+          ? beforeState.downloadedAt
+          : new Date().toISOString()
+        logger.writeLine(
+          `[${new Date().toISOString()}] updater: release ${staged.targetVersion} is staged and ready (${staged.resolvedSource})`,
+        )
+        writeUpdateState({
+          phase: 'ready',
+          targetVersion: staged.targetVersion,
+          percent: 100,
+          resolvedSource: staged.resolvedSource,
+          checkedAt: checkStartedAt,
+          downloadedAt,
+        })
+      } else {
+        writeUpdateState({
+          phase: 'idle',
+          resolvedSource: staged.resolvedSource,
+          checkedAt: checkStartedAt,
+        })
+      }
+    } catch (caught) {
+      const message = caught instanceof Error ? caught.message : String(caught)
+      logger.writeLine(`[${new Date().toISOString()}] updater: check/stage failed (${message})`)
+      if (isStoppingOrApplying()) return
+      if (readyBeforeState !== undefined) {
+        writeUpdateState({
+          phase: 'ready',
+          targetVersion: readyBeforeState.targetVersion,
+          percent: 100,
+          ...(readyBeforeState.resolvedSource !== undefined ? { resolvedSource: readyBeforeState.resolvedSource } : {}),
+          checkedAt: checkStartedAt,
+          ...(readyBeforeState.downloadedAt !== undefined ? { downloadedAt: readyBeforeState.downloadedAt } : {}),
+        })
+      } else {
+        writeUpdateState({
+          phase: 'error',
+          checkedAt: checkStartedAt,
+          error: message,
+        })
+      }
+    } finally {
+      updateCheckInFlight = false
+    }
+  }
 
   const requestStop = (): void => {
     if (control.stopRequested) return
@@ -287,8 +455,59 @@ export async function runSupervisor(options: SupervisorRunOptions = {}): Promise
   process.on('SIGTERM', onSigTerm)
   process.on('SIGINT', onSigInt)
 
+  const autoUpdateEnabled = options.autoUpdateOverride ?? config.autoUpdate ?? DEFAULT_AUTO_UPDATE
+  const initialDelayMs = options.initialUpdateCheckDelayMs ?? DEFAULT_INITIAL_UPDATE_CHECK_DELAY_MS
+  const intervalMs = options.updateCheckIntervalMs
+    ?? ((config.updateCheckIntervalMinutes ?? DEFAULT_UPDATE_CHECK_INTERVAL_MINUTES) * 60_000)
+
+  let initialUpdateTimer: ReturnType<typeof setTimeout> | undefined
+  let periodicUpdateTimer: ReturnType<typeof setInterval> | undefined
+  if (autoUpdateEnabled) {
+    initialUpdateTimer = setTimeout(() => {
+      void runAutoUpdateCheck(false)
+    }, initialDelayMs)
+    initialUpdateTimer.unref()
+    periodicUpdateTimer = setInterval(() => {
+      void runAutoUpdateCheck(false)
+    }, intervalMs)
+    periodicUpdateTimer.unref()
+  }
+
   const stopPoller = setInterval(() => {
     if (existsSync(paths.stopSignalFile)) {
+      requestStop()
+      return
+    }
+    if (existsSync(paths.updateCheckSignalFile)) {
+      rmSync(paths.updateCheckSignalFile, { force: true })
+      void runAutoUpdateCheck(true)
+    }
+    if (existsSync(paths.updateApplySignalFile) && !control.stopRequested && pendingApplyTarget === undefined) {
+      const applyReq = readUpdateApplySignal(paths.updateApplySignalFile)
+      rmSync(paths.updateApplySignalFile, { force: true })
+      if (applyReq === undefined) {
+        logger.writeLine(`[${new Date().toISOString()}] updater: ignored malformed apply signal`)
+        return
+      }
+      if (applyReq.targetVersion === activeVersion) {
+        writeUpdateState({ phase: 'idle', checkedAt: new Date().toISOString() })
+        return
+      }
+      if (!isStagedReleaseSlotReady(paths.releasesDir, applyReq.targetVersion)) {
+        const errMsg = `Staged release ${applyReq.targetVersion} is missing or incomplete; please check for updates again.`
+        logger.writeLine(`[${new Date().toISOString()}] updater: ${errMsg}`)
+        writeUpdateState({ phase: 'error', targetVersion: applyReq.targetVersion, error: errMsg })
+        return
+      }
+      logger.writeLine(
+        `[${new Date().toISOString()}] updater: applying staged release ${activeVersion} -> ${applyReq.targetVersion}`,
+      )
+      pendingApplyTarget = applyReq.targetVersion
+      writeUpdateState({
+        phase: 'installing',
+        targetVersion: applyReq.targetVersion,
+        percent: 100,
+      })
       requestStop()
     }
   }, STOP_POLL_INTERVAL_MS)
@@ -413,12 +632,52 @@ export async function runSupervisor(options: SupervisorRunOptions = {}): Promise
       updateStatus('stopped')
     }
   } finally {
+    if (initialUpdateTimer !== undefined) clearTimeout(initialUpdateTimer)
+    if (periodicUpdateTimer !== undefined) clearInterval(periodicUpdateTimer)
     clearInterval(stopPoller)
     process.off('SIGTERM', onSigTerm)
     process.off('SIGINT', onSigInt)
     rmSync(paths.webUrlFile, { force: true })
     rmSync(paths.stopSignalFile, { force: true })
     rmSync(paths.supervisorLockFile, { force: true })
+  }
+
+  if (pendingApplyTarget !== undefined) {
+    if (options.onApplyUpgradeOverride !== undefined) {
+      await options.onApplyUpgradeOverride({ fromVersion: activeVersion, toVersion: pendingApplyTarget })
+    } else {
+      const targetSlot = resolveReleaseSlotPaths(paths.releasesDir, pendingApplyTarget)
+      const handoff = spawn(
+        targetSlot.nodeExecutable,
+        [
+          targetSlot.cliScript,
+          '--root',
+          paths.rootDir,
+          'internal-finish-upgrade',
+          '--from',
+          activeVersion,
+          '--to',
+          pendingApplyTarget,
+        ],
+        {
+          cwd: existsSync(homedir()) ? homedir() : paths.rootDir,
+          detached: true,
+          windowsHide: true,
+          stdio: 'ignore',
+        },
+      )
+      handoff.on('error', (spawnErr) => {
+        logger.writeLine(
+          `[${new Date().toISOString()}] updater: failed to launch upgrade handoff (${spawnErr.message})`,
+        )
+        writeUpdateState({
+          phase: 'error',
+          targetVersion: pendingApplyTarget,
+          error: `Failed to launch upgrade handoff: ${spawnErr.message}`,
+        })
+      })
+      handoff.unref()
+    }
   }
   return exitCode
 }

@@ -76,21 +76,24 @@ New-Item -ItemType Directory -Path $TempRoot -Force | Out-Null
 
 try {
   $HasFallback = Test-HasFallbackMirror
-  $ActiveSource = 'primary'
-  $ManifestPrimaryUrl = Get-AssetUrl $ManifestPath
+  $ActiveSource = 'first'
+  $PreferStaticFirst = $HasFallback -and (-not $Mirror)
   Write-ReinsStep "正在获取发布清单 ($ReinsRepo, target=$Target)..."
   $ManifestFile = Join-Path $TempRoot 'latest.json'
 
   if ($HasFallback) {
+    $FirstManifestUrl = if ($PreferStaticFirst) { Get-FallbackAssetUrl $ManifestPath } else { Get-AssetUrl $ManifestPath }
+    $SecondManifestUrl = if ($PreferStaticFirst) { Get-AssetUrl $ManifestPath } else { Get-FallbackAssetUrl $ManifestPath }
+    $SecondManifestLabel = if ($PreferStaticFirst) { '备选源 (GitHub)' } else { "备选源 ($FallbackMirror)" }
     try {
-      Invoke-WebRequest -Uri $ManifestPrimaryUrl -OutFile $ManifestFile -UseBasicParsing -TimeoutSec 15
+      Invoke-WebRequest -Uri $FirstManifestUrl -OutFile $ManifestFile -UseBasicParsing -TimeoutSec 15
     } catch {
-      $ManifestFallbackUrl = Get-FallbackAssetUrl $ManifestPath
-      Write-ReinsWarn "主源获取发布清单失败，正在自动切换至备选源 ($FallbackMirror)..."
-      $ActiveSource = 'fallback'
-      Invoke-WebRequest -Uri $ManifestFallbackUrl -OutFile $ManifestFile -UseBasicParsing -TimeoutSec 30
+      Write-ReinsWarn "主源获取发布清单失败，正在自动切换至 $SecondManifestLabel..."
+      $ActiveSource = 'second'
+      Invoke-WebRequest -Uri $SecondManifestUrl -OutFile $ManifestFile -UseBasicParsing -TimeoutSec 30
     }
   } else {
+    $ManifestPrimaryUrl = Get-AssetUrl $ManifestPath
     Invoke-WebRequest -Uri $ManifestPrimaryUrl -OutFile $ManifestFile -UseBasicParsing -TimeoutSec 30
   }
 
@@ -108,16 +111,20 @@ try {
   $ArchivePath = Join-Path $TempRoot $AssetFile
 
   $CandidateUrls = if ($HasFallback) {
-    if ($ActiveSource -eq 'fallback') {
-      @(
-        @{ Label = "备选源 ($FallbackMirror)"; Url = (Get-FallbackAssetUrl $ArchiveRelPath) },
-        @{ Label = '主源'; Url = (Get-AssetUrl $ArchiveRelPath) }
-      )
+    $FirstEntry = if ($PreferStaticFirst) {
+      @{ Label = "主源 ($FallbackMirror)"; Url = (Get-FallbackAssetUrl $ArchiveRelPath) }
     } else {
-      @(
-        @{ Label = '主源'; Url = (Get-AssetUrl $ArchiveRelPath) },
-        @{ Label = "备选源 ($FallbackMirror)"; Url = (Get-FallbackAssetUrl $ArchiveRelPath) }
-      )
+      @{ Label = '主源'; Url = (Get-AssetUrl $ArchiveRelPath) }
+    }
+    $SecondEntry = if ($PreferStaticFirst) {
+      @{ Label = '备选源 (GitHub)'; Url = (Get-AssetUrl $ArchiveRelPath) }
+    } else {
+      @{ Label = "备选源 ($FallbackMirror)"; Url = (Get-FallbackAssetUrl $ArchiveRelPath) }
+    }
+    if ($ActiveSource -eq 'second') {
+      @($SecondEntry, $FirstEntry)
+    } else {
+      @($FirstEntry, $SecondEntry)
     }
   } else {
     @(@{ Label = '主源'; Url = (Get-AssetUrl $ArchiveRelPath) })

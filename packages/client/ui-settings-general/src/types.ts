@@ -72,3 +72,48 @@ export interface DesktopChannelBridge {
    */
   subscribe(listener: (state: DesktopChannelState) => void): () => void
 }
+
+/** Background Reins self-update phase reported by the daemon supervisor. */
+export type ReinsUpdatePhase = 'idle' | 'checking' | 'downloading' | 'verifying' | 'ready' | 'installing' | 'error'
+
+/** Live Host workload summary guarding Reins service restart. */
+export interface ReinsUpdateTasksSnapshot {
+  /** True when stopping the service now would interrupt running sessions, queued messages, or background jobs. */
+  readonly busy: boolean
+  /** Number of running agents (including subagents and turns awaiting approval). */
+  readonly activeAgentCount: number
+  /** Number of queued user inbox messages waiting for execution. */
+  readonly queuedMessageCount: number
+  /** Number of running or stopping background jobs. */
+  readonly activeJobCount: number
+}
+
+/** JSON payload returned by `GET /api/reins/update/status`. */
+export interface ReinsUpdateStatusResponse {
+  /** Current background updater phase. */
+  readonly phase: ReinsUpdatePhase
+  /** Active installed Reins version (such as `v1.0.9`). */
+  readonly currentVersion: string
+  /** Target update version when downloading, ready, or installing. */
+  readonly targetVersion?: string
+  /** Download progress percentage (`0..100`). */
+  readonly percent?: number
+  /** Label of the source serving the update (CVM mirror or GitHub). */
+  readonly resolvedSource?: string
+  /** ISO-8601 timestamp of the latest update check. */
+  readonly checkedAt?: string
+  /** ISO-8601 timestamp when the staged archive finished verification. */
+  readonly downloadedAt?: string
+  /** ISO-8601 timestamp of the latest state persistence. */
+  readonly updatedAt: string
+  /** Concise failure diagnostic when `phase === 'error'`. */
+  readonly error?: string
+  /** Live active-task summary on this Host. */
+  readonly tasks: ReinsUpdateTasksSnapshot
+}
+
+/** JSON payload returned by `POST /api/reins/update/apply`. */
+export type ReinsUpdateApplyResponse =
+  | { readonly accepted: true; readonly targetVersion: string }
+  | { readonly accepted: false; readonly reason: 'busy'; readonly tasks: ReinsUpdateTasksSnapshot }
+  | { readonly accepted: false; readonly reason: 'not-ready' | 'already-installing' | 'invalid-target'; readonly error: string }

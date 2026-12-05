@@ -146,10 +146,18 @@ export function resolveEffectiveFallbackMirror(sources: {
 }
 
 /**
- * Build the deduplicated ordered list of release source candidates (primary source first, then fallbacks).
+ * Build the deduplicated ordered list of release source candidates.
+ *
+ * Precedence:
+ * - When an explicit primary `mirror` is provided: `[mirror, ...staticMirrors, GitHub]`.
+ * - Otherwise when static mirrors (such as the Tencent Cloud CVM mirror) are configured:
+ *   `[...staticMirrors, GitHub]`, so domestic users check and download from the CVM mirror first
+ *   and automatically fail over to GitHub Releases.
+ * - Otherwise: `[GitHub]`.
+ *
  * @param repo - GitHub `owner/repo` slug.
- * @param mirror - Optional primary mirror prefix or template.
- * @param fallbackMirrors - Optional ordered fallback mirror URLs.
+ * @param mirror - Optional explicit primary mirror prefix or template.
+ * @param fallbackMirrors - Optional ordered static release mirror URLs (CVM mirror).
  * @returns Ordered non-empty candidate list.
  */
 export function resolveReleaseSources(
@@ -158,27 +166,44 @@ export function resolveReleaseSources(
   fallbackMirrors?: readonly string[],
 ): readonly ReleaseSourceCandidate[] {
   const trimmedPrimary = mirror?.trim().replace(/\/+$/u, '')
-  const primary: ReleaseSourceCandidate = {
-    label: trimmedPrimary !== undefined && trimmedPrimary !== '' ? trimmedPrimary : 'GitHub',
-    isFallback: false,
-    buildUrl: (assetPath: string) => buildReleaseAssetUrl(repo, assetPath, trimmedPrimary),
-  }
-  const candidates: ReleaseSourceCandidate[] = [primary]
   const probePath = 'releases/latest/download/latest.json'
-  const seenUrls = new Set<string>([primary.buildUrl(probePath)])
+  const rawCandidates: Array<{
+    readonly label: string
+    readonly buildUrl: (assetPath: string) => string
+  }> = []
 
-  for (const rawFallback of fallbackMirrors ?? []) {
-    const trimmed = rawFallback.trim().replace(/\/+$/u, '')
+  if (trimmedPrimary !== undefined && trimmedPrimary !== '') {
+    rawCandidates.push({
+      label: trimmedPrimary,
+      buildUrl: (assetPath: string) => buildReleaseAssetUrl(repo, assetPath, trimmedPrimary),
+    })
+  }
+
+  for (const rawStatic of fallbackMirrors ?? []) {
+    const trimmed = rawStatic.trim().replace(/\/+$/u, '')
     if (trimmed === '' || isFallbackMirrorDisabled(trimmed)) continue
-    const candidate: ReleaseSourceCandidate = {
+    rawCandidates.push({
       label: trimmed,
-      isFallback: true,
       buildUrl: (assetPath: string) => buildFallbackReleaseAssetUrl(repo, assetPath, trimmed),
-    }
-    const probeUrl = candidate.buildUrl(probePath)
+    })
+  }
+
+  rawCandidates.push({
+    label: 'GitHub',
+    buildUrl: (assetPath: string) => buildReleaseAssetUrl(repo, assetPath, undefined),
+  })
+
+  const candidates: ReleaseSourceCandidate[] = []
+  const seenUrls = new Set<string>()
+  for (const entry of rawCandidates) {
+    const probeUrl = entry.buildUrl(probePath)
     if (seenUrls.has(probeUrl)) continue
     seenUrls.add(probeUrl)
-    candidates.push(candidate)
+    candidates.push({
+      label: entry.label,
+      isFallback: candidates.length > 0,
+      buildUrl: entry.buildUrl,
+    })
   }
 
   return candidates
@@ -547,6 +572,11 @@ async function downloadVerifiedArchive(
     readonly stallTimeoutMs: number
     readonly totalTimeoutMs: number
   },
+  progress?: {
+    readonly expectedBytes?: number | undefined
+    readonly onProgress?: ((percent: number, downloadedBytes: number, totalBytes: number) => void) | undefined
+    readonly onVerifying?: (() => void) | undefined
+  },
 ): Promise<void> {
   const controller = new AbortController()
   let connectTimer: ReturnType<typeof setTimeout> | undefined
@@ -576,6 +606,21 @@ async function downloadVerifiedArchive(
       throw new Error(`Failed to download release archive (${String(response.status)} ${response.statusText}): ${url}`)
     }
 
+    const headerLength = Number.parseInt(response.headers.get('content-length') ?? '', 10)
+    const totalBytes = Number.isFinite(headerLength) && headerLength > 0
+      ? headerLength
+      : (progress?.expectedBytes ?? 0)
+    let downloadedBytes = 0
+    let lastReportedPercent = -1
+    const reportProgress = (): void => {
+      if (progress?.onProgress === undefined || totalBytes <= 0) return
+      const percent = Math.max(0, Math.min(100, Math.floor((downloadedBytes / totalBytes) * 100)))
+      if (percent !== lastReportedPercent) {
+        lastReportedPercent = percent
+        progress.onProgress(percent, downloadedBytes, totalBytes)
+      }
+    }
+
     mkdirSync(join(destinationFile, '..'), { recursive: true })
     if (response.body !== null) {
       const writer = createWriteStream(destinationFile)
@@ -594,8 +639,12 @@ async function downloadVerifiedArchive(
           const chunk = await reader.read()
           if (chunk.done) break
           armStallTimer()
-          if (chunk.value.byteLength > 0 && !writer.write(chunk.value)) {
-            await once(writer, 'drain')
+          if (chunk.value.byteLength > 0) {
+            downloadedBytes += chunk.value.byteLength
+            reportProgress()
+            if (!writer.write(chunk.value)) {
+              await once(writer, 'drain')
+            }
           }
         }
         checkWriterError()
@@ -612,9 +661,12 @@ async function downloadVerifiedArchive(
     } else {
       armStallTimer()
       const bytes = Buffer.from(await response.arrayBuffer())
+      downloadedBytes = bytes.byteLength
+      reportProgress()
       writeFileSync(destinationFile, bytes)
     }
 
+    progress?.onVerifying?.()
     const actualSha256 = await sha256File(destinationFile)
     if (actualSha256.toLowerCase() !== expectedSha256.toLowerCase()) {
       rmSync(destinationFile, { force: true })
@@ -639,6 +691,11 @@ async function downloadVerifiedArchiveFromSources(
   destinationFile: string,
   fetchFn: FetchLike,
   onFallback?: (event: FallbackAttemptEvent) => void,
+  progress?: {
+    readonly expectedBytes?: number | undefined
+    readonly onProgress?: ((percent: number, downloadedBytes: number, totalBytes: number) => void) | undefined
+    readonly onVerifying?: (() => void) | undefined
+  },
 ): Promise<ReleaseSourceCandidate> {
   const errors: Array<{ readonly label: string; readonly error: Error }> = []
   for (let i = 0; i < sources.length; i += 1) {
@@ -651,7 +708,7 @@ async function downloadVerifiedArchiveFromSources(
         connectTimeoutMs: hasNext ? DEFAULT_ARCHIVE_CONNECT_TIMEOUT_MS : DEFAULT_ARCHIVE_CONNECT_TIMEOUT_MS * 2,
         stallTimeoutMs: DEFAULT_ARCHIVE_STALL_TIMEOUT_MS,
         totalTimeoutMs: DEFAULT_ARCHIVE_TOTAL_TIMEOUT_MS,
-      })
+      }, progress)
       return source
     } catch (caught) {
       const error = caught instanceof Error ? caught : new Error(String(caught))
@@ -673,6 +730,271 @@ async function downloadVerifiedArchiveFromSources(
   }
   const summary = errors.map(entry => `${entry.label}: ${entry.error.message}`).join('; ')
   throw new Error(`Failed to download release archive from all configured sources (${summary})`)
+}
+
+/**
+ * Check whether an unpacked release slot for `version` already exists on disk and passes integrity validation.
+ * @param releasesDir - `<root>/releases` directory.
+ * @param version - Target version directory name (such as `v1.1.0`).
+ * @param platform - Target OS platform.
+ * @returns True when the slot is completely unpacked and matches `version`.
+ */
+export function isStagedReleaseSlotReady(
+  releasesDir: string,
+  version: string,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  try {
+    const normalized = normalizeVersionTag(version)
+    const slot = resolveReleaseSlotPaths(releasesDir, normalized, platform)
+    const manifest = validateExtractedSlot(slot)
+    return manifest.editionVersion === normalized
+  } catch (error) {
+    // Missing or partially extracted slots are treated as not ready.
+    void error
+    return false
+  }
+}
+
+/** Options controlling silent background check + staging (`stageReleaseUpdate`). */
+export interface StageReleaseUpdateOptions {
+  /** Resolved installation paths. */
+  readonly paths: ReinsPaths
+  /** Current host configuration. */
+  readonly config: ReinsConfig
+  /** Optional primary mirror override. */
+  readonly mirrorOverride?: string | undefined
+  /** Optional static fallback mirror override (`off` disables built-in mirror). */
+  readonly fallbackMirrorOverride?: string | undefined
+  /** Optional platform-arch triple override for unit tests. */
+  readonly targetOverride?: ReleaseTarget | undefined
+  /** Optional fetch implementation override for unit tests. */
+  readonly fetchImpl?: FetchLike | undefined
+  /** Optional OS platform override for unit tests. */
+  readonly platform?: NodeJS.Platform | undefined
+  /** Callback invoked when download starts or advances percentage. */
+  readonly onProgress?: ((percent: number, targetVersion: string, sourceLabel: string) => void) | undefined
+  /** Callback invoked once archive bytes are complete and SHA-256 verification + extraction begins. */
+  readonly onVerifying?: ((targetVersion: string, sourceLabel: string) => void) | undefined
+  /** Optional diagnostic callback invoked whenever a source fails over. */
+  readonly onFallback?: ((event: FallbackAttemptEvent) => void) | undefined
+}
+
+/** Outcome returned by `stageReleaseUpdate`. */
+export interface StageReleaseUpdateResult {
+  /** Whether a newer release is now verified and staged on disk, or the active slot is already current. */
+  readonly outcome: 'up-to-date' | 'ready'
+  /** Active slot version at check time, if any. */
+  readonly currentVersion?: string | undefined
+  /** Latest evaluated version. */
+  readonly targetVersion: string
+  /** Remote release manifest. */
+  readonly manifest: LatestReleaseManifest
+  /** Source label that served the manifest/archive. */
+  readonly resolvedSource: string
+  /** True when failover occurred from the primary candidate source. */
+  readonly usedFallback: boolean
+  /** True when the target slot was already verified on disk and required no download. */
+  readonly alreadyStaged: boolean
+}
+
+/**
+ * Check for a newer Reins release and silently download, verify, and unpack it into its version slot
+ * without modifying `current` or interrupting the running daemon.
+ * @param options - Paths, config, mirror overrides, and progress callbacks.
+ * @returns Structured staging outcome.
+ */
+export async function stageReleaseUpdate(options: StageReleaseUpdateOptions): Promise<StageReleaseUpdateResult> {
+  const platform = options.platform ?? process.platform
+  const mirror = options.mirrorOverride ?? options.config.mirror
+  const fetchFn: FetchLike = options.fetchImpl ?? fetch
+  const currentVersion = readCurrentVersion(options.paths.currentFile)
+  const activeSlotManifest = currentVersion !== undefined
+    ? readSlotReleaseManifest(resolveReleaseSlotPaths(options.paths.releasesDir, currentVersion, platform))
+    : undefined
+  const effectiveFallback = resolveEffectiveFallbackMirror({
+    override: options.fallbackMirrorOverride,
+    configFallback: options.config.fallbackMirror,
+    builtInFallback: activeSlotManifest?.fallbackMirror,
+  })
+  const fallbackMirrors = effectiveFallback !== undefined ? [effectiveFallback] : []
+
+  const manifestResult = await fetchReleaseManifestWithSource({
+    repo: options.config.repo,
+    mirror,
+    fallbackMirrors,
+    fetchImpl: fetchFn,
+    onFallback: options.onFallback,
+  })
+  const { manifest } = manifestResult
+  const targetVersion = manifest.editionVersion
+
+  if (currentVersion !== undefined && compareVersions(targetVersion, currentVersion) <= 0) {
+    return {
+      outcome: 'up-to-date',
+      currentVersion,
+      targetVersion,
+      manifest,
+      resolvedSource: manifestResult.source.label,
+      usedFallback: manifestResult.source.isFallback,
+      alreadyStaged: false,
+    }
+  }
+
+  if (isStagedReleaseSlotReady(options.paths.releasesDir, targetVersion, platform)) {
+    return {
+      outcome: 'ready',
+      currentVersion,
+      targetVersion,
+      manifest,
+      resolvedSource: manifestResult.source.label,
+      usedFallback: manifestResult.source.isFallback,
+      alreadyStaged: true,
+    }
+  }
+
+  const target = options.targetOverride ?? resolveHostReleaseTarget(platform, process.arch)
+  const asset = manifest.assets[target]
+  if (asset === undefined) {
+    throw new Error(`Release ${manifest.tag} does not publish an archive for target ${target}`)
+  }
+
+  const allSources = resolveReleaseSources(options.config.repo, mirror, fallbackMirrors)
+  const preferredArchiveSources: ReleaseSourceCandidate[] = [
+    manifestResult.source,
+    ...allSources.filter(candidate => candidate.label !== manifestResult.source.label),
+  ]
+
+  mkdirSync(options.paths.releasesDir, { recursive: true })
+  const tempArchive = join(options.paths.releasesDir, `.download-${randomUUID()}-${asset.file}`)
+  const stagingSlotName = `.staging-${targetVersion}-${randomUUID()}`
+  const stagingSlotDir = join(options.paths.releasesDir, stagingSlotName)
+  const finalSlot = resolveReleaseSlotPaths(options.paths.releasesDir, targetVersion, platform)
+
+  let archiveSource: ReleaseSourceCandidate
+  try {
+    options.onProgress?.(0, targetVersion, manifestResult.source.label)
+    archiveSource = await downloadVerifiedArchiveFromSources(
+      preferredArchiveSources,
+      `releases/download/${manifest.tag}/${asset.file}`,
+      asset.sha256,
+      tempArchive,
+      fetchFn,
+      options.onFallback,
+      {
+        expectedBytes: asset.bytes,
+        onProgress: (percent) => {
+          options.onProgress?.(percent, targetVersion, manifestResult.source.label)
+        },
+        onVerifying: () => {
+          options.onVerifying?.(targetVersion, manifestResult.source.label)
+        },
+      },
+    )
+    extractReleaseArchive(tempArchive, stagingSlotDir, platform)
+    validateExtractedSlot(resolveReleaseSlotPaths(options.paths.releasesDir, stagingSlotName, platform))
+    rmSync(finalSlot.slotDir, { recursive: true, force: true })
+    renameSync(stagingSlotDir, finalSlot.slotDir)
+  } finally {
+    rmSync(tempArchive, { force: true })
+    rmSync(stagingSlotDir, { recursive: true, force: true })
+  }
+
+  return {
+    outcome: 'ready',
+    currentVersion,
+    targetVersion,
+    manifest,
+    resolvedSource: archiveSource.label,
+    usedFallback: archiveSource.isFallback,
+    alreadyStaged: false,
+  }
+}
+
+/** Options for activating an already-verified staged release slot with automatic rollback. */
+export interface ActivateStagedReleaseOptions {
+  /** Resolved installation paths. */
+  readonly paths: ReinsPaths
+  /** Target version slot name to activate (must already be unpacked under `releases/`). */
+  readonly targetVersion: string
+  /** Optional explicit previous version to roll back to if health verification fails. */
+  readonly previousVersion?: string | undefined
+  /** Daemon lifecycle hooks. */
+  readonly hooks: DaemonTransactionHooks
+  /** Health verification timeout in milliseconds (defaults to 30,000 ms). */
+  readonly healthTimeoutMs?: number | undefined
+  /** Active OS platform override for tests. */
+  readonly platform?: NodeJS.Platform | undefined
+  /** Whether to restart the previous version on rollback even if `hooks.isRunning()` is currently false. */
+  readonly restartOnRollback?: boolean | undefined
+}
+
+/** Outcome returned by `activateStagedRelease`. */
+export interface ActivateStagedReleaseResult {
+  /** Previous version pointer value before activation. */
+  readonly previousVersion?: string | undefined
+  /** Newly activated version slot. */
+  readonly targetVersion: string
+  /** Obsolete slot names pruned after healthy activation. */
+  readonly prunedSlots: readonly string[]
+}
+
+/**
+ * Activate a pre-staged, validated release slot, restart the daemon, verify health,
+ * and automatically roll back to `previousVersion` if the new version fails health verification.
+ * @param options - Paths, target/previous versions, and daemon hooks.
+ * @returns Activation summary including pruned slots.
+ */
+export async function activateStagedRelease(
+  options: ActivateStagedReleaseOptions,
+): Promise<ActivateStagedReleaseResult> {
+  const platform = options.platform ?? process.platform
+  const healthTimeoutMs = options.healthTimeoutMs ?? DEFAULT_UPGRADE_HEALTH_TIMEOUT_MS
+  const targetVersion = normalizeVersionTag(options.targetVersion)
+  const previousVersion = options.previousVersion ?? readCurrentVersion(options.paths.currentFile)
+  const targetSlot = resolveReleaseSlotPaths(options.paths.releasesDir, targetVersion, platform)
+  validateExtractedSlot(targetSlot)
+
+  const wasRunning = options.hooks.isRunning()
+  if (wasRunning) {
+    await options.hooks.stop()
+  }
+
+  writeCurrentVersion(options.paths.currentFile, targetVersion)
+  options.hooks.syncShims()
+
+  try {
+    await options.hooks.startAndVerify(healthTimeoutMs)
+  } catch (healthError) {
+    await options.hooks.stop()
+    if (previousVersion !== undefined && previousVersion !== targetVersion) {
+      rmSync(targetSlot.slotDir, { recursive: true, force: true })
+      const previousSlot = resolveReleaseSlotPaths(options.paths.releasesDir, previousVersion, platform)
+      if (existsSync(previousSlot.nodeExecutable)) {
+        writeCurrentVersion(options.paths.currentFile, previousVersion)
+        options.hooks.syncShims()
+        if (wasRunning || options.restartOnRollback === true) {
+          await options.hooks.startAndVerify(healthTimeoutMs)
+        }
+        const detail = healthError instanceof Error ? healthError.message : String(healthError)
+        throw new Error(
+          `Upgrade to ${targetVersion} failed health verification and automatically rolled back to ${previousVersion}: ${detail}`,
+          { cause: healthError },
+        )
+      }
+    }
+    throw healthError
+  }
+
+  const keep = new Set<string>([targetVersion])
+  if (previousVersion !== undefined) keep.add(previousVersion)
+  const prunedSlots = await pruneReleaseSlots(options.paths, keep)
+
+  return {
+    previousVersion,
+    targetVersion,
+    prunedSlots,
+  }
 }
 
 /**
@@ -737,6 +1059,31 @@ export async function performUpgrade(options: PerformUpgradeOptions): Promise<Up
     }
   }
 
+  const finalSlot = resolveReleaseSlotPaths(options.paths.releasesDir, targetVersion, platform)
+  if (
+    options.force !== true
+    && previousVersion !== targetVersion
+    && isStagedReleaseSlotReady(options.paths.releasesDir, targetVersion, platform)
+  ) {
+    const activation = await activateStagedRelease({
+      paths: options.paths,
+      targetVersion,
+      previousVersion,
+      hooks: options.hooks,
+      healthTimeoutMs,
+      platform,
+    })
+    return {
+      outcome: 'upgraded',
+      previousVersion: activation.previousVersion,
+      targetVersion: activation.targetVersion,
+      manifest,
+      prunedSlots: activation.prunedSlots,
+      resolvedSource: manifestResult.source.label,
+      usedFallback: manifestResult.source.isFallback,
+    }
+  }
+
   const target = options.targetOverride ?? resolveHostReleaseTarget(platform, process.arch)
   const asset = manifest.assets[target]
   if (asset === undefined) {
@@ -770,7 +1117,6 @@ export async function performUpgrade(options: PerformUpgradeOptions): Promise<Up
     rmSync(tempArchive, { force: true })
   }
 
-  const finalSlot = resolveReleaseSlotPaths(options.paths.releasesDir, targetVersion, platform)
   const wasRunning = options.hooks.isRunning()
 
   try {

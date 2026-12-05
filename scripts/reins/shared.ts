@@ -34,6 +34,21 @@ export const DEFAULT_REINS_PORT = 3180
 /** Maximum bytes per rotating daemon log file before rolling to `.1` (10 MiB). */
 export const DEFAULT_MAX_LOG_BYTES = 10 * 1024 * 1024
 
+/** Default background auto-update toggle (`true`). */
+export const DEFAULT_AUTO_UPDATE = true
+
+/** Default background update polling interval in minutes (`30`). */
+export const DEFAULT_UPDATE_CHECK_INTERVAL_MINUTES = 30
+
+/** Minimum supported background update polling interval in minutes (`5`). */
+export const MIN_UPDATE_CHECK_INTERVAL_MINUTES = 5
+
+/** Maximum supported background update polling interval in minutes (`1440` / 24 hours). */
+export const MAX_UPDATE_CHECK_INTERVAL_MINUTES = 1440
+
+/** Environment variable injected into the daemon child pointing to `<root>/run`. */
+export const REINS_UPDATE_RUN_DIR_ENV = 'REINS_UPDATE_RUN_DIR'
+
 /** Optional command aliases mapping to the custom brand presets. */
 export const SUPPORTED_ALIASES = ['loom', 'lumen'] as const
 
@@ -156,6 +171,12 @@ export interface ReinsPaths {
   readonly webUrlFile: string
   /** Rotating daemon stdout/stderr log file inside `runDir`. */
   readonly daemonLogFile: string
+  /** Mode-0600 JSON file holding background auto-updater state inside `runDir`. */
+  readonly updateStateFile: string
+  /** Control signal file requesting an immediate background update check. */
+  readonly updateCheckSignalFile: string
+  /** Control signal file requesting activation and restart into a staged update version. */
+  readonly updateApplySignalFile: string
 }
 
 /**
@@ -199,6 +220,9 @@ export function resolveReinsPaths(
     statusFile: join(runDir, 'status.json'),
     webUrlFile: join(runDir, 'web-url.txt'),
     daemonLogFile: join(runDir, 'daemon.log'),
+    updateStateFile: join(runDir, 'update-state.json'),
+    updateCheckSignalFile: join(runDir, 'update-check.signal'),
+    updateApplySignalFile: join(runDir, 'update-apply.signal'),
   }
 }
 
@@ -259,6 +283,28 @@ export interface ReinsConfig {
   readonly enabledAliases: readonly BrandAliasName[]
   /** GitHub repository slug (`owner/repo`) supplying release updates. */
   readonly repo: string
+  /** Enable background update detection and silent staging (`true` by default). */
+  readonly autoUpdate?: boolean | undefined
+  /** Background update check interval in minutes (`30` by default, range `5..1440`). */
+  readonly updateCheckIntervalMinutes?: number | undefined
+}
+
+/**
+ * Validate a background update check interval in minutes (`5..1440`).
+ * @param minutes - Candidate interval in minutes.
+ * @returns Validated integer interval in minutes.
+ */
+export function validateUpdateCheckIntervalMinutes(minutes: number): number {
+  if (
+    !Number.isInteger(minutes)
+    || minutes < MIN_UPDATE_CHECK_INTERVAL_MINUTES
+    || minutes > MAX_UPDATE_CHECK_INTERVAL_MINUTES
+  ) {
+    throw new Error(
+      `updateCheckIntervalMinutes must be an integer between ${String(MIN_UPDATE_CHECK_INTERVAL_MINUTES)} and ${String(MAX_UPDATE_CHECK_INTERVAL_MINUTES)}; received ${String(minutes)}`,
+    )
+  }
+  return minutes
 }
 
 /**
@@ -339,6 +385,8 @@ export function readReinsConfig(configFile: string): ReinsConfig {
       host: DEFAULT_REINS_HOST,
       enabledAliases: [...SUPPORTED_ALIASES],
       repo: DEFAULT_GITHUB_REPO,
+      autoUpdate: DEFAULT_AUTO_UPDATE,
+      updateCheckIntervalMinutes: DEFAULT_UPDATE_CHECK_INTERVAL_MINUTES,
     }
   }
   const parsed: unknown = JSON.parse(readFileSync(configFile, 'utf8'))
@@ -362,6 +410,10 @@ export function readReinsConfig(configFile: string): ReinsConfig {
     enabledAliases = parsed.enabledAliases.filter((item): item is BrandAliasName =>
       typeof item === 'string' && isBrandAliasName(item))
   }
+  const autoUpdate = typeof parsed.autoUpdate === 'boolean' ? parsed.autoUpdate : DEFAULT_AUTO_UPDATE
+  const updateCheckIntervalMinutes = parsed.updateCheckIntervalMinutes === undefined
+    ? DEFAULT_UPDATE_CHECK_INTERVAL_MINUTES
+    : validateUpdateCheckIntervalMinutes(Number(parsed.updateCheckIntervalMinutes))
   return {
     port,
     host,
@@ -369,6 +421,8 @@ export function readReinsConfig(configFile: string): ReinsConfig {
     ...(fallbackMirror !== undefined ? { fallbackMirror } : {}),
     enabledAliases,
     repo,
+    autoUpdate,
+    updateCheckIntervalMinutes,
   }
 }
 
@@ -383,6 +437,10 @@ export function writeReinsConfig(configFile: string, config: ReinsConfig): void 
   const normalizedFallback = fallbackValue !== undefined && fallbackValue !== ''
     ? (isFallbackMirrorDisabled(fallbackValue) ? FALLBACK_MIRROR_DISABLED : fallbackValue.replace(/\/+$/u, ''))
     : undefined
+  const autoUpdate = config.autoUpdate ?? DEFAULT_AUTO_UPDATE
+  const updateCheckIntervalMinutes = config.updateCheckIntervalMinutes === undefined
+    ? DEFAULT_UPDATE_CHECK_INTERVAL_MINUTES
+    : validateUpdateCheckIntervalMinutes(config.updateCheckIntervalMinutes)
   const payload: Record<string, unknown> = {
     port: config.port,
     host: config.host,
@@ -390,6 +448,8 @@ export function writeReinsConfig(configFile: string, config: ReinsConfig): void 
     ...(normalizedFallback !== undefined ? { fallbackMirror: normalizedFallback } : {}),
     enabledAliases: [...new Set(config.enabledAliases)],
     repo: config.repo,
+    autoUpdate,
+    updateCheckIntervalMinutes,
   }
   atomicWriteText(configFile, `${JSON.stringify(payload, null, 2)}\n`)
 }
@@ -682,6 +742,152 @@ export function readDaemonStatus(statusFile: string): DaemonStatus | undefined {
     updatedAt,
     ...(typeof error === 'string' ? { error } : {}),
   }
+}
+
+/** Observable lifecycle phases of the background Reins auto-updater. */
+export type ReinsUpdatePhase = 'idle' | 'checking' | 'downloading' | 'verifying' | 'ready' | 'installing' | 'error'
+
+/** Persisted background auto-update status written to `run/update-state.json`. */
+export interface ReinsUpdateState {
+  /** Schema version (`1`). */
+  readonly schemaVersion: 1
+  /** Current background updater phase. */
+  readonly phase: ReinsUpdatePhase
+  /** Currently active running slot version (such as `v1.0.9`). */
+  readonly currentVersion: string
+  /** Candidate or staged target version when an update is being fetched, ready, or installing. */
+  readonly targetVersion?: string | undefined
+  /** Download progress percentage (`0..100`) while `phase === 'downloading'`. */
+  readonly percent?: number | undefined
+  /** Label of the source serving the update (such as CVM mirror URL or `GitHub`). */
+  readonly resolvedSource?: string | undefined
+  /** ISO-8601 timestamp of the latest completed or attempted update check. */
+  readonly checkedAt?: string | undefined
+  /** ISO-8601 timestamp when the staged update finished verification. */
+  readonly downloadedAt?: string | undefined
+  /** ISO-8601 timestamp when this state record was persisted. */
+  readonly updatedAt: string
+  /** Concise diagnostic when `phase === 'error'`. */
+  readonly error?: string | undefined
+}
+
+const VALID_UPDATE_PHASES: ReadonlySet<string> = new Set<ReinsUpdatePhase>([
+  'idle',
+  'checking',
+  'downloading',
+  'verifying',
+  'ready',
+  'installing',
+  'error',
+])
+
+/**
+ * Read `run/update-state.json` if present and valid.
+ * @param stateFile - Path to `run/update-state.json`.
+ * @returns Validated `ReinsUpdateState`, or `undefined` when missing or unreadable.
+ */
+export function readReinsUpdateState(stateFile: string): ReinsUpdateState | undefined {
+  if (!existsSync(stateFile)) return undefined
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(readFileSync(stateFile, 'utf8'))
+  } catch (error) {
+    // Mid-write or truncated state files are ignored safely.
+    void error
+    return undefined
+  }
+  if (!isJsonRecord(parsed) || parsed.schemaVersion !== 1) return undefined
+  const {
+    phase,
+    currentVersion,
+    targetVersion,
+    percent,
+    resolvedSource,
+    checkedAt,
+    downloadedAt,
+    updatedAt,
+    error,
+  } = parsed
+  if (
+    typeof phase !== 'string'
+    || !VALID_UPDATE_PHASES.has(phase)
+    || typeof currentVersion !== 'string'
+    || typeof updatedAt !== 'string'
+  ) {
+    return undefined
+  }
+  return {
+    schemaVersion: 1,
+    phase: phase as ReinsUpdatePhase,
+    currentVersion,
+    ...(typeof targetVersion === 'string' && targetVersion !== '' ? { targetVersion } : {}),
+    ...(typeof percent === 'number' && Number.isFinite(percent) ? { percent } : {}),
+    ...(typeof resolvedSource === 'string' && resolvedSource !== '' ? { resolvedSource } : {}),
+    ...(typeof checkedAt === 'string' && checkedAt !== '' ? { checkedAt } : {}),
+    ...(typeof downloadedAt === 'string' && downloadedAt !== '' ? { downloadedAt } : {}),
+    updatedAt,
+    ...(typeof error === 'string' && error !== '' ? { error } : {}),
+  }
+}
+
+/**
+ * Atomically persist `ReinsUpdateState` with user-only `0o600` permissions on POSIX.
+ * @param stateFile - Path to `run/update-state.json`.
+ * @param state - Update state snapshot to write.
+ */
+export function writeReinsUpdateState(stateFile: string, state: ReinsUpdateState): void {
+  atomicWriteText(stateFile, `${JSON.stringify(state, null, 2)}\n`, 0o600)
+}
+
+/** Control payload written to `run/update-apply.signal` when applying a staged release. */
+export interface ReinsUpdateApplyRequest {
+  /** Target version directory name to activate (such as `v1.0.10`). */
+  readonly targetVersion: string
+  /** ISO-8601 timestamp when activation was requested. */
+  readonly requestedAt: string
+}
+
+/**
+ * Read and validate `run/update-apply.signal`.
+ * @param signalFile - Path to `run/update-apply.signal`.
+ * @returns Parsed request, or `undefined` when absent or malformed.
+ */
+export function readUpdateApplySignal(signalFile: string): ReinsUpdateApplyRequest | undefined {
+  if (!existsSync(signalFile)) return undefined
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(readFileSync(signalFile, 'utf8'))
+  } catch (error) {
+    // Malformed or partial signal files are discarded by the caller.
+    void error
+    return undefined
+  }
+  if (!isJsonRecord(parsed) || typeof parsed.targetVersion !== 'string' || typeof parsed.requestedAt !== 'string') {
+    return undefined
+  }
+  try {
+    return {
+      targetVersion: normalizeVersionTag(parsed.targetVersion),
+      requestedAt: parsed.requestedAt,
+    }
+  } catch (error) {
+    // Invalid semver tags inside apply signals are rejected safely.
+    void error
+    return undefined
+  }
+}
+
+/**
+ * Atomically write `run/update-apply.signal` with user-only `0o600` permissions.
+ * @param signalFile - Path to `run/update-apply.signal`.
+ * @param targetVersion - Staged target version to activate.
+ */
+export function writeUpdateApplySignal(signalFile: string, targetVersion: string): void {
+  const payload: ReinsUpdateApplyRequest = {
+    targetVersion: normalizeVersionTag(targetVersion),
+    requestedAt: new Date().toISOString(),
+  }
+  atomicWriteText(signalFile, `${JSON.stringify(payload, null, 2)}\n`, 0o600)
 }
 
 /**

@@ -131,19 +131,31 @@ cleanup() {
 }
 trap cleanup EXIT
 
-ACTIVE_SOURCE="primary"
+ACTIVE_SOURCE="first"
 MANIFEST_FILE="$TMP_WORK/latest.json"
-MANIFEST_PRIMARY_URL="$(build_asset_url "$MANIFEST_PATH")"
 
 log_info "正在获取发布清单 (${REINS_REPO}, target=${TARGET})..."
 if has_fallback_mirror; then
-  MANIFEST_FALLBACK_URL="$(build_fallback_asset_url "$MANIFEST_PATH")"
-  if ! curl -fsSL --retry 1 --connect-timeout 8 --max-time 15 "$MANIFEST_PRIMARY_URL" -o "$MANIFEST_FILE"; then
-    log_warn "主源获取发布清单失败，正在自动切换至备选源 (${REINS_FALLBACK_MIRROR})..."
-    ACTIVE_SOURCE="fallback"
-    curl -fsSL --retry 2 --connect-timeout 15 --max-time 30 "$MANIFEST_FALLBACK_URL" -o "$MANIFEST_FILE"
+  if [ -n "$REINS_GITHUB_MIRROR" ]; then
+    FIRST_MANIFEST_URL="$(build_asset_url "$MANIFEST_PATH")"
+    SECOND_MANIFEST_URL="$(build_fallback_asset_url "$MANIFEST_PATH")"
+    FIRST_KIND="github_mirror"
+    SECOND_KIND="cvm"
+    SECOND_MANIFEST_LABEL="备选源 (${REINS_FALLBACK_MIRROR})"
+  else
+    FIRST_MANIFEST_URL="$(build_fallback_asset_url "$MANIFEST_PATH")"
+    SECOND_MANIFEST_URL="$(build_asset_url "$MANIFEST_PATH")"
+    FIRST_KIND="cvm"
+    SECOND_KIND="github"
+    SECOND_MANIFEST_LABEL="备选源 (GitHub)"
+  fi
+  if ! curl -fsSL --retry 1 --connect-timeout 8 --max-time 15 "$FIRST_MANIFEST_URL" -o "$MANIFEST_FILE"; then
+    log_warn "主源获取发布清单失败，正在自动切换至${SECOND_MANIFEST_LABEL}..."
+    ACTIVE_SOURCE="second"
+    curl -fsSL --retry 2 --connect-timeout 15 --max-time 30 "$SECOND_MANIFEST_URL" -o "$MANIFEST_FILE"
   fi
 else
+  MANIFEST_PRIMARY_URL="$(build_asset_url "$MANIFEST_PATH")"
   curl -fsSL --retry 3 --connect-timeout 15 "$MANIFEST_PRIMARY_URL" -o "$MANIFEST_FILE"
 fi
 
@@ -183,14 +195,25 @@ download_and_verify_archive() {
 
 log_info "正在下载 执辔 Reins ${EDITION_VERSION} (${ASSET_FILE}) 并校验 SHA-256..."
 if has_fallback_mirror; then
-  if [ "$ACTIVE_SOURCE" = "fallback" ]; then
-    FIRST_URL="$(build_fallback_asset_url "$ARCHIVE_REL_PATH")"
-    SECOND_URL="$(build_asset_url "$ARCHIVE_REL_PATH")"
-    SECOND_LABEL="主源"
+  if [ "$FIRST_KIND" = "cvm" ]; then
+    DEFAULT_FIRST_URL="$(build_fallback_asset_url "$ARCHIVE_REL_PATH")"
+    DEFAULT_FIRST_LABEL="主源 (${REINS_FALLBACK_MIRROR})"
+    DEFAULT_SECOND_URL="$(build_asset_url "$ARCHIVE_REL_PATH")"
+    DEFAULT_SECOND_LABEL="备选源 (GitHub)"
   else
-    FIRST_URL="$(build_asset_url "$ARCHIVE_REL_PATH")"
-    SECOND_URL="$(build_fallback_asset_url "$ARCHIVE_REL_PATH")"
-    SECOND_LABEL="备选源 (${REINS_FALLBACK_MIRROR})"
+    DEFAULT_FIRST_URL="$(build_asset_url "$ARCHIVE_REL_PATH")"
+    DEFAULT_FIRST_LABEL="主源"
+    DEFAULT_SECOND_URL="$(build_fallback_asset_url "$ARCHIVE_REL_PATH")"
+    DEFAULT_SECOND_LABEL="备选源 (${REINS_FALLBACK_MIRROR})"
+  fi
+  if [ "$ACTIVE_SOURCE" = "second" ]; then
+    FIRST_URL="$DEFAULT_SECOND_URL"
+    SECOND_URL="$DEFAULT_FIRST_URL"
+    SECOND_LABEL="$DEFAULT_FIRST_LABEL"
+  else
+    FIRST_URL="$DEFAULT_FIRST_URL"
+    SECOND_URL="$DEFAULT_SECOND_URL"
+    SECOND_LABEL="$DEFAULT_SECOND_LABEL"
   fi
   if ! download_and_verify_archive "$FIRST_URL" 1 15; then
     log_warn "下载或校验失败，正在自动切换至${SECOND_LABEL}..."
