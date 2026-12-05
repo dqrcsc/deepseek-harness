@@ -16,6 +16,11 @@ on:
         type: boolean
         required: false
         default: false
+      sync_only:
+        description: Skip build/publish and sync an already-published GitHub Release (edition_version) to the Tencent Cloud CVM mirror.
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -36,6 +41,7 @@ jobs:
       edition_version: ${{ steps.meta.outputs.edition_version }}
       release_tag: ${{ steps.meta.outputs.release_tag }}
       should_publish: ${{ steps.meta.outputs.should_publish }}
+      sync_only: ${{ steps.meta.outputs.sync_only }}
       prerelease: ${{ steps.meta.outputs.prerelease }}
     steps:
       - uses: actions/checkout@v7.0.1
@@ -50,6 +56,7 @@ jobs:
           REF_NAME: ${{ github.ref_name }}
           INPUT_VERSION: ${{ inputs.edition_version }}
           INPUT_PUBLISH: ${{ inputs.publish }}
+          INPUT_SYNC_ONLY: ${{ inputs.sync_only }}
         run: |
           node --input-type=module <<'JS'
           import { appendFileSync } from 'node:fs'
@@ -63,8 +70,11 @@ jobs:
           }
           const editionVersion = `v${stripped}`
           const releaseTag = `reins-${editionVersion}`
-          const shouldPublish = (process.env.EVENT_NAME === 'push' && process.env.REF_TYPE === 'tag')
+          const syncOnly = process.env.EVENT_NAME === 'workflow_dispatch' && process.env.INPUT_SYNC_ONLY === 'true'
+          const shouldPublish = !syncOnly && (
+            (process.env.EVENT_NAME === 'push' && process.env.REF_TYPE === 'tag')
             || process.env.INPUT_PUBLISH === 'true'
+          )
           const prerelease = stripped.includes('-')
 
           appendFileSync(
@@ -73,6 +83,7 @@ jobs:
               `edition_version=${editionVersion}`,
               `release_tag=${releaseTag}`,
               `should_publish=${String(shouldPublish)}`,
+              `sync_only=${String(syncOnly)}`,
               `prerelease=${String(prerelease)}`,
               '',
             ].join('\n'),
@@ -80,6 +91,7 @@ jobs:
           JS
 
   build:
+    if: needs.plan.outputs.sync_only != 'true'
     needs: plan
     name: build ${{ matrix.target }}
     runs-on: ${{ matrix.runner }}
@@ -157,6 +169,7 @@ jobs:
           retention-days: 7
 
   finalize:
+    if: needs.plan.outputs.sync_only != 'true'
     needs: [plan, build]
     name: finalize latest.json & checksums
     runs-on: ubuntu-latest
@@ -211,11 +224,11 @@ jobs:
           retention-days: 14
 
   publish:
-    if: needs.plan.outputs.should_publish == 'true'
+    if: needs.plan.outputs.should_publish == 'true' && needs.plan.outputs.sync_only != 'true'
     needs: [plan, finalize]
     name: publish GitHub Release (${{ needs.plan.outputs.release_tag }})
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 15
     permissions:
       contents: write
     steps:
@@ -273,7 +286,40 @@ jobs:
             .reins-dist/install.sh \
             .reins-dist/install.ps1
 
-      - name: Sync release bundle to Tencent Cloud CVM static mirror
+  sync-mirror:
+    if: >-
+      always()
+      && needs.plan.result == 'success'
+      && (needs.plan.outputs.sync_only == 'true' || (needs.plan.outputs.should_publish == 'true' && needs.publish.result == 'success'))
+    needs: [plan, publish]
+    name: sync Tencent Cloud CVM mirror (${{ needs.plan.outputs.release_tag }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - name: Download release bundle from workflow artifact
+        if: needs.plan.outputs.sync_only != 'true'
+        uses: actions/download-artifact@v8.0.1
+        with:
+          name: reins-release-bundle
+          path: .reins-dist
+
+      - name: Download release bundle from published GitHub Release
+        if: needs.plan.outputs.sync_only == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ needs.plan.outputs.release_tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p .reins-dist
+          gh release download "$RELEASE_TAG" --repo "$GH_REPO" --dir .reins-dist --clobber
+
+      - name: Verify release bundle hashes before mirror sync
+        run: cd .reins-dist && sha256sum -c SHA256SUMS.txt
+
+      - name: Sync release bundle to Tencent Cloud CVM static mirror (parallel resumable)
         env:
           SSH_HOST: ${{ secrets.REINS_MIRROR_SSH_HOST }}
           SSH_USER: ${{ secrets.REINS_MIRROR_SSH_USER }}
@@ -325,9 +371,20 @@ jobs:
             -p "$SSH_PORT"
             -o BatchMode=yes
             -o StrictHostKeyChecking=accept-new
+            -o Compression=no
             -o ConnectTimeout=20
             -o ServerAliveInterval=30
-            -o ServerAliveCountMax=6
+            -o ServerAliveCountMax=20
+          )
+          SCP_OPTS=(
+            -i "$KEY_FILE"
+            -P "$SSH_PORT"
+            -o BatchMode=yes
+            -o StrictHostKeyChecking=accept-new
+            -o Compression=no
+            -o ConnectTimeout=20
+            -o ServerAliveInterval=30
+            -o ServerAliveCountMax=20
           )
           SSH_TARGET="${SSH_USER}@${SSH_HOST}"
           STAGING_DIR="${REMOTE_DIR}/releases/download/.staging-${RELEASE_TAG}"
@@ -339,15 +396,96 @@ jobs:
           mkdir -p "${REMOTE_DIR}/releases/download" "${REMOTE_DIR}/releases/latest" "$STAGING_DIR"
           REMOTE_PREP
 
+          HAS_RSYNC=0
           if ssh "${SSH_OPTS[@]}" "$SSH_TARGET" command -v rsync >/dev/null 2>&1; then
-            rsync -a --delete --partial \
-              -e "ssh ${SSH_OPTS[*]}" \
-              .reins-dist/ "${SSH_TARGET}:${STAGING_DIR}/"
+            HAS_RSYNC=1
+            echo "Remote CVM supports rsync; using parallel resumable rsync transfers."
           else
-            echo "Remote host has no rsync; streaming bundle over SSH tar..."
-            STAGING_Q="$(printf '%q' "$STAGING_DIR")"
-            tar -cf - -C .reins-dist . | ssh "${SSH_OPTS[@]}" "$SSH_TARGET" \
-              "rm -rf -- ${STAGING_Q:?}/* && tar -xf - -C ${STAGING_Q}"
+            echo "Remote CVM has no rsync; using parallel scp transfers."
+          fi
+
+          upload_one_file() {
+            local local_file="$1"
+            local file_name
+            file_name="$(basename "$local_file")"
+            local size_bytes size_mb start_ts end_ts elapsed rate_kbs
+            size_bytes="$(stat -c%s "$local_file")"
+            size_mb="$(awk -v b="$size_bytes" 'BEGIN { printf "%.1f", b / 1048576 }')"
+            local expected_sha
+            expected_sha="$(sha256sum "$local_file" | awk '{print $1}')"
+
+            local remote_sha=""
+            remote_sha="$(ssh "${SSH_OPTS[@]}" "$SSH_TARGET" bash -s -- "${STAGING_DIR}/${file_name}" <<'REMOTE_HASH' || true
+          target="$1"
+          if [ -f "$target" ]; then
+            sha256sum "$target" | awk '{print $1}'
+          fi
+          REMOTE_HASH
+            )"
+            if [ "$remote_sha" = "$expected_sha" ]; then
+              echo "[SKIP] ${file_name} (${size_mb} MB) already verified in staging."
+              return 0
+            fi
+
+            start_ts="$(date +%s)"
+            echo "[START] Uploading ${file_name} (${size_mb} MB)..."
+            for attempt in 1 2 3; do
+              if [ "$HAS_RSYNC" -eq 1 ]; then
+                RSYNC_FLAGS=(-a --partial --timeout=120)
+                if [ "$attempt" -lt 3 ]; then
+                  RSYNC_FLAGS+=(--append-verify)
+                fi
+                if rsync "${RSYNC_FLAGS[@]}" \
+                  -e "ssh ${SSH_OPTS[*]}" \
+                  "$local_file" "${SSH_TARGET}:${STAGING_DIR}/${file_name}"; then
+                  end_ts="$(date +%s)"
+                  elapsed=$(( end_ts - start_ts ))
+                  [ "$elapsed" -lt 1 ] && elapsed=1
+                  rate_kbs="$(awk -v b="$size_bytes" -v s="$elapsed" 'BEGIN { printf "%.0f", (b / 1024) / s }')"
+                  echo "[DONE] ${file_name} (${size_mb} MB) in ${elapsed}s (~${rate_kbs} KB/s)"
+                  return 0
+                fi
+              else
+                if scp "${SCP_OPTS[@]}" "$local_file" "${SSH_TARGET}:${STAGING_DIR}/${file_name}"; then
+                  end_ts="$(date +%s)"
+                  elapsed=$(( end_ts - start_ts ))
+                  [ "$elapsed" -lt 1 ] && elapsed=1
+                  rate_kbs="$(awk -v b="$size_bytes" -v s="$elapsed" 'BEGIN { printf "%.0f", (b / 1024) / s }')"
+                  echo "[DONE] ${file_name} (${size_mb} MB) in ${elapsed}s (~${rate_kbs} KB/s)"
+                  return 0
+                fi
+              fi
+              echo "::warning::Attempt ${attempt}/3 failed for ${file_name}; retrying in 5s..."
+              sleep 5
+            done
+            echo "::error::Failed to upload ${file_name} after 3 attempts."
+            return 1
+          }
+
+          # Upload small metadata & installer files first.
+          for small_file in .reins-dist/latest.json .reins-dist/SHA256SUMS.txt .reins-dist/install.sh .reins-dist/install.ps1; do
+            [ -f "$small_file" ] && upload_one_file "$small_file"
+          done
+
+          # Upload large platform archives in parallel (3 concurrent SSH streams) to maximize trans-Pacific throughput.
+          PIDS=()
+          NAMES=()
+          for archive_file in .reins-dist/*.tar.gz .reins-dist/*.zip; do
+            [ -f "$archive_file" ] || continue
+            upload_one_file "$archive_file" &
+            PIDS+=("$!")
+            NAMES+=("$(basename "$archive_file")")
+          done
+
+          FAILED=0
+          for i in "${!PIDS[@]}"; do
+            if ! wait "${PIDS[$i]}"; then
+              echo "::error::Parallel upload failed for ${NAMES[$i]}"
+              FAILED=1
+            fi
+          done
+          if [ "$FAILED" -ne 0 ]; then
+            exit 1
           fi
 
           ssh "${SSH_OPTS[@]}" "$SSH_TARGET" bash -s -- "$REMOTE_DIR" "$RELEASE_TAG" "$PRERELEASE" "$KEEP_RELEASES" <<'REMOTE_ACTIVATE'
