@@ -32,6 +32,7 @@ import { SubmitMachine } from './machine.ts'
 import { resolveDraftInput, snapshotDraft } from '../draft.ts'
 import { DraftEditorRuntime } from './editor/runtime.ts'
 import type { EditorProjection } from './editor/projection.ts'
+import type { PromptHistoryStore } from './prompt-history.ts'
 
 /** Popup face the shell needs (dismissal only; typed structurally to avoid a value import). */
 export interface PopupDismissFace {
@@ -58,6 +59,8 @@ export interface SessionInputDeps {
   inbox?: ObservableSnapshot<InboxState | undefined> | undefined
   /** Loaded Session event window whose human prompts the arrow keys recall; absent = no recall. */
   events?: SessionEventSource | undefined
+  /** Cross-session persisted prompt history store; absent = session-only recall. */
+  promptHistory?: PromptHistoryStore | undefined
   /**
    * Steer every still-pending queued message into the running turn, in FIFO
    * order (the empty-draft accelerated-Enter gesture); absent = unsupported.
@@ -162,6 +165,36 @@ function loadedPrompts(entries: readonly SessionEventLikeEntry[]): readonly Load
   return prompts
 }
 
+interface MergedPromptEntry {
+  readonly text: string
+  readonly oldest?: SessionSeq
+  readonly newest?: SessionSeq
+}
+
+function mergeRecallPrompts(
+  globalEntries: readonly string[],
+  sessionPrompts: readonly LoadedPrompt[],
+): readonly MergedPromptEntry[] {
+  if (globalEntries.length === 0) return sessionPrompts
+  const sessionByText = new Map<string, LoadedPrompt>()
+  for (const prompt of sessionPrompts) {
+    if (!sessionByText.has(prompt.text)) sessionByText.set(prompt.text, prompt)
+  }
+  const merged: MergedPromptEntry[] = []
+  const includedTexts = new Set<string>()
+  for (const text of globalEntries) {
+    if (text.trim() === '' || merged.at(-1)?.text === text) continue
+    const match = sessionByText.get(text)
+    merged.push(match === undefined ? { text } : { text, oldest: match.oldest, newest: match.newest })
+    includedTexts.add(text)
+  }
+  for (const prompt of sessionPrompts) {
+    if (includedTexts.has(prompt.text) || merged.at(-1)?.text === prompt.text) continue
+    merged.push(prompt)
+  }
+  return merged
+}
+
 /** Unavailable catalogs contain no named text references. */
 const EMPTY_LEXICON: ReadonlyMap<'/' | '@', readonly string[]> = new Map()
 
@@ -218,13 +251,17 @@ export class SessionInputShell implements SessionInput {
   private filePicker: Parameters<ComposerKeyboard['bindFilePicker']>[0] | undefined
   private readonly unsubscribeInbox: (() => void) | undefined
   /**
-   * The log seq of the recalled prompt the draft shows and the draft revision
-   * that showed it. Neighbours are looked up by seq in the current window on
-   * every arrow, so prompts appended or loaded while browsing do not shift
-   * the position. Any later content change, including an undo, leaves the
-   * revisions unequal and ends browsing.
+   * Active prompt-history browsing cursor and stashed pre-browse draft.
+   * Any later content change (typing, paste, programmatic setDraft, or undo)
+   * advances `this.rev`, immediately invalidating this cursor and ending browsing.
    */
-  private recallPosition: { readonly seq: SessionSeq; readonly rev: number } | undefined
+  private recallState: {
+    readonly index: number
+    readonly text: string
+    readonly rev: number
+    readonly seq?: SessionSeq
+    readonly stashedDraft: DraftSnapshot
+  } | undefined
 
   constructor(private readonly deps: SessionInputDeps) {
     this.draftEditor = new DraftEditorRuntime({
@@ -271,7 +308,7 @@ export class SessionInputShell implements SessionInput {
    */
   setDraft(text: DraftInput): void {
     const draft = resolveDraftInput(text)
-    this.recallPosition = undefined
+    this.recallState = undefined
     this.cancelCommandRestore()
     if (draft.references.length === 0 && (draft.quotes?.length ?? 0) === 0) this.draftEditor.setDraft(draft.text)
     else this.draftEditor.restoreDraft(draft.text, draft.references, draft.quotes, { remove: this.deps.quoteRemoveLabel?.() ?? '' })
@@ -534,31 +571,84 @@ export class SessionInputShell implements SessionInput {
   }
 
   /**
-   * Step through the human prompts in the loaded Session history as plain
-   * text. Browsing starts from an empty draft and continues only while the
-   * draft is the unedited prompt it last showed. Inside an editor update (a
-   * key command), the replacement runs in a microtask after that update.
+   * Whether the draft currently holds an unedited prompt recalled by `recallHistory`.
+   * @returns true while actively stepping through recalled prompts.
+   */
+  isRecallingHistory(): boolean {
+    return !this.disposed && this.recallState !== undefined && this.recallState.rev === this.rev
+  }
+
+  /**
+   * Step through recalled prompts (merging cross-session persisted history with
+   * the loaded Session history). Starting from a non-empty draft stashes that
+   * draft and restores it when stepping newer past the newest entry. Inside an
+   * editor update (a key command), the replacement runs in a microtask after
+   * that update.
    * @param direction - history direction.
-   * @returns whether an adjacent prompt exists and the replacement is scheduled.
+   * @returns whether an adjacent prompt (or stashed draft) exists and the replacement is scheduled.
    */
   recallHistory(direction: 'older' | 'newer'): boolean {
     const phase = this.core.state.phase
     if (this.disposed || (phase !== 'plain' && phase !== 'claimed')) return false
-    const prompts = loadedPrompts(this.deps.events?.getSnapshot().entries ?? [])
-    // -1 is the empty draft before the newest prompt.
+    const globalEntries = this.deps.promptHistory?.entries() ?? []
+    const sessionPrompts = loadedPrompts(this.deps.events?.getSnapshot().entries ?? [])
+    const prompts = mergeRecallPrompts(globalEntries, sessionPrompts)
+    const active = this.recallState?.rev === this.rev ? this.recallState : undefined
+
     let index = -1
-    const position = this.recallPosition?.rev === this.rev ? this.recallPosition : undefined
-    if (position !== undefined) index = prompts.findIndex(prompt => prompt.oldest <= position.seq && position.seq <= prompt.newest)
-    else if (this.projection.clipboardText !== '') return false
-    if (position !== undefined && index < 0) return false
+    let stashedDraft: DraftSnapshot
+    if (active !== undefined) {
+      stashedDraft = active.stashedDraft
+      const activeSeq = active.seq
+      if (activeSeq !== undefined) {
+        index = prompts.findIndex(prompt =>
+          prompt.oldest !== undefined && prompt.newest !== undefined
+          && prompt.oldest <= activeSeq && activeSeq <= prompt.newest)
+        if (index < 0 && globalEntries.length > 0) {
+          index = prompts[active.index]?.text === active.text
+            ? active.index
+            : prompts.findIndex(prompt => prompt.text === active.text)
+        }
+      } else {
+        index = prompts[active.index]?.text === active.text
+          ? active.index
+          : prompts.findIndex(prompt => prompt.text === active.text)
+      }
+      if (index < 0) return false
+    } else {
+      if (direction === 'newer') return false
+      stashedDraft = this.draftSnapshot
+    }
+
     index += direction === 'older' ? 1 : -1
     if (index < -1 || index >= prompts.length) return false
     const target = index < 0 ? undefined : prompts[index]
+    const restoreDraft = target === undefined ? stashedDraft : undefined
     this.draftEditor.afterUpdate(() => {
       // An undoable edit: undo returns to the draft shown before the step.
       this.cancelCommandRestore()
-      this.draftEditor.setDraft(target?.text ?? '', true)
-      this.recallPosition = target === undefined ? undefined : { seq: target.newest, rev: this.rev }
+      if (target === undefined) {
+        if (
+          restoreDraft === undefined
+          || (restoreDraft.references.length === 0
+            && restoreDraft.command === undefined
+            && (restoreDraft.quotes?.length ?? 0) === 0)
+        ) {
+          this.draftEditor.setDraft(restoreDraft?.text ?? '', true)
+        } else {
+          this.setDraft(restoreDraft)
+        }
+        this.recallState = undefined
+        return
+      }
+      this.draftEditor.setDraft(target.text, true)
+      this.recallState = {
+        index,
+        text: target.text,
+        rev: this.rev,
+        ...(target.newest !== undefined ? { seq: target.newest } : {}),
+        stashedDraft,
+      }
     })
     return true
   }
@@ -874,6 +964,9 @@ export class SessionInputShell implements SessionInput {
 
   private applySinkOutcome(attempt: SubmitAttempt, outcome: SubmitOutcome): void {
     const accepted = outcome.kind === 'success'
+    if (accepted) {
+      this.deps.promptHistory?.record(attempt.draftSnapshot)
+    }
     if (accepted && attempt.attachmentIds.length > 0) {
       const sent = new Set(attempt.attachmentIds)
       this.attachmentIds = this.attachmentIds.filter(id => !sent.has(id))
@@ -928,6 +1021,9 @@ export class SessionInputShell implements SessionInput {
       .then(
         (outcome) => {
           if (outcome === undefined || this.dead(attempt)) return
+          if (outcome.kind === 'success') {
+            this.deps.promptHistory?.record(attempt.draftSnapshot)
+          }
           if (outcome.kind === 'success' && attachmentIds.length > 0) {
             const submitted = new Set(attachmentIds)
             this.attachmentIds = this.attachmentIds.filter(id => !submitted.has(id))

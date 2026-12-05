@@ -38,6 +38,8 @@ export interface ComposerKeymapHandlers {
   dismissPopup(): void
   /** Replace the draft with an adjacent recalled prompt when recall applies; true = the arrow is consumed. */
   recallHistory(direction: 'older' | 'newer'): boolean
+  /** Whether the draft currently displays an unedited prompt recalled from history. */
+  isRecallingHistory?: () => boolean
   /** Whether Enter may submit right now (locked/busy states refuse). */
   canSubmit(): boolean
   /** Plain Enter submits; exactly Ctrl+Enter or Cmd+Enter selects accelerated delivery. */
@@ -91,18 +93,79 @@ function domCaretTouches(element: HTMLElement, backward: boolean): boolean {
 }
 
 /**
- * Whether the collapsed browser caret sits at the end of the draft. Must run
- * inside an editor update. The DOM selection is mapped directly because
- * Lexical's own selection lags a native caret move until the next
- * selectionchange.
+ * Check visual line boundary using browser Range rects when layout metrics exist
+ * (returns `true` in headless/JSDOM environments where client rects have zero height,
+ * falling back to the logical newline check).
  */
-function $caretAtDraftEnd(editor: LexicalEditor): boolean {
-  const domSelection = editor.getRootElement()?.ownerDocument.getSelection() ?? null
-  if (domSelection === null || domSelection.rangeCount === 0 || !domSelection.isCollapsed) return false
+function caretOnVisualBoundary(
+  root: HTMLElement,
+  domSelection: Selection,
+  edge: 'first' | 'last',
+): boolean {
+  if (domSelection.rangeCount === 0) return false
+  const range = domSelection.getRangeAt(0)
+  if (typeof range.getClientRects !== 'function') return true
+  const caretRects = range.getClientRects()
+  const caretRect = caretRects.item(0)
+  if (caretRect === null || caretRect.height <= 0) return true
+  const fullRange = root.ownerDocument.createRange()
+  if (typeof fullRange.getClientRects !== 'function') return true
+  fullRange.selectNodeContents(root)
+  const contentRects = fullRange.getClientRects()
+  let boundaryY: number | undefined
+  for (let i = 0; i < contentRects.length; i += 1) {
+    const rect = contentRects.item(i)
+    if (rect === null || rect.height <= 0) continue
+    if (edge === 'first') {
+      if (boundaryY === undefined || rect.top < boundaryY) boundaryY = rect.top
+    } else {
+      if (boundaryY === undefined || rect.bottom > boundaryY) boundaryY = rect.bottom
+    }
+  }
+  if (boundaryY === undefined) return true
+  const tolerance = Math.max(4, caretRect.height * 0.5)
+  return edge === 'first'
+    ? Math.abs(caretRect.top - boundaryY) <= tolerance
+    : Math.abs(caretRect.bottom - boundaryY) <= tolerance
+}
+
+/**
+ * Whether an unmodified Up or Down arrow may step through prompt history from
+ * the current collapsed DOM caret. Must run inside an editor update.
+ *
+ * - Empty drafts always allow recall.
+ * - While actively stepping through recalled prompts (`isRecalling`), a caret
+ *   at the draft end or start steps immediately even for multi-line entries.
+ * - Otherwise, `ArrowUp` triggers only on the first line and `ArrowDown` only
+ *   on the last line, preserving native intra-draft vertical caret movement.
+ */
+function $canRecallOnArrow(
+  editor: LexicalEditor,
+  key: 'up' | 'down',
+  isRecalling: boolean,
+): boolean {
+  const root = editor.getRootElement()
+  const domSelection = root?.ownerDocument.getSelection() ?? null
+  if (root === null || domSelection === null || domSelection.rangeCount === 0 || !domSelection.isCollapsed) {
+    return false
+  }
+  const focusNode = domSelection.focusNode
+  if (focusNode === null || !root.contains(focusNode)) return false
   const point = $createRangeSelectionFromDom(domSelection, editor)?.focus
   if (point === undefined) return false
   const layout = $composerLayout()
-  return $detectOffsetOfPoint(layout, point) === layout.detectLength
+  if (layout.detectLength === 0) return true
+  const offset = $detectOffsetOfPoint(layout, point)
+  if (offset === null) return false
+  if (isRecalling && (offset === layout.detectLength || offset === 0)) return true
+  if (key === 'up') {
+    if (offset === 0) return true
+    if (layout.detectText.slice(0, offset).includes('\n')) return false
+    return caretOnVisualBoundary(root, domSelection, 'first')
+  }
+  if (offset === layout.detectLength) return true
+  if (layout.detectText.slice(offset).includes('\n')) return false
+  return caretOnVisualBoundary(root, domSelection, 'last')
 }
 
 /** Find an atomic quote immediately beside both editor and browser carets. */
@@ -248,13 +311,14 @@ export function registerComposerKeymap(editor: LexicalEditor, handlers: Composer
     return false
   }
 
-  // An unmodified arrow the menu passes may recall prompts only with
-  // the caret at the draft end; the handler decides whether recall applies.
+  // An unmodified arrow the menu passes may recall prompts from the top/bottom
+  // boundary (or continuously at draft end while stepping through recalled entries).
   const history = (key: 'up' | 'down') => (event: KeyboardEvent): boolean => {
     if (arrow(key)(event)) return true
     if (isComposingEvent(event, recentlyComposing)
       || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return false
-    if (!$caretAtDraftEnd(editor)) return false
+    const isRecalling = handlers.isRecallingHistory?.() === true
+    if (!$canRecallOnArrow(editor, key, isRecalling)) return false
     if (!handlers.recallHistory(key === 'up' ? 'older' : 'newer')) return false
     event.preventDefault()
     return true

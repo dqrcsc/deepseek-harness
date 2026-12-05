@@ -18,6 +18,7 @@ import type { CommandClaim, InputTriggerController, SubmitOutcome } from '../src
 import { registerComposerKeymap } from '../src/client/input/editor/keymap.ts'
 import { installDraftKeymap } from '../src/client/input/editor/view-binding.ts'
 import { SessionInputShell, type SessionInputDeps } from '../src/client/input/facade.ts'
+import { BrowserPromptHistoryStore } from '../src/client/input/prompt-history.ts'
 
 /** A loaded event window; `prompt` appends one durable user message, newest last. */
 function history() {
@@ -94,23 +95,63 @@ describe('loaded prompt recall', () => {
     expect(withPrompts().shell.recallHistory('older')).toBe(false)
   })
 
-  it('never replaces typed text', () => {
-    const { shell } = withPrompts('sent')
-    shell.setDraft('typed')
-    expect(shell.recallHistory('older')).toBe(false)
-    expect(shell.snapshot.draft).toBe('typed')
+  it('stashes typed text on older recall and restores it when stepping back newer', () => {
+    const { shell } = withPrompts('first', 'second')
+    shell.setDraft('typed draft')
+    expect(shell.recallHistory('newer')).toBe(false)
+    expect(shell.recallHistory('older')).toBe(true)
+    expect(shell.snapshot.draft).toBe('second')
+    expect(shell.isRecallingHistory()).toBe(true)
+    expect(shell.recallHistory('older')).toBe(true)
+    expect(shell.snapshot.draft).toBe('first')
+    expect(shell.recallHistory('newer')).toBe(true)
+    expect(shell.snapshot.draft).toBe('second')
+    expect(shell.recallHistory('newer')).toBe(true)
+    expect(shell.snapshot.draft).toBe('typed draft')
+    expect(shell.isRecallingHistory()).toBe(false)
+    expect(shell.recallHistory('newer')).toBe(false)
   })
 
-  it('ends browsing once a recalled prompt is edited', () => {
+  it('ends browsing once a recalled prompt is edited and stashes the edited draft on next older step', () => {
     const { shell } = withPrompts('first', 'second')
     expect(shell.recallHistory('older')).toBe(true)
     shell.paste(' edited')
-    expect(shell.recallHistory('older')).toBe(false)
+    expect(shell.isRecallingHistory()).toBe(false)
     expect(shell.recallHistory('newer')).toBe(false)
     expect(shell.snapshot.draft).toBe('second edited')
-    shell.setDraft('')
     expect(shell.recallHistory('older')).toBe(true)
     expect(shell.snapshot.draft).toBe('second')
+    expect(shell.recallHistory('newer')).toBe(true)
+    expect(shell.snapshot.draft).toBe('second edited')
+  })
+
+  it('recalls cross-session prompts in a blank session and records submitted prompts persistently', async () => {
+    const backing = new Map<string, string>()
+    const fakeStorage = {
+      getItem: (key: string) => backing.get(key) ?? null,
+      setItem: (key: string, value: string) => { backing.set(key, value) },
+    }
+    const storeA = new BrowserPromptHistoryStore({ storage: fakeStorage, key: 'test.history' })
+    const sessionA = makeShell({ promptHistory: storeA })
+    sessionA.setDraft('first across sessions')
+    sessionA.submit()
+    await setImmediate()
+    sessionA.setDraft('second across sessions')
+    sessionA.submit()
+    await setImmediate()
+
+    // A brand-new blank session with no loaded events immediately recalls previous inputs.
+    const storeB = new BrowserPromptHistoryStore({ storage: fakeStorage, key: 'test.history' })
+    const blankSession = makeShell({ promptHistory: storeB })
+    expect(blankSession.recallHistory('older')).toBe(true)
+    expect(blankSession.snapshot.draft).toBe('second across sessions')
+    expect(blankSession.recallHistory('older')).toBe(true)
+    expect(blankSession.snapshot.draft).toBe('first across sessions')
+    expect(blankSession.recallHistory('older')).toBe(false)
+    expect(blankSession.recallHistory('newer')).toBe(true)
+    expect(blankSession.snapshot.draft).toBe('second across sessions')
+    expect(blankSession.recallHistory('newer')).toBe(true)
+    expect(blankSession.snapshot.draft).toBe('')
   })
 
   it('ends browsing when the draft is replaced programmatically', () => {
@@ -287,9 +328,10 @@ describe('history arrow routing', () => {
     editor.setRootElement(root)
     onTestFinished(registerPlainText(editor))
     const recallHistory = vi.fn<(direction: 'older' | 'newer') => boolean>(() => true)
+    const isRecallingHistory = vi.fn<() => boolean>(() => false)
     const arbitrate = vi.fn((): 'consumed' | 'pass' => 'pass')
     onTestFinished(registerComposerKeymap(editor, {
-      arbitrate, space: () => false, dismissPopup: () => {}, recallHistory,
+      arbitrate, space: () => false, dismissPopup: () => {}, recallHistory, isRecallingHistory,
       canSubmit: () => true, submit: () => {}, intakeFiles: () => {}, pasteText: () => {},
     }))
     editor.update(() => {
@@ -312,7 +354,7 @@ describe('history arrow routing', () => {
     }
     const key = (name: 'ArrowUp' | 'ArrowDown', init: KeyboardEventInit = {}): boolean =>
       fireEvent.keyDown(root, { key: name, ...init })
-    return { root, recallHistory, arbitrate, caret, key }
+    return { root, recallHistory, isRecallingHistory, arbitrate, caret, key }
   }
 
   it('recalls on unmodified arrows the menu passes and consumes the key', () => {
@@ -343,32 +385,46 @@ describe('history arrow routing', () => {
     expect(b.recallHistory).not.toHaveBeenCalled()
   })
 
-  it('recalls only with a collapsed caret at the draft end', () => {
+  it('recalls on first line for ArrowUp, last line for ArrowDown, and continuously at draft end while stepping', () => {
     const b = bench('top', '', 'bottom')
+    // Line 0 (first line): ArrowUp triggers recall; ArrowDown stays native.
     b.caret(0, 0, 0)
-    expect(b.key('ArrowUp')).toBe(true)
-    b.caret(1)
+    expect(b.key('ArrowUp')).toBe(false)
     expect(b.key('ArrowDown')).toBe(true)
+    // Middle line: neither ArrowUp nor ArrowDown triggers recall.
+    b.caret(1)
+    expect(b.key('ArrowUp')).toBe(true)
+    expect(b.key('ArrowDown')).toBe(true)
+    // Last line, not browsing: ArrowUp stays native; ArrowDown triggers recall; non-collapsed selection does not recall.
     b.caret(2, 3, 0)
     expect(b.key('ArrowUp')).toBe(true)
+    expect(b.key('ArrowDown')).toBe(false)
     b.caret(2, 0, 0)
     window.getSelection()?.extend(window.getSelection()?.anchorNode ?? b.root, 6)
     expect(b.key('ArrowUp')).toBe(true)
-    expect(b.recallHistory).not.toHaveBeenCalled()
+    expect(b.key('ArrowDown')).toBe(true)
+    // Draft end while actively browsing multi-line recalled prompt: BOTH ArrowUp and ArrowDown step immediately.
+    b.isRecallingHistory.mockReturnValue(true)
     b.caret(2, 6, 0)
     expect(b.key('ArrowUp')).toBe(false)
     expect(b.key('ArrowDown')).toBe(false)
-    expect(b.recallHistory).toHaveBeenCalledTimes(2)
+    expect(b.recallHistory).toHaveBeenCalledTimes(4)
   })
 
-  it('treats the end after typed line breaks as the draft end', () => {
+  it('handles typed line breaks cleanly for both editing and continuous multi-line history stepping', () => {
     const b = bench('a\n\nb')
     // Children: text a, <br>, <br>, text b.
+    // Middle blank line stays native.
     b.caret(0, 2)
     expect(b.key('ArrowUp')).toBe(true)
+    // First line triggers ArrowUp recall.
+    b.caret(0, 1, 0)
+    expect(b.key('ArrowUp')).toBe(false)
+    // End of last line triggers ArrowUp immediately while actively browsing history.
+    b.isRecallingHistory.mockReturnValue(true)
     b.caret(0, 1, 3)
     expect(b.key('ArrowUp')).toBe(false)
-    expect(b.recallHistory).toHaveBeenCalledOnce()
+    expect(b.recallHistory).toHaveBeenCalledTimes(2)
   })
 
   it('treats an empty draft as at its end and a missing or outside selection as not', () => {

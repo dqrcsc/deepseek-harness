@@ -141,6 +141,7 @@ export function installDraftKeymap(
       if (gate.current.machineBusy || gate.current.locked) return false
       return keyboard.recallHistory(direction)
     },
+    isRecallingHistory: () => !gate.current.machineBusy && !gate.current.locked && keyboard.isRecallingHistory(),
     canSubmit: () => !gate.current.locked && !gate.current.machineBusy,
     submit: (accelerated) => {
       const g = gate.current
