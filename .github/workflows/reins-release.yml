@@ -405,7 +405,8 @@ jobs:
           SSH_TARGET="${SSH_USER}@${SSH_HOST}"
           STAGING_DIR="${REMOTE_DIR}/releases/download/.staging-${RELEASE_TAG}"
 
-          ssh "${SSH_OPTS[@]}" "$SSH_TARGET" bash -s -- "$REMOTE_DIR" "$STAGING_DIR" <<'REMOTE_PREP'
+          ssh "${SSH_OPTS[@]}" "$SSH_TARGET" \
+            "bash -s -- $(printf '%q ' "$REMOTE_DIR" "$STAGING_DIR")" <<'REMOTE_PREP'
           set -euo pipefail
           REMOTE_DIR="$1"
           STAGING_DIR="$2"
@@ -423,15 +424,17 @@ jobs:
             "${SSH_TARGET}:${STAGING_DIR}/"
 
           echo "Pulling release archives directly on CVM via HTTPS (443)..."
-          ssh "${SSH_OPTS[@]}" "$SSH_TARGET" bash -s -- \
-            "$REMOTE_DIR" "$GH_REPO" "$RELEASE_TAG" "$PRERELEASE" "$KEEP_RELEASES" "$PULL_PREFIX" <<'REMOTE_PULL_AND_ACTIVATE'
+          ssh "${SSH_OPTS[@]}" "$SSH_TARGET" \
+            "bash -s -- $(printf '%q ' "$REMOTE_DIR" "$GH_REPO" "$RELEASE_TAG" "$PRERELEASE" "$KEEP_RELEASES" "$PULL_PREFIX")" \
+            <<'REMOTE_PULL_AND_ACTIVATE'
           set -euo pipefail
           REMOTE_DIR="$1"
           GH_REPO="$2"
           RELEASE_TAG="$3"
           PRERELEASE="$4"
           KEEP_RELEASES="$5"
-          PULL_PREFIX="${6%/}"
+          PULL_PREFIX="${6:-}"
+          PULL_PREFIX="${PULL_PREFIX%/}"
 
           DOWNLOAD_DIR="${REMOTE_DIR}/releases/download"
           LATEST_DIR="${REMOTE_DIR}/releases/latest"
