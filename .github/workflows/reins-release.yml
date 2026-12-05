@@ -21,6 +21,11 @@ on:
         type: boolean
         required: false
         default: false
+      pull_prefix:
+        description: Optional HTTPS acceleration prefix for CVM pull (e.g. https://mirror.example.com or https://mirror.example.com/{url}); leave empty to pull directly from GitHub or use REINS_MIRROR_PULL_PREFIX.
+        type: string
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -294,18 +299,18 @@ jobs:
     needs: [plan, publish]
     name: sync Tencent Cloud CVM mirror (${{ needs.plan.outputs.release_tag }})
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 45
     permissions:
       contents: read
     steps:
-      - name: Download release bundle from workflow artifact
+      - name: Download release metadata from workflow artifact
         if: needs.plan.outputs.sync_only != 'true'
         uses: actions/download-artifact@v8.0.1
         with:
           name: reins-release-bundle
           path: .reins-dist
 
-      - name: Download release bundle from published GitHub Release
+      - name: Download release metadata from published GitHub Release
         if: needs.plan.outputs.sync_only == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -314,19 +319,30 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p .reins-dist
-          gh release download "$RELEASE_TAG" --repo "$GH_REPO" --dir .reins-dist --clobber
+          gh release download "$RELEASE_TAG" --repo "$GH_REPO" --dir .reins-dist --clobber \
+            -p 'latest.json' \
+            -p 'SHA256SUMS.txt' \
+            -p 'install.sh' \
+            -p 'install.ps1'
 
-      - name: Verify release bundle hashes before mirror sync
-        run: cd .reins-dist && sha256sum -c SHA256SUMS.txt
+      - name: Verify authoritative metadata files exist
+        run: |
+          set -euo pipefail
+          for f in latest.json SHA256SUMS.txt install.sh install.ps1; do
+            test -s ".reins-dist/${f}"
+          done
+          cat .reins-dist/SHA256SUMS.txt
 
-      - name: Sync release bundle to Tencent Cloud CVM static mirror (parallel resumable)
+      - name: Sync release bundle on Tencent Cloud CVM via HTTPS pull
         env:
+          GH_REPO: ${{ github.repository }}
           SSH_HOST: ${{ secrets.REINS_MIRROR_SSH_HOST }}
           SSH_USER: ${{ secrets.REINS_MIRROR_SSH_USER }}
           SSH_KEY: ${{ secrets.REINS_MIRROR_SSH_KEY }}
           SSH_PORT: ${{ secrets.REINS_MIRROR_SSH_PORT || vars.REINS_MIRROR_SSH_PORT || '22' }}
           REMOTE_DIR: ${{ secrets.REINS_MIRROR_REMOTE_DIR || vars.REINS_MIRROR_REMOTE_DIR || '/var/www/reins' }}
           KEEP_RELEASES: ${{ vars.REINS_MIRROR_KEEP_RELEASES || '3' }}
+          PULL_PREFIX: ${{ inputs.pull_prefix || secrets.REINS_MIRROR_PULL_PREFIX || vars.REINS_MIRROR_PULL_PREFIX || '' }}
           RELEASE_TAG: ${{ needs.plan.outputs.release_tag }}
           PRERELEASE: ${{ needs.plan.outputs.prerelease }}
         run: |
@@ -394,111 +410,168 @@ jobs:
           REMOTE_DIR="$1"
           STAGING_DIR="$2"
           mkdir -p "${REMOTE_DIR}/releases/download" "${REMOTE_DIR}/releases/latest" "$STAGING_DIR"
+          # Clean up any stale rsync temp files left behind by interrupted push attempts.
+          find "$STAGING_DIR" -maxdepth 1 -type f -name '.*.??????' -delete 2>/dev/null || true
           REMOTE_PREP
 
-          HAS_RSYNC=0
-          if ssh "${SSH_OPTS[@]}" "$SSH_TARGET" command -v rsync >/dev/null 2>&1; then
-            HAS_RSYNC=1
-            echo "Remote CVM supports rsync; using parallel resumable rsync transfers."
-          else
-            echo "Remote CVM has no rsync; using parallel scp transfers."
-          fi
+          echo "Uploading authoritative metadata files (<30 KB) to CVM staging..."
+          scp "${SCP_OPTS[@]}" \
+            .reins-dist/latest.json \
+            .reins-dist/SHA256SUMS.txt \
+            .reins-dist/install.sh \
+            .reins-dist/install.ps1 \
+            "${SSH_TARGET}:${STAGING_DIR}/"
 
-          upload_one_file() {
-            local local_file="$1"
-            local file_name
-            file_name="$(basename "$local_file")"
-            local size_bytes size_mb start_ts end_ts elapsed rate_kbs
-            size_bytes="$(stat -c%s "$local_file")"
-            size_mb="$(awk -v b="$size_bytes" 'BEGIN { printf "%.1f", b / 1048576 }')"
-            local expected_sha
-            expected_sha="$(sha256sum "$local_file" | awk '{print $1}')"
-
-            local remote_sha=""
-            remote_sha="$(ssh "${SSH_OPTS[@]}" "$SSH_TARGET" bash -s -- "${STAGING_DIR}/${file_name}" <<'REMOTE_HASH' || true
-          target="$1"
-          if [ -f "$target" ]; then
-            sha256sum "$target" | awk '{print $1}'
-          fi
-          REMOTE_HASH
-            )"
-            if [ "$remote_sha" = "$expected_sha" ]; then
-              echo "[SKIP] ${file_name} (${size_mb} MB) already verified in staging."
-              return 0
-            fi
-
-            start_ts="$(date +%s)"
-            echo "[START] Uploading ${file_name} (${size_mb} MB)..."
-            for attempt in 1 2 3; do
-              if [ "$HAS_RSYNC" -eq 1 ]; then
-                RSYNC_FLAGS=(-a --partial --timeout=120)
-                if [ "$attempt" -lt 3 ]; then
-                  RSYNC_FLAGS+=(--append-verify)
-                fi
-                if rsync "${RSYNC_FLAGS[@]}" \
-                  -e "ssh ${SSH_OPTS[*]}" \
-                  "$local_file" "${SSH_TARGET}:${STAGING_DIR}/${file_name}"; then
-                  end_ts="$(date +%s)"
-                  elapsed=$(( end_ts - start_ts ))
-                  [ "$elapsed" -lt 1 ] && elapsed=1
-                  rate_kbs="$(awk -v b="$size_bytes" -v s="$elapsed" 'BEGIN { printf "%.0f", (b / 1024) / s }')"
-                  echo "[DONE] ${file_name} (${size_mb} MB) in ${elapsed}s (~${rate_kbs} KB/s)"
-                  return 0
-                fi
-              else
-                if scp "${SCP_OPTS[@]}" "$local_file" "${SSH_TARGET}:${STAGING_DIR}/${file_name}"; then
-                  end_ts="$(date +%s)"
-                  elapsed=$(( end_ts - start_ts ))
-                  [ "$elapsed" -lt 1 ] && elapsed=1
-                  rate_kbs="$(awk -v b="$size_bytes" -v s="$elapsed" 'BEGIN { printf "%.0f", (b / 1024) / s }')"
-                  echo "[DONE] ${file_name} (${size_mb} MB) in ${elapsed}s (~${rate_kbs} KB/s)"
-                  return 0
-                fi
-              fi
-              echo "::warning::Attempt ${attempt}/3 failed for ${file_name}; retrying in 5s..."
-              sleep 5
-            done
-            echo "::error::Failed to upload ${file_name} after 3 attempts."
-            return 1
-          }
-
-          # Upload small metadata & installer files first.
-          for small_file in .reins-dist/latest.json .reins-dist/SHA256SUMS.txt .reins-dist/install.sh .reins-dist/install.ps1; do
-            [ -f "$small_file" ] && upload_one_file "$small_file"
-          done
-
-          # Upload large platform archives in parallel (3 concurrent SSH streams) to maximize trans-Pacific throughput.
-          PIDS=()
-          NAMES=()
-          for archive_file in .reins-dist/*.tar.gz .reins-dist/*.zip; do
-            [ -f "$archive_file" ] || continue
-            upload_one_file "$archive_file" &
-            PIDS+=("$!")
-            NAMES+=("$(basename "$archive_file")")
-          done
-
-          FAILED=0
-          for i in "${!PIDS[@]}"; do
-            if ! wait "${PIDS[$i]}"; then
-              echo "::error::Parallel upload failed for ${NAMES[$i]}"
-              FAILED=1
-            fi
-          done
-          if [ "$FAILED" -ne 0 ]; then
-            exit 1
-          fi
-
-          ssh "${SSH_OPTS[@]}" "$SSH_TARGET" bash -s -- "$REMOTE_DIR" "$RELEASE_TAG" "$PRERELEASE" "$KEEP_RELEASES" <<'REMOTE_ACTIVATE'
+          echo "Pulling release archives directly on CVM via HTTPS (443)..."
+          ssh "${SSH_OPTS[@]}" "$SSH_TARGET" bash -s -- \
+            "$REMOTE_DIR" "$GH_REPO" "$RELEASE_TAG" "$PRERELEASE" "$KEEP_RELEASES" "$PULL_PREFIX" <<'REMOTE_PULL_AND_ACTIVATE'
           set -euo pipefail
           REMOTE_DIR="$1"
-          RELEASE_TAG="$2"
-          PRERELEASE="$3"
-          KEEP_RELEASES="$4"
+          GH_REPO="$2"
+          RELEASE_TAG="$3"
+          PRERELEASE="$4"
+          KEEP_RELEASES="$5"
+          PULL_PREFIX="${6%/}"
 
           DOWNLOAD_DIR="${REMOTE_DIR}/releases/download"
           LATEST_DIR="${REMOTE_DIR}/releases/latest"
           STAGING_DIR="${DOWNLOAD_DIR}/.staging-${RELEASE_TAG}"
           TARGET_DIR="${DOWNLOAD_DIR}/${RELEASE_TAG}"
+
+          if ! command -v curl >/dev/null 2>&1; then
+            echo "::error::curl is required on the CVM host for HTTPS release pulling."
+            exit 1
+          fi
+
+          build_pull_url() {
+            local canonical="$1"
+            local prefix="$2"
+            if [ -z "$prefix" ]; then
+              printf '%s' "$canonical"
+              return
+            fi
+            case "$prefix" in
+              *"{url}"*) printf '%s' "${prefix//\{url\}/$canonical}" ;;
+              *) printf '%s/%s' "$prefix" "$canonical" ;;
+            esac
+          }
+
+          pull_and_verify() {
+            local expected_sha="$1"
+            local file_name="$2"
+            local dest_file="${STAGING_DIR}/${file_name}"
+            local canonical_url="https://github.com/${GH_REPO}/releases/download/${RELEASE_TAG}/${file_name}"
+
+            if [ -f "$dest_file" ]; then
+              local existing_sha
+              existing_sha="$(sha256sum "$dest_file" | awk '{print tolower($1)}')"
+              if [ "$existing_sha" = "$expected_sha" ]; then
+                local existing_mb
+                existing_mb="$(awk -v b="$(stat -c%s "$dest_file")" 'BEGIN { printf "%.1f", b / 1048576 }')"
+                echo "[SKIP] ${file_name} (${existing_mb} MB) already verified in staging."
+                return 0
+              fi
+            fi
+
+            local urls=()
+            local labels=()
+            if [ -n "$PULL_PREFIX" ]; then
+              urls+=("$(build_pull_url "$canonical_url" "$PULL_PREFIX")")
+              labels+=("pull-prefix (${PULL_PREFIX})")
+            fi
+            urls+=("$canonical_url")
+            labels+=("GitHub Releases direct")
+
+            for idx in "${!urls[@]}"; do
+              local url="${urls[$idx]}"
+              local label="${labels[$idx]}"
+              for attempt in 1 2 3; do
+                echo "[PULL] ${file_name} via ${label} (attempt ${attempt}/3)..."
+                local start_ts init_bytes
+                start_ts="$(date +%s)"
+                init_bytes=0
+                if [ "$attempt" -eq 3 ]; then
+                  rm -f "$dest_file"
+                elif [ -f "$dest_file" ]; then
+                  init_bytes="$(stat -c%s "$dest_file" 2>/dev/null || echo 0)"
+                fi
+
+                # Periodic progress monitor every 15s while curl downloads.
+                (
+                  sleep_pid=""
+                  trap 'kill "${sleep_pid:-}" 2>/dev/null || true; exit 0' TERM INT
+                  while true; do
+                    sleep 15 &
+                    sleep_pid="$!"
+                    wait "$sleep_pid" 2>/dev/null || true
+                    if [ -f "$dest_file" ]; then
+                      cur_bytes="$(stat -c%s "$dest_file" 2>/dev/null || echo 0)"
+                      cur_mb="$(awk -v b="$cur_bytes" 'BEGIN { printf "%.1f", b / 1048576 }')"
+                      now_ts="$(date +%s)"
+                      elapsed_s=$(( now_ts - start_ts ))
+                      [ "$elapsed_s" -lt 1 ] && elapsed_s=1
+                      delta_bytes=$(( cur_bytes - init_bytes ))
+                      [ "$delta_bytes" -lt 0 ] && delta_bytes="$cur_bytes"
+                      avg_kbs="$(awk -v b="$delta_bytes" -v s="$elapsed_s" 'BEGIN { printf "%.0f", (b / 1024) / s }')"
+                      echo "  [PROGRESS] ${file_name}: ${cur_mb} MB downloaded (${elapsed_s}s, ~${avg_kbs} KB/s)"
+                    fi
+                  done
+                ) &
+                local monitor_pid="$!"
+
+                local curl_rc=0
+                local http_code=""
+                if [ "$attempt" -eq 3 ]; then
+                  http_code="$(curl -fsSL --connect-timeout 15 --speed-limit 20480 --speed-time 30 \
+                    -o "$dest_file" -w '%{http_code}' "$url")" || curl_rc=$?
+                else
+                  http_code="$(curl -fsSL --connect-timeout 15 --speed-limit 20480 --speed-time 30 \
+                    -C - -o "$dest_file" -w '%{http_code}' "$url")" || curl_rc=$?
+                fi
+                kill "$monitor_pid" 2>/dev/null || true
+                wait "$monitor_pid" 2>/dev/null || true
+
+                if [ "$curl_rc" -eq 0 ] && [ -f "$dest_file" ]; then
+                  local actual_sha
+                  actual_sha="$(sha256sum "$dest_file" | awk '{print tolower($1)}')"
+                  if [ "$actual_sha" = "$expected_sha" ]; then
+                    local end_ts elapsed_s size_bytes size_mb delta_bytes rate_kbs
+                    end_ts="$(date +%s)"
+                    elapsed_s=$(( end_ts - start_ts ))
+                    [ "$elapsed_s" -lt 1 ] && elapsed_s=1
+                    size_bytes="$(stat -c%s "$dest_file")"
+                    size_mb="$(awk -v b="$size_bytes" 'BEGIN { printf "%.1f", b / 1048576 }')"
+                    delta_bytes=$(( size_bytes - init_bytes ))
+                    [ "$delta_bytes" -le 0 ] && delta_bytes="$size_bytes"
+                    rate_kbs="$(awk -v b="$delta_bytes" -v s="$elapsed_s" 'BEGIN { printf "%.0f", (b / 1024) / s }')"
+                    echo "[DONE] ${file_name} (${size_mb} MB) verified in ${elapsed_s}s (~${rate_kbs} KB/s) via ${label}"
+                    return 0
+                  fi
+                  echo "::warning::SHA-256 mismatch for ${file_name} via ${label} (expected ${expected_sha}, got ${actual_sha}); discarding partial file."
+                  rm -f "$dest_file"
+                else
+                  echo "::warning::curl exited ${curl_rc} (HTTP ${http_code:-n/a}) for ${file_name} via ${label} (attempt ${attempt}/3)."
+                  # Clear partial file only on invalid range (curl 33 / HTTP 416) so transient drops keep progress.
+                  if [ "$curl_rc" -eq 33 ] || [ "${http_code:-}" = "416" ]; then
+                    rm -f "$dest_file"
+                  fi
+                fi
+                sleep 3
+              done
+              echo "::warning::Source ${label} exhausted for ${file_name}; trying next source if available..."
+            done
+
+            echo "::error::Failed to pull and verify ${file_name} on CVM. If CVM direct GitHub HTTPS is slow/blocked, configure REINS_MIRROR_PULL_PREFIX or pass pull_prefix in workflow_dispatch."
+            return 1
+          }
+
+          while read -r expected_sha file_name; do
+            [ -n "${expected_sha:-}" ] && [ -n "${file_name:-}" ] || continue
+            file_name="${file_name%$'\r'}"
+            file_name="${file_name#\*}"
+            expected_sha="$(printf '%s' "$expected_sha" | tr '[:upper:]' '[:lower:]')"
+            pull_and_verify "$expected_sha" "$file_name"
+          done < "${STAGING_DIR}/SHA256SUMS.txt"
 
           (cd "$STAGING_DIR" && sha256sum -c SHA256SUMS.txt)
           chmod 755 "$STAGING_DIR"
@@ -530,4 +603,4 @@ jobs:
           done < <(cd "$DOWNLOAD_DIR" && for d in reins-v*; do [ -d "$d" ] && printf '%s\n' "$d"; done | sort -V -r)
 
           echo "Synced ${RELEASE_TAG} to ${TARGET_DIR} (latest -> ${ACTIVE_LATEST:-unchanged}, retained up to ${KEEP_RELEASES} versions)"
-          REMOTE_ACTIVATE
+          REMOTE_PULL_AND_ACTIVATE
