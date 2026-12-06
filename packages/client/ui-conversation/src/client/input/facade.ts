@@ -10,7 +10,9 @@
  */
 import type { Context } from '@deepseek-ai/cordis'
 import type { InboxState } from '@deepseek-ai/dsh-agent/types'
-import type { SessionEventLikeEntry, SessionEventSource, SessionSnapshot } from '@deepseek-ai/dsh-api-session-controller/client'
+import type {
+  SessionEventLikeEntry, SessionEventSource, SessionFace, SessionSnapshot,
+} from '@deepseek-ai/dsh-api-session-controller/client'
 import type { SessionSeq } from '@deepseek-ai/dsh-session/types'
 import {
   createSnapshotStore, type ObservableSnapshot, type SnapshotStore,
@@ -33,6 +35,11 @@ import { resolveDraftInput, snapshotDraft } from '../draft.ts'
 import { DraftEditorRuntime } from './editor/runtime.ts'
 import type { EditorProjection } from './editor/projection.ts'
 import type { PromptHistoryStore } from './prompt-history.ts'
+import {
+  SessionInputSuggestionController,
+  type GhostEnterOutcome,
+  type GhostSuggestionSnapshot,
+} from './input-suggestion.ts'
 
 /** Popup face the shell needs (dismissal only; typed structurally to avoid a value import). */
 export interface PopupDismissFace {
@@ -81,6 +88,10 @@ export interface SessionInputDeps {
   ): Promise<SubmitOutcome>
   /** Read the Session facts whose removal and subagent mode gate quote and reference insertion; absent permits both. */
   session?: (() => Pick<SessionSnapshot, 'removed' | 'subagent'>) | undefined
+  /** Backing Session face used for optional post-turn predictive input suggestions. */
+  sessionFace?: SessionFace | undefined
+  /** Persisted user setting controlling whether predictive input suggestions run. */
+  inputSuggestionEnabled?: ObservableSnapshot<boolean> | undefined
   /** Read the Session's current composer block; absent means never blocked. */
   composerBlock?: (() => ComposerBlock | undefined) | undefined
   /** Current localized quote removal copy. */
@@ -263,6 +274,11 @@ export class SessionInputShell implements SessionInput {
     readonly stashedDraft: DraftSnapshot
   } | undefined
 
+  /** Reactive post-turn predictive ghost suggestion state for this Session. */
+  readonly ghostSuggestion: ObservableSnapshot<GhostSuggestionSnapshot>
+  private readonly suggestionController: SessionInputSuggestionController
+  private acceptingSuggestion = false
+
   constructor(private readonly deps: SessionInputDeps) {
     this.draftEditor = new DraftEditorRuntime({
       onUpdate: () => { this.onEditorUpdate() },
@@ -275,6 +291,25 @@ export class SessionInputShell implements SessionInput {
     this.unregister = this.draftEditor.register()
     this.state = createSnapshotStore<InputState>(this.compose())
     this.unsubscribeInbox = deps.inbox?.subscribe(() => { this.publish() })
+    this.suggestionController = new SessionInputSuggestionController({
+      ...(deps.sessionFace === undefined ? {} : { session: deps.sessionFace }),
+      ...(deps.events === undefined ? {} : { events: deps.events }),
+      ...(deps.inputSuggestionEnabled === undefined ? {} : { enabled: deps.inputSuggestionEnabled }),
+      onAccept: (text) => {
+        this.draftEditor.afterUpdate(() => {
+          if (this.disposed) return
+          this.recallState = undefined
+          this.cancelCommandRestore()
+          this.acceptingSuggestion = true
+          try {
+            this.draftEditor.setDraft(text, true)
+          } finally {
+            this.acceptingSuggestion = false
+          }
+        })
+      },
+    })
+    this.ghostSuggestion = this.suggestionController.state
   }
 
   // ---- editor plumbing ----
@@ -288,6 +323,9 @@ export class SessionInputShell implements SessionInput {
     // caret motion and subscribers do not re-render per caret move.
     if (projectionContentChanged(prev, this.projection)) {
       this.rev += 1
+      if (!this.acceptingSuggestion) {
+        this.suggestionController.noteUserEdit()
+      }
       this.dispatchRun(({ type: 'draft-changed', command: this.projection.command }))
     }
     const caret = this.projection.caret
@@ -786,6 +824,39 @@ export class SessionInputShell implements SessionInput {
 
   // ---- wiring-layer extras (not on the frozen SessionInput face) ----
 
+  /** Attach a mounted composer view so predictive suggestions fetch while visible. */
+  bindSuggestionView(): () => void {
+    return this.suggestionController.bindView()
+  }
+
+  /** Arbitrate an unmodified Enter press against the visible ghost suggestion. */
+  handleSuggestionEnter(): GhostEnterOutcome {
+    return this.suggestionController.handleEnter(this.canAcceptGhostSuggestion())
+  }
+
+  /** Accept the visible ghost suggestion immediately (plain Tab on an empty draft). */
+  acceptSuggestion(): boolean {
+    return this.suggestionController.accept(this.canAcceptGhostSuggestion())
+  }
+
+  /** Dismiss the current turn's visible ghost suggestion (Escape). */
+  dismissSuggestion(): boolean {
+    return this.suggestionController.dismiss()
+  }
+
+  /** Clear any armed double-Enter state without dismissing the suggestion text. */
+  disarmSuggestion(): void {
+    this.suggestionController.disarm()
+  }
+
+  private canAcceptGhostSuggestion(): boolean {
+    if (this.disposed) return false
+    const state = this.core.state
+    return state.phase === 'plain'
+      && this.projection.clipboardText === ''
+      && this.attachmentIds.length === 0
+  }
+
   /**
    * Teardown the shell, abort the in-flight attempt, and return every
    * browser-owned attachment the draft still holds, including those of a
@@ -796,6 +867,7 @@ export class SessionInputShell implements SessionInput {
     if (this.disposed) return []
     const retained = [...this.attachmentIds]
     this.disposed = true
+    this.suggestionController.dispose()
     this.cancelCommandRestore()
     this.dispatchRun(({ type: 'release' }))
     this.unsubscribeInbox?.()

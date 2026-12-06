@@ -33,6 +33,7 @@ import { buildModelCatalog, hasProviderApiKey } from './catalog.ts'
 import { SessionSkillCatalog } from './skill-catalog.ts'
 import { SessionMediaReferences } from './media-references.ts'
 import { ArchivedSessionGate } from './archived-session-gate.ts'
+import { InputSuggestionController } from './input-suggestion.ts'
 import type {
   ModelCatalog,
   SessionWorkspacePathApplication,
@@ -69,6 +70,8 @@ import type {
   SessionSelectModelValue,
   SessionProjectionsRequest,
   SessionProjectionsValue,
+  SessionSuggestInputRequest,
+  SessionSuggestInputValue,
   SessionUpdateQueueRequest,
   SessionUpdateQueueValue,
 } from './types.ts'
@@ -134,6 +137,7 @@ export class SessionController extends TypertRemoteService {
   })
 
   private historyController!: HistoryController
+  private inputSuggestionController!: InputSuggestionController
   private stateController!: StateController
   private webController!: WebController
 
@@ -185,6 +189,8 @@ export class SessionController extends TypertRemoteService {
     // Assistant-stream observation must be live before the list read yields: an Agent's
     // opening frame arriving during that await would otherwise have no listener.
     this.historyController = new HistoryController(ctx)
+    this.inputSuggestionController = new InputSuggestionController(ctx, this.historyController)
+    ctx.effect(() => () => { this.inputSuggestionController.dispose() }, 'session-controller.inputSuggestion')
     this.stateController = new StateController(ctx, this.historyController)
     this.webController = new WebController(ctx, this.historyController, (observation) => { this.promote(observation) })
     this.listState = new ApiSessionList(ctx, this.listWorkSliceMs)
@@ -628,6 +634,17 @@ export class SessionController extends TypertRemoteService {
   @Remote('projections')
   projections(request: SessionProjectionsRequest, signal: AbortSignal): Promise<SessionProjectionsValue> {
     return this.historyController.projections(request, signal)
+  }
+
+  /**
+   * Generate or return the cached predicted next user input after a completed turn.
+   * @param request - Session identity whose latest completed turn should be analyzed.
+   * @param signal - caller cancellation signal.
+   * @returns predicted next input bound to the completed `turn/end` sequence number.
+   */
+  @Remote('suggestInput')
+  suggestInput(request: SessionSuggestInputRequest, signal: AbortSignal): Promise<SessionSuggestInputValue> {
+    return this.inputSuggestionController.suggest(request.sessionId, signal)
   }
 
   /**

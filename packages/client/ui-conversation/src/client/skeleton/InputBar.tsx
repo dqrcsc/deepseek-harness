@@ -13,7 +13,7 @@
  * trigger instead of a parallel tree.
  */
 
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { ChangeEvent, KeyboardEvent, MouseEvent } from 'react'
 import clsx from 'clsx'
 import {
@@ -37,6 +37,7 @@ import {
   keepDraftFocus, revealDraftSelection,
 } from '../input/editor/view-binding.ts'
 import { resolveSubmitMode } from '../input/submission-policy.ts'
+import { ABSENT_GHOST_SUGGESTION } from '../input/input-suggestion.ts'
 import { attachmentErrorText, imageSizeText } from '../image-labels.ts'
 import { IMAGE_MEDIA_TYPES, isImageMediaType } from '../service.ts'
 import { ContextMeter } from './ContextMeter.tsx'
@@ -58,6 +59,20 @@ export const InputBar = memo(function InputBar({
   const input = useInput(s => s)
   const notice = useNotices(s => s)
   const busyEnter = useBusyEnter(s => s)
+  const ghostSuggestionStore = keyboard?.ghostSuggestion
+  const subscribeGhostSuggestion = useCallback(
+    (listener: () => void) => ghostSuggestionStore?.subscribe(listener) ?? (() => {}),
+    [ghostSuggestionStore],
+  )
+  const getGhostSuggestion = useCallback(
+    () => ghostSuggestionStore?.getSnapshot() ?? ABSENT_GHOST_SUGGESTION,
+    [ghostSuggestionStore],
+  )
+  const ghostSuggestion = useSyncExternalStore(
+    subscribeGhostSuggestion,
+    getGhostSuggestion,
+    getGhostSuggestion,
+  )
   const stopKeys = useStopShortcut(keys => keys)
   const mobile = useMobile()
   const Portal = useDocumentPortal()
@@ -300,6 +315,11 @@ export const InputBar = memo(function InputBar({
   }
 
   useEffect(() => {
+    if (keyboard === undefined || promptDenied) return
+    return keyboard.bindSuggestionView?.()
+  }, [keyboard, promptDenied])
+
+  useEffect(() => {
     if (keyboard === undefined) return
     return installDraftFilePicker(keyboard, gate, fileInputRef)
   }, [keyboard])
@@ -505,6 +525,11 @@ export const InputBar = memo(function InputBar({
           onWorkspaceKeyDown={onWorkspaceKeyDown}
           hint={hint}
           showPlaceholder={draft === '' && attachments.length === 0 && !claimActive}
+          ghostSuggestionText={ghostSuggestion.text}
+          ghostSuggestionArmed={ghostSuggestion.armed}
+          ghostSuggestionCue={ghostSuggestion.text === null
+            ? undefined
+            : t(ghostSuggestion.armed ? 'input.suggestionArmed' : 'input.suggestionHint')}
         />
         <div ref={rowRef} className={css.row}>
           <div className={css.tools} hidden={activity}>

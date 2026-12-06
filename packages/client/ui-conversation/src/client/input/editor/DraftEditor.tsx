@@ -28,6 +28,12 @@ export interface DraftEditorProps {
   readonly onWorkspaceKeyDown: KeyboardEventHandler<HTMLDivElement>
   readonly hint: string | null
   readonly showPlaceholder: boolean
+  /** Predicted next user input rendered as multi-line ghost background text. */
+  readonly ghostSuggestionText?: string | null | undefined
+  /** Whether the first Enter of a double-Enter accept gesture is armed. */
+  readonly ghostSuggestionArmed?: boolean | undefined
+  /** Localized subtle cue label shown beside the ghost suggestion. */
+  readonly ghostSuggestionCue?: string | undefined
 }
 
 /**
@@ -38,11 +44,13 @@ export interface DraftEditorProps {
 export function DraftEditor({
   classNames: css, editor, scrollRef, editable, editorDisabled, phase, placeholderText, ariaLabel,
   workspaceTrigger, workspacePickerOpen, onWorkspaceKeyDown, hint, showPlaceholder, placeholderSessionId, renderSlotChain,
+  ghostSuggestionText = null, ghostSuggestionArmed = false, ghostSuggestionCue,
 }: DraftEditorProps): ReactNode {
   const placeholderId = useId()
+  const showGhostSuggestion = showPlaceholder && placeholderSessionId !== undefined && ghostSuggestionText !== null
   return (
     <div ref={scrollRef} className={css.scroll} data-input-scroll>
-      <HoverCardGroup className={css.grow}>
+      <HoverCardGroup className={clsx(css.grow, showGhostSuggestion && css.growSuggestion)}>
         <ComposerContentEditable
           editor={workspaceTrigger ? null : editor}
           editable={editable}
@@ -58,7 +66,25 @@ export function DraftEditor({
           onKeyDown={workspaceTrigger ? onWorkspaceKeyDown : undefined}
           style={hint === null ? undefined : { '--dsh-composer-hint': JSON.stringify(hint) } as CSSProperties}
         />
-        {showPlaceholder && (
+        {showGhostSuggestion ? (
+          <div
+            id={placeholderId}
+            aria-hidden
+            className={clsx(css.suggestionPlaceholder, ghostSuggestionArmed && css.suggestionPlaceholderArmed)}
+            data-composer-placeholder
+            data-composer-ghost-suggestion
+            data-armed={ghostSuggestionArmed ? 'true' : undefined}
+          >
+            <span className={css.suggestionBody}>
+              {ghostSuggestionText}
+              {ghostSuggestionCue !== undefined && (
+                <span className={clsx(css.suggestionCue, ghostSuggestionArmed && css.suggestionCueArmed)}>
+                  {ghostSuggestionCue}
+                </span>
+              )}
+            </span>
+          </div>
+        ) : showPlaceholder && (
           <div id={placeholderId} aria-hidden className={css.placeholder} data-composer-placeholder>
             {placeholderSessionId === undefined
               ? placeholderText

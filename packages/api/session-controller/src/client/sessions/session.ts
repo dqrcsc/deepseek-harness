@@ -18,6 +18,7 @@ import type {
   SessionAssistantStreamBaseline,
   SessionProjectionBaseline,
   SessionRequestId,
+  SessionSuggestInputValue,
 } from '../../types.ts'
 import type {
   BeginSubmissionInput, PendingSubmissionRetirement, SessionFace, SubmissionHandle,
@@ -415,6 +416,15 @@ export class Session implements SessionFace {
     const result = await this.remote.commands.execute(this.sessionId, line, [])
     if (!result.ok) return result
     return { ok: true, value: { matched: result.value !== undefined } }
+  }
+
+  /**
+   * Request a context-aware predicted next user input for the Session's latest completed turn.
+   * @param signal - optional caller cancellation signal.
+   * @returns predicted next input bound to the completed `turn/end` seq, or the Remote error branch.
+   */
+  async suggestInput(signal?: AbortSignal): Promise<RemoteResult<SessionSuggestInputValue>> {
+    return this.remote.session.suggestInput({ sessionId: this.sessionId }, signal)
   }
 
   /** First open: pull the tail page (idempotent — in-flight/already-open returns the existing promise). */

@@ -100,10 +100,12 @@ export class InputHub implements SessionInputResolver {
   /**
    * @param ctx - client root context (services resolved lazily per call — boot order stays free).
    * @param t - conversation-namespace translate thunk (reads the active locale at call time).
+   * @param inputSuggestionEnabled - reactive user setting controlling predictive ghost suggestions.
    */
   constructor(
     private readonly rootCtx: Context,
     private readonly t: TranslateNS<'conversation'>,
+    private readonly inputSuggestionEnabled?: ObservableSnapshot<boolean>,
   ) {
     // An unloading page discards the attachments of every draft that holds its Session.
     rootCtx.effect(() => {
@@ -185,6 +187,8 @@ export class InputHub implements SessionInputResolver {
       defaultSink: (text, attachmentIds, mode, signal, accept) => this.sink(session, text, attachmentIds, mode, signal, accept),
       quoteRemoveLabel: () => this.t('quote.remove'),
       session: () => session.getSnapshot(),
+      sessionFace: session,
+      ...(this.inputSuggestionEnabled === undefined ? {} : { inputSuggestionEnabled: this.inputSuggestionEnabled }),
       composerBlock: () => this.conversation().blocks.storeFor(session.sessionId).getSnapshot(),
       steerQueue: () => { void this.steerQueue(session, shell) },
       commandAttachments: {

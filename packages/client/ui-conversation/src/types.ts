@@ -6,6 +6,8 @@ import type { BusyEnterBehavior } from './submission-settings.ts'
 export interface ConversationConfig {
   /** Enter key behavior while a turn is running. */
   busyEnter: Volatile<BusyEnterBehavior>
+  /** Whether to predict the next user input after each completed turn. */
+  inputSuggestion: Volatile<boolean>
   /** Maximum generic-file uploads allowed to run concurrently in browser Workers. */
   maxConcurrentFileUploads: Volatile<number>
 }

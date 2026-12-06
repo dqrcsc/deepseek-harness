@@ -10,10 +10,12 @@ import type { ConfigForm } from '@deepseek-ai/dsh-client-ui-settings/client'
 import type {
   BusyEnterBehavior, ComposerSubmitGesture, InputSubmitMode,
 } from '../contract/composer-submission.ts'
-import { BUSY_ENTER_FIELD, DEFAULT_BUSY_ENTER_BEHAVIOR } from '../../submission-settings.ts'
+import {
+  BUSY_ENTER_FIELD, DEFAULT_BUSY_ENTER_BEHAVIOR, DEFAULT_INPUT_SUGGESTION, INPUT_SUGGESTION_FIELD,
+} from '../../submission-settings.ts'
 import type { ConversationSettings } from '../../submission-settings.ts'
 
-export { DEFAULT_BUSY_ENTER_BEHAVIOR } from '../../submission-settings.ts'
+export { DEFAULT_BUSY_ENTER_BEHAVIOR, DEFAULT_INPUT_SUGGESTION } from '../../submission-settings.ts'
 
 /**
  * Resolve one submission gesture against the busy-Enter preference. Plain
@@ -46,6 +48,8 @@ export function resolveSubmitMode(
 export class ComposerSubmissionPolicy {
   /** Reactive preference source for the composer bar and the Settings row. */
   readonly busyEnter: SnapshotStore<BusyEnterBehavior> = createSnapshotStore(DEFAULT_BUSY_ENTER_BEHAVIOR)
+  /** Reactive preference source controlling predictive ghost input suggestions. */
+  readonly inputSuggestion: SnapshotStore<boolean> = createSnapshotStore(DEFAULT_INPUT_SUGGESTION)
   private readonly unsubscribe: (() => void) | undefined
   private readonly host: ConfigForm<ConversationSettings> | undefined
 
@@ -75,12 +79,28 @@ export class ComposerSubmissionPolicy {
   }
 
   /**
+   * Toggle predictive next-input ghost suggestions; the live value publishes
+   * before the durable write starts.
+   * @param enabled - whether post-turn predictions are active.
+   */
+  setInputSuggestion(enabled: boolean): void {
+    if (this.inputSuggestion.getSnapshot() === enabled) return
+    this.inputSuggestion.set(enabled)
+    void this.host?.set(INPUT_SUGGESTION_FIELD, enabled)
+  }
+
+  /**
    * Adopt the scope's accepted durable behavior without writing it back.
    * @param host - the constructor-narrowed scope driving this adoption.
    */
   private adopt(host: ConfigForm<ConversationSettings>): void {
     const section = host.getSnapshot().value
-    if (section === undefined || this.busyEnter.getSnapshot() === section.busyEnter) return
-    this.busyEnter.set(section.busyEnter)
+    if (section === undefined) return
+    if (this.busyEnter.getSnapshot() !== section.busyEnter) {
+      this.busyEnter.set(section.busyEnter)
+    }
+    if (this.inputSuggestion.getSnapshot() !== section.inputSuggestion) {
+      this.inputSuggestion.set(section.inputSuggestion)
+    }
   }
 }

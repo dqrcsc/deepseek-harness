@@ -41,6 +41,8 @@ import { ComposerSubmissionPolicy } from './input/submission-policy.ts'
 import { queueDockEntry } from './queue/QueueDock.tsx'
 import { EnterBehaviorRow } from './settings/EnterBehaviorRow.tsx'
 import type { EnterBehaviorRowInjected } from './settings/EnterBehaviorRow.tsx'
+import { InputSuggestionRow } from './settings/InputSuggestionRow.tsx'
+import type { InputSuggestionRowInjected } from './settings/InputSuggestionRow.tsx'
 import { ConversationRoot } from './skeleton/ConversationRoot.tsx'
 import { ConversationContent } from './skeleton/ConversationContent.tsx'
 import { ConversationPanel } from './skeleton/ConversationPanel.tsx'
@@ -195,16 +197,28 @@ export function apply(ctx: Context, config: SyncedConfig<ConversationConfig>): v
 
   ctx.effect(() => () => { submissionPolicy.dispose() })
 
-  ctx.slots.inject('settings.general.group.interaction.item', () => ctx.slots.register({
-    name: 'settings.general.group.interaction.item',
-    id: 'composer-enter',
-    order: 0,
-    locale: NS,
-    inject: (): EnterBehaviorRowInjected => ({
-      hooks: { busyEnter: submissionPolicy.busyEnter },
-      setBusyEnter: (behavior) => { submissionPolicy.setBusyEnter(behavior) },
-    }),
-  }, EnterBehaviorRow))
+  ctx.slots.inject('settings.general.group.interaction.item', function* () {
+    yield ctx.slots.register({
+      name: 'settings.general.group.interaction.item',
+      id: 'composer-enter',
+      order: 0,
+      locale: NS,
+      inject: (): EnterBehaviorRowInjected => ({
+        hooks: { busyEnter: submissionPolicy.busyEnter },
+        setBusyEnter: (behavior) => { submissionPolicy.setBusyEnter(behavior) },
+      }),
+    }, EnterBehaviorRow)
+    yield ctx.slots.register({
+      name: 'settings.general.group.interaction.item',
+      id: 'composer-input-suggestion',
+      order: 1,
+      locale: NS,
+      inject: (): InputSuggestionRowInjected => ({
+        hooks: { inputSuggestion: submissionPolicy.inputSuggestion },
+        setInputSuggestion: (enabled) => { submissionPolicy.setInputSuggestion(enabled) },
+      }),
+    }, InputSuggestionRow)
+  })
 
   const viewTabs = (): ViewTab[] => {
     const tabs: ViewTab[] = []
@@ -299,7 +313,7 @@ export function apply(ctx: Context, config: SyncedConfig<ConversationConfig>): v
     }, 'ui-conversation: fixed stop reference')
   })
 
-  const inputHub = new InputHub(ctx, t)
+  const inputHub = new InputHub(ctx, t, submissionPolicy.inputSuggestion)
   const composerBlocks = new ComposerBlockRegistry()
 
   ctx.inject(['commandUi'], (scope) => {

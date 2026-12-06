@@ -740,6 +740,19 @@ export type SessionProjectionFrame =
   | { readonly type: 'ready' }
   | SessionProjectionChange
 
+/** Request for one context-aware next-user-input suggestion after a completed turn. */
+export interface SessionSuggestInputRequest {
+  readonly sessionId: SessionId
+}
+
+/** Predicted next user input bound to the latest completed `turn/end` sequence number. */
+export interface SessionSuggestInputValue {
+  /** Plain-text predicted next input, or null when no natural follow-up applies. */
+  readonly suggestion: string | null
+  /** Sequence number of the completed `turn/end` event this suggestion belongs to, or null when none. */
+  readonly turnSeq: SessionSeq | null
+}
+
 declare module '@deepseek-ai/cordis' {
   interface Events {
     /**

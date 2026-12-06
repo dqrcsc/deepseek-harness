@@ -26,6 +26,7 @@
     "src/list.ts",
     "src/media-references.ts",
     "src/archived-session-gate.ts",
+    "src/input-suggestion.ts",
     "src/skill-catalog.ts",
     "src/continuation.ts"
   ],

@@ -89,6 +89,7 @@ export const VIEWER_ENDPOINT_CLASSES = {
   // ── reader-session-input ─────────────────────────────────────────────────────────────
   'session/prompt': 'reader-session-input', // the reader prompts the confined source (either tier) or its own child under its ceiling
   'session/cancel': 'reader-session-input', // the reader stops its own child; a concrete source cancel is performed by the share host
+  'session/suggestInput': 'reader-session-input', // the reader's composer requests a next-input suggestion only when prompting is permitted
 
   // ── reader-fork ─────────────────────────────────────────────────────────────
   'session/fork': 'reader-fork', // the owner allowsFork switch decides the source and the reader’s own forks

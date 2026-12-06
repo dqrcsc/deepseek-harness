@@ -168,6 +168,16 @@ export function installDraftKeymap(
       if (gate.current.machineBusy || gate.current.locked) return
       keyboard.paste(text)
     },
+    handleSuggestionEnter: () => {
+      if (gate.current.locked || gate.current.machineBusy || gate.current.canSteerQueue) return 'pass'
+      return keyboard.handleSuggestionEnter?.() ?? 'pass'
+    },
+    acceptSuggestion: () => {
+      if (gate.current.locked || gate.current.machineBusy || gate.current.canSteerQueue) return false
+      return keyboard.acceptSuggestion?.() === true
+    },
+    dismissSuggestion: () => keyboard.dismissSuggestion?.() === true,
+    disarmSuggestion: () => { keyboard.disarmSuggestion?.() },
   })
 }
 

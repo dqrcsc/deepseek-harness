@@ -1,8 +1,10 @@
 /** Editor-facing ranges, reference projections, and the composer keyboard interface. */
 import type { LexicalEditor } from 'lexical'
+import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
 import type { QuoteSummary } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { InputState } from './input.ts'
 import type { InputSubmitMode } from './composer-submission.ts'
+import type { GhostEnterOutcome, GhostSuggestionSnapshot } from '../input/input-suggestion.ts'
 
 /** Pick-time draft span guarded by the input revision. */
 export interface TokenSpan {
@@ -124,6 +126,18 @@ export interface ComposerKeyboard {
    * @returns the unbind disposer.
    */
   bindFilePicker(picker: { available(): boolean; open(): void }): () => void
+  /** Reactive post-turn predictive ghost suggestion state for this Session. */
+  readonly ghostSuggestion?: ObservableSnapshot<GhostSuggestionSnapshot>
+  /** Attach a mounted composer view so suggestions fetch while visible. */
+  bindSuggestionView?(): () => void
+  /** Arbitrate an unmodified Enter press against the ghost suggestion. */
+  handleSuggestionEnter?(): GhostEnterOutcome
+  /** Accept the visible ghost suggestion immediately (plain Tab on an empty draft). */
+  acceptSuggestion?(): boolean
+  /** Dismiss the current turn's ghost suggestion (Escape). */
+  dismissSuggestion?(): boolean
+  /** Reset any armed double-Enter state without dismissing the suggestion. */
+  disarmSuggestion?(): void
 }
 
 /** Half-open [start, end) range/selection in detect-projection coordinates. */

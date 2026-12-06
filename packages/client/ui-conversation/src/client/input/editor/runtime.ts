@@ -497,7 +497,7 @@ export class DraftEditorRuntime {
    * refuses to restore a root without a paragraph, so an empty root gains one first.
    */
   private keepUndoBaseline(): void {
-    if (this.history.current !== null) return
+    if (this.history.current !== null && !this.history.current.editorState.read(() => $getRoot().isEmpty())) return
     if (this.editor.getEditorState().read(() => $getRoot().isEmpty())) {
       this.editor.update(() => { $getRoot().append($createParagraphNode()) }, { discrete: true, tag: HISTORY_MERGE_TAG })
     }

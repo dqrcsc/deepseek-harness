@@ -12,7 +12,7 @@ import type { MessageId } from '@deepseek-ai/dsh-llm/types'
 import type { SessionId, SessionSeq } from '@deepseek-ai/dsh-session/types'
 import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
 import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
-import type { PromptContentPart, QueueAction, SessionRequestId } from '../../types.ts'
+import type { PromptContentPart, QueueAction, SessionRequestId, SessionSuggestInputValue } from '../../types.ts'
 import type { PendingSubmissionAttachment, SessionSnapshot } from './snapshot.ts'
 
 /**
@@ -164,6 +164,13 @@ export interface ISession {
    * @returns the admission result, or the Remote face's error branch.
    */
   command(line: string): Promise<RemoteResult<{ matched: boolean }>>
+  /**
+   * Request a context-aware predicted next user input for the Session's latest
+   * completed turn. Optional on the interface so existing test stubs remain valid.
+   * @param signal - optional caller cancellation signal.
+   * @returns predicted next input bound to the completed `turn/end` seq, or the Remote error branch.
+   */
+  suggestInput?(signal?: AbortSignal): Promise<RemoteResult<SessionSuggestInputValue>>
 }
 
 /**

@@ -24,6 +24,7 @@ import {
 } from 'lexical'
 import { mergeRegister } from '@lexical/utils'
 import type { ArbitrateKey, ArbitrateOutcome } from '../../contract/draft-editor.ts'
+import type { GhostEnterOutcome } from '../input-suggestion.ts'
 import { clipboardFiles } from '../file-intake.ts'
 import { $composerLayout, $detectOffsetOfPoint } from './projection.ts'
 import { $isQuoteNode } from './QuoteNode.tsx'
@@ -52,6 +53,14 @@ export interface ComposerKeymapHandlers {
   intakeFiles(files: readonly File[], directories?: ReadonlySet<File>): void
   /** Pasted plain text (sanitized insertion through the shell). */
   pasteText(text: string): void
+  /** Arbitrate an unmodified Enter press against a visible ghost suggestion. */
+  handleSuggestionEnter?: () => GhostEnterOutcome
+  /** Accept a visible ghost suggestion via plain Tab on an empty draft; true = Tab is consumed. */
+  acceptSuggestion?: () => boolean
+  /** Dismiss a visible ghost suggestion via Escape; true = Escape is consumed. */
+  dismissSuggestion?: () => boolean
+  /** Clear any armed double-Enter window (e.g. on editor blur). */
+  disarmSuggestion?: () => void
 }
 
 /** Composition state a keydown can trust (see the module doc's Safari note). */
@@ -302,6 +311,10 @@ export function registerComposerKeymap(editor: LexicalEditor, handlers: Composer
   }
   const recentlyComposing = (): boolean => composing || Date.now() < composingUntil
 
+  const onBlur = (): void => {
+    handlers.disarmSuggestion?.()
+  }
+
   const arrow = (key: ArbitrateKey) => (event: KeyboardEvent | null): boolean => {
     const inComposition = event !== null && isComposingEvent(event, recentlyComposing)
     if (handlers.arbitrate(key, inComposition) !== 'pass') {
@@ -328,12 +341,14 @@ export function registerComposerKeymap(editor: LexicalEditor, handlers: Composer
     editor.registerRootListener((root, prevRoot) => {
       prevRoot?.removeEventListener('compositionstart', onCompositionStart)
       prevRoot?.removeEventListener('compositionend', onCompositionEnd)
+      prevRoot?.removeEventListener('blur', onBlur)
       prevRoot?.removeAttribute('data-composer-composing')
       composing = false
       composingUntil = 0
       rootElement = root
       root?.addEventListener('compositionstart', onCompositionStart)
       root?.addEventListener('compositionend', onCompositionEnd)
+      root?.addEventListener('blur', onBlur)
       syncComposition()
     }),
     editor.registerCommand(KEY_DOWN_COMMAND, (event) => {
@@ -357,7 +372,18 @@ export function registerComposerKeymap(editor: LexicalEditor, handlers: Composer
     // consuming the draft.
     editor.registerCommand(
       KEY_TAB_COMMAND,
-      event => arrow(event.shiftKey ? 'tabBack' : 'tab')(event),
+      (event) => {
+        if (arrow(event.shiftKey ? 'tabBack' : 'tab')(event)) return true
+        if (
+          event.shiftKey || event.ctrlKey || event.metaKey || event.altKey
+          || isComposingEvent(event, recentlyComposing)
+        ) return false
+        if (handlers.acceptSuggestion?.() === true) {
+          event.preventDefault()
+          return true
+        }
+        return false
+      },
       COMMAND_PRIORITY_CRITICAL,
     ),
     editor.registerCommand(KEY_ESCAPE_COMMAND, (event) => {
@@ -365,6 +391,10 @@ export function registerComposerKeymap(editor: LexicalEditor, handlers: Composer
       // does NOT release (deleting the command chip is the only exit gesture).
       handlers.dismissPopup()
       if (handlers.arbitrate('escape', isComposingEvent(event, recentlyComposing)) === 'consumed') {
+        event.preventDefault()
+        return true
+      }
+      if (!isComposingEvent(event, recentlyComposing) && handlers.dismissSuggestion?.() === true) {
         event.preventDefault()
         return true
       }
@@ -399,8 +429,13 @@ export function registerComposerKeymap(editor: LexicalEditor, handlers: Composer
       }
       event?.preventDefault()
       if (event?.repeat === true) return true // held-down Enter must not machine-gun sends
+      const accelerated = event?.ctrlKey === true || event?.metaKey === true
+      if (!accelerated && handlers.handleSuggestionEnter !== undefined) {
+        const outcome = handlers.handleSuggestionEnter()
+        if (outcome !== 'pass') return true
+      }
       if (!handlers.canSubmit()) return true
-      handlers.submit(event?.ctrlKey === true || event?.metaKey === true)
+      handlers.submit(accelerated)
       return true
     }, COMMAND_PRIORITY_CRITICAL),
     editor.registerCommand(PASTE_COMMAND, (event) => {
