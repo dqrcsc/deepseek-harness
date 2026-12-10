@@ -798,6 +798,24 @@ export interface StageReleaseUpdateResult {
   readonly alreadyStaged: boolean
 }
 
+async function pruneSupersededStagedSlots(
+  paths: ReinsPaths,
+  currentVersion: string | undefined,
+  targetVersion: string,
+  platform: NodeJS.Platform,
+): Promise<void> {
+  const keep = new Set<string>([targetVersion])
+  if (currentVersion !== undefined) {
+    keep.add(currentVersion)
+    const rollbackCandidate = listInstalledVersions(paths.releasesDir, platform)
+      .find(ver => compareVersions(ver, currentVersion) < 0)
+    if (rollbackCandidate !== undefined) {
+      keep.add(rollbackCandidate)
+    }
+  }
+  await pruneReleaseSlots(paths, keep)
+}
+
 /**
  * Check for a newer Reins release and silently download, verify, and unpack it into its version slot
  * without modifying `current` or interrupting the running daemon.
@@ -842,6 +860,7 @@ export async function stageReleaseUpdate(options: StageReleaseUpdateOptions): Pr
   }
 
   if (isStagedReleaseSlotReady(options.paths.releasesDir, targetVersion, platform)) {
+    await pruneSupersededStagedSlots(options.paths, currentVersion, targetVersion, platform)
     return {
       outcome: 'ready',
       currentVersion,
@@ -899,6 +918,8 @@ export async function stageReleaseUpdate(options: StageReleaseUpdateOptions): Pr
     rmSync(tempArchive, { force: true })
     rmSync(stagingSlotDir, { recursive: true, force: true })
   }
+
+  await pruneSupersededStagedSlots(options.paths, currentVersion, targetVersion, platform)
 
   return {
     outcome: 'ready',

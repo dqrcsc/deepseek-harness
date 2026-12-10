@@ -56,6 +56,7 @@ import {
   performRollback,
   performUpgrade,
   resolveEffectiveFallbackMirror,
+  stageReleaseUpdate,
   type DaemonTransactionHooks,
   type FallbackAttemptEvent,
   type FetchLike,
@@ -1343,5 +1344,67 @@ describe('Reins dual-slot upgrader, automatic rollback, CLI personas, and POSIX 
       '@deepseek-ai/dsh-cua-bundle',
       ...REINS_DEFAULT_OPTIONAL_BUNDLES,
     ])
+  })
+
+  it('prunes superseded intermediate staged slots when a newer release is staged while preserving current and latest rollback slot', async () => {
+    const rootDir = createTempDir('reins-prune-staged-')
+    const archiveBuildDir = createTempDir('reins-prune-staged-archives-')
+    const paths = resolveReinsPaths(rootDir)
+    seedSyntheticSlot(paths.releasesDir, 'v1.0.7', 'darwin-arm64', process.platform)
+    seedSyntheticSlot(paths.releasesDir, 'v1.0.8', 'darwin-arm64', process.platform)
+    seedSyntheticSlot(paths.releasesDir, 'v1.0.9', 'darwin-arm64', process.platform)
+    seedSyntheticSlot(paths.releasesDir, 'v1.0.10', 'darwin-arm64', process.platform)
+    seedSyntheticSlot(paths.releasesDir, 'v1.0.11', 'darwin-arm64', process.platform)
+    writeCurrentVersion(paths.currentFile, 'v1.0.9')
+
+    const stageParent = join(archiveBuildDir, 'stage-v1.1.0')
+    const slotDirV110 = seedSyntheticSlot(stageParent, 'v1.1.0', 'darwin-arm64', process.platform)
+    const archiveFile = 'reins-v1.1.0-darwin-arm64.tar.gz'
+    const archivePath = join(archiveBuildDir, archiveFile)
+    await createTar({ gzip: true, cwd: slotDirV110, file: archivePath, portable: true }, ['release.json', 'node', 'app', 'supervisor'])
+    const archiveSha = await sha256File(archivePath)
+    const archiveBytes = readFileSync(archivePath).byteLength
+
+    const manifestV110: LatestReleaseManifest = {
+      schemaVersion: 1,
+      editionVersion: 'v1.1.0',
+      tag: 'reins-v1.1.0',
+      dshCoreVersion: '0.2.3-alpha.3',
+      commit: '111111111111',
+      publishedAt: '2026-12-10T00:00:00.000Z',
+      assets: {
+        'darwin-arm64': { file: archiveFile, sha256: archiveSha, bytes: archiveBytes },
+      },
+    }
+
+    const result = await stageReleaseUpdate({
+      paths,
+      config: {
+        port: 3180,
+        host: '127.0.0.1',
+        enabledAliases: ['loom', 'lumen'],
+        repo: 'dqrcsc/deepseek-harness',
+      },
+      fallbackMirrorOverride: FALLBACK_MIRROR_DISABLED,
+      targetOverride: 'darwin-arm64',
+      fetchImpl: async (url: string): Promise<Response> => {
+        if (url.endsWith('/releases/latest/download/latest.json')) {
+          return new Response(JSON.stringify(manifestV110), { status: 200 })
+        }
+        if (url.endsWith(`/releases/download/reins-v1.1.0/${archiveFile}`)) {
+          return new Response(readFileSync(archivePath), { status: 200 })
+        }
+        return new Response('not found', { status: 404 })
+      },
+    })
+
+    expect(result.outcome).toBe('ready')
+    expect(result.targetVersion).toBe('v1.1.0')
+    expect(existsSync(join(paths.releasesDir, 'v1.1.0'))).toBe(true)
+    expect(existsSync(join(paths.releasesDir, 'v1.0.9'))).toBe(true)
+    expect(existsSync(join(paths.releasesDir, 'v1.0.8'))).toBe(true)
+    expect(existsSync(join(paths.releasesDir, 'v1.0.10'))).toBe(false)
+    expect(existsSync(join(paths.releasesDir, 'v1.0.11'))).toBe(false)
+    expect(existsSync(join(paths.releasesDir, 'v1.0.7'))).toBe(false)
   })
 })
