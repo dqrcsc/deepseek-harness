@@ -259,9 +259,12 @@ export function apply(ctx: Context, config: Config = {}): void {
         return
       }
       const headerRoute = session.requestHeader()?.config
+      const fallbackRoute = headerRoute === undefined
+        ? undefined
+        : { provider: headerRoute.provider, model: headerRoute.model }
       const route = resolved.provider !== undefined && resolved.model !== undefined
         ? { provider: resolved.provider, model: resolved.model }
-        : (headerRoute === undefined ? undefined : { provider: headerRoute.provider, model: headerRoute.model })
+        : (ctx.get('auxiliaryModel')?.resolveRoute('memoryExtraction', fallbackRoute) ?? fallbackRoute)
       if (route === undefined || state.completedExchanges.length === 0) {
         state.completedExchanges.length = 0
         return

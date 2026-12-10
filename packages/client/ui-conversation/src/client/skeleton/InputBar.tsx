@@ -17,7 +17,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import type { ChangeEvent, KeyboardEvent, MouseEvent } from 'react'
 import clsx from 'clsx'
 import {
-  focusWithoutRing, IconPlusOutlineMedium, IconTriangleRightFillRegular, IconWarningOutlineRegular, Toast, Tooltip,
+  Button, focusWithoutRing, IconPlusOutlineMedium, IconTriangleRightFillRegular, IconWarningOutlineRegular, Modal, Toast, Tooltip,
 } from '@deepseek-ai/dsh-client-ui-primitives/client'
 // Type-only: the `useMobile` standard prop merge.
 import type {} from '@deepseek-ai/dsh-client-ui-responsive/client'
@@ -38,6 +38,13 @@ import {
 } from '../input/editor/view-binding.ts'
 import { resolveSubmitMode } from '../input/submission-policy.ts'
 import { ABSENT_GHOST_SUGGESTION } from '../input/input-suggestion.ts'
+import {
+  composePastedSnippetsText,
+  createPastedTextSnippet,
+  formatSnippetBytes,
+  shouldCollapsePastedText,
+  type PastedTextSnippet,
+} from '../input/pasted-snippets.ts'
 import { attachmentErrorText, imageSizeText } from '../image-labels.ts'
 import { IMAGE_MEDIA_TYPES, isImageMediaType } from '../service.ts'
 import { ContextMeter } from './ContextMeter.tsx'
@@ -51,7 +58,7 @@ export const InputBar = memo(function InputBar({
   retryFileUpload, registerFileIntake,
   toggleCommandMenu, stop, retry, t,
   renderSlot, renderSlotChain, useBusyEnter, useFileUploads, useNotices, useLexicon, useMenuLauncher, useStopShortcut,
-  useAccess, useMobile, useDocumentPortal,
+  useAccess, useMobile, useDocumentPortal, useSessionStatus,
   useProjection, sessionId, variant, occurrence, disabled: inert = false, blocked,
   workspacePickerOpen = false, onRequestWorkspace,
   placeholder, accessory,
@@ -89,6 +96,8 @@ export const InputBar = memo(function InputBar({
   useEffect(() => { setActivity(false) }, [sessionId])
   const promptError = useSession(s => s.promptError) ?? null
   const running = useSession(s => s.running) ?? false
+  const awaitingInteraction = useSessionStatus(statuses =>
+    sessionId === undefined ? false : statuses.get(sessionId)?.pendingInteraction !== undefined)
   const retryableFailure = useProjection('conversationContinuation') ?? undefined
   const pendingHumanInput = useProjection('inbox', inbox =>
     inbox?.['next-step'].some(message =>
@@ -113,7 +122,14 @@ export const InputBar = memo(function InputBar({
     () => input === undefined || resolveDraftAttachments === undefined ? [] : resolveDraftAttachments(input.attachmentIds),
     [resolveDraftAttachments, input?.attachmentIds],
   )
-  const empty = draft.trim() === '' && attachments.length === 0
+  const [pastedSnippets, setPastedSnippets] = useState<readonly PastedTextSnippet[]>([])
+  const [editingSnippet, setEditingSnippet] = useState<PastedTextSnippet | null>(null)
+  const snippetCounter = useRef(0)
+  useEffect(() => {
+    setPastedSnippets([])
+    setEditingSnippet(null)
+  }, [sessionId])
+  const empty = draft.trim() === '' && attachments.length === 0 && pastedSnippets.length === 0
   const uploads = useFileUploads(snapshot => snapshot)
   // Send waits for every picked file and every uploading image: uploading and
   // failed drafts both hold the gate (a failed upload is retried or removed,
@@ -189,7 +205,8 @@ export const InputBar = memo(function InputBar({
   const editorDisabled = removed || (locked && !workspaceTrigger)
   const editable = live && !locked && !machineBusy
   const steeringAvailable = subagent === null || subagent.address.mode === 'continuable'
-  const canSteerQueue = !locked && !machineBusy && !commandMenuOpen && empty && running && steeringAvailable
+  const effectiveSteeringAvailable = steeringAvailable && !awaitingInteraction
+  const canSteerQueue = !locked && !machineBusy && !commandMenuOpen && empty && running && effectiveSteeringAvailable
     && input.queue.length > 0
 
   useEffect(() => {
@@ -303,15 +320,30 @@ export const InputBar = memo(function InputBar({
     if (picked.length > 0) intakeFiles(picked)
   }
 
+  const onLongPaste = useCallback((text: string): boolean => {
+    if (!shouldCollapsePastedText(text)) return false
+    snippetCounter.current += 1
+    const snippet = createPastedTextSnippet(text, `paste-${String(snippetCounter.current)}`)
+    setPastedSnippets(prev => [...prev, snippet])
+    return true
+  }, [])
+  const flushPastedSnippets = useCallback((): void => {
+    if (pastedSnippets.length === 0 || inputActions === undefined) return
+    const merged = composePastedSnippetsText(pastedSnippets, draft)
+    inputActions.setDraft(merged)
+    setPastedSnippets([])
+    setEditingSnippet(null)
+  }, [draft, inputActions, pastedSnippets])
+
   // The keymap handlers read live bar state through this ref so the editor
   // registration survives re-renders without re-arming per keystroke.
   const gate = useRef({
-    locked, machineBusy, canSteerQueue, running, steeringAvailable, busyEnter,
-    intakeFiles, uploadsPending, uploadsHeldText, showToast, canAcceptDrop,
+    locked, machineBusy, canSteerQueue, running, steeringAvailable: effectiveSteeringAvailable, busyEnter,
+    intakeFiles, uploadsPending, uploadsHeldText, showToast, canAcceptDrop, onLongPaste, beforeSubmit: flushPastedSnippets,
   })
   gate.current = {
-    locked, machineBusy, canSteerQueue, running, steeringAvailable, busyEnter,
-    intakeFiles, uploadsPending, uploadsHeldText, showToast, canAcceptDrop,
+    locked, machineBusy, canSteerQueue, running, steeringAvailable: effectiveSteeringAvailable, busyEnter,
+    intakeFiles, uploadsPending, uploadsHeldText, showToast, canAcceptDrop, onLongPaste, beforeSubmit: flushPastedSnippets,
   }
 
   useEffect(() => {
@@ -404,7 +436,7 @@ export const InputBar = memo(function InputBar({
   const primaryDisabled = primaryStops ? stopAction === undefined
     : (!primaryRetries && empty) || disabled || machineBusy || uploadsPending
   const interruptible = running && steeringAvailable && sending
-  const primarySubmitMode = resolveSubmitMode(busyEnter, running, 'enter', steeringAvailable)
+  const primarySubmitMode = resolveSubmitMode(busyEnter, running, 'enter', effectiveSteeringAvailable)
   const plainMessageDraft = !empty && input?.phase === 'plain' && !draft.trimStart().startsWith('/')
   const primaryLabel = primaryStops
     ? t('input.stop')
@@ -412,7 +444,7 @@ export const InputBar = memo(function InputBar({
       ? t('input.sending')
       : primaryRetries
         ? t('input.continue')
-        : running && steeringAvailable && !disabled && !uploadsPending && plainMessageDraft
+        : running && effectiveSteeringAvailable && !disabled && !uploadsPending && plainMessageDraft
           ? t(primarySubmitMode === 'steer' ? 'input.send.steer' : 'input.send.queue')
           : t('input.send')
   const onPrimary = (): void => {
@@ -426,7 +458,10 @@ export const InputBar = memo(function InputBar({
     }
     if (keyboard === undefined) return // absent machine: the button is disabled
     /* v8 ignore next -- defensive: the primary button is disabled for empty, disabled, and pending-upload states. */
-    if (!empty && !disabled && !machineBusy && !uploadsPending) keyboard.submit(primarySubmitMode, 'click')
+    if (!empty && !disabled && !machineBusy && !uploadsPending) {
+      flushPastedSnippets()
+      keyboard.submit(primarySubmitMode, 'click')
+    }
   }
 
   // Claim ghost hint: rendered by CSS as generated content after the last
@@ -504,6 +539,78 @@ export const InputBar = memo(function InputBar({
             size: imageSizeText(imageLimits.maxImageBytes),
           },
         })}
+        {pastedSnippets.length > 0 && (
+          <div className={css.pastedRail} data-pasted-snippets="">
+            {pastedSnippets.map(snippet => (
+              <div key={snippet.id} className={css.pastedChip}>
+                <button
+                  type="button"
+                  className={css.pastedChipMain}
+                  title={snippet.preview}
+                  onClick={() => { setEditingSnippet(snippet) }}
+                >
+                  <span className={css.pastedChipLabel}>
+                    {t('pasted.chipLabel', { lines: snippet.lines, size: formatSnippetBytes(snippet.bytes) })}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  className={css.pastedChipRemove}
+                  aria-label={t('pasted.remove')}
+                  onClick={() => {
+                    setPastedSnippets(prev => prev.filter(item => item.id !== snippet.id))
+                  }}
+                >
+                  ×
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+        {editingSnippet !== null && (
+          <Modal
+            open
+            closeLabel={t('templates.cancel')}
+            onClose={() => { setEditingSnippet(null) }}
+            title={t('pasted.modalTitle', {
+              lines: editingSnippet.lines,
+              size: formatSnippetBytes(editingSnippet.bytes),
+            })}
+          >
+            <div className={css.pastedModalBody}>
+              <textarea
+                className={css.pastedTextarea}
+                value={editingSnippet.text}
+                onChange={(e) => {
+                  setEditingSnippet(createPastedTextSnippet(e.target.value, editingSnippet.id))
+                }}
+              />
+              <div className={css.pastedModalActions}>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => {
+                    keyboard?.paste(editingSnippet.text)
+                    setPastedSnippets(prev => prev.filter(item => item.id !== editingSnippet.id))
+                    setEditingSnippet(null)
+                  }}
+                >
+                  {t('pasted.expandInline')}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="primary"
+                  onClick={() => {
+                    setPastedSnippets(prev => prev.map(item => (item.id === editingSnippet.id ? editingSnippet : item)))
+                    setEditingSnippet(null)
+                  }}
+                >
+                  {t('pasted.save')}
+                </Button>
+              </div>
+            </div>
+          </Modal>
+        )}
         {/* One scrollport, one text surface: the contenteditable grows with
             its content and .scroll — capped at 14 lines in CSS — is the only
             thing that scrolls. Chips are decorator portals inside the same

@@ -180,13 +180,18 @@ export interface SessionTitleLlmResponse {
   readonly model: SessionTitleModelIdentity
 }
 
-/** Resolve the explicit pair or the exact route captured from `request/header`. */
+/** Resolve the explicit pair, user auxiliary slot, or the exact route captured from `request/header`. */
 function resolveRoute(
+  ctx: Context,
   config: ResolvedSessionTitleLlmConfig,
   request: SessionTitleProviderRequest,
 ): SessionTitleModelIdentity {
   if (config.provider !== undefined && config.model !== undefined) {
     return { provider: config.provider, model: config.model }
+  }
+  const auxiliary = ctx.get('auxiliaryModel')?.resolveRoute('title', request.route)
+  if (auxiliary !== undefined) {
+    return auxiliary
   }
   if (request.route === undefined) {
     throw new Error('session-title-llm: no logged request route is available; configure provider and model together')
@@ -248,7 +253,7 @@ export async function executeSessionTitleLlm(
   if (inputBytes > config.maxInputBytes) {
     throw new Error(`session-title-llm: input is ${inputBytes} bytes, exceeding maxInputBytes ${config.maxInputBytes}`)
   }
-  const route = resolveRoute(config, request)
+  const route = resolveRoute(ctx, config, request)
   const messages: Message[] = [createUserMessage({
     content: [{ type: 'text', text: prepared.input }],
     source: { kind: 'dsh-session-title-llm' },

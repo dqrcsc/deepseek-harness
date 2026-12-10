@@ -141,6 +141,7 @@ export type QueueAction =
   }
   | { readonly kind: 'remove' }
   | { readonly kind: 'steer' }
+  | { readonly kind: 'reorder'; readonly direction: 'up' | 'down' }
 
 /** One Session list entry. */
 export interface SessionSummary {

@@ -606,3 +606,23 @@ export interface GenerateOptions<Purpose extends string = LlmRequestPurpose> {
 }
 
 export type { MessageId, ToolCallId, ProviderRequestId, LlmAttemptId, ReasoningEffortId } from './brand.ts'
+
+/** Background auxiliary model-call purposes that may route to a dedicated lightweight model. */
+export type AuxiliaryModelPurpose = 'title' | 'memoryExtraction' | 'inputSuggestion'
+
+/** Exact provider and model pair selected for an auxiliary model request. */
+export interface AuxiliaryModelRoute {
+  readonly provider: string
+  readonly model: string
+}
+
+/** Read-only service resolving user-configured lightweight routes for auxiliary background tasks. */
+export interface AuxiliaryModelResolver {
+  /**
+   * Resolve the preferred route for one auxiliary purpose, falling back when unset or unavailable.
+   * @param purpose - auxiliary task kind.
+   * @param fallback - caller's session or default route fallback.
+   * @returns resolved route or fallback.
+   */
+  resolveRoute(purpose: AuxiliaryModelPurpose, fallback?: AuxiliaryModelRoute): AuxiliaryModelRoute | undefined
+}

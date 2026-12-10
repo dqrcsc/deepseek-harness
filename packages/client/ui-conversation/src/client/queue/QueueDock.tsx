@@ -103,9 +103,12 @@ export type QueueDockProps = PropsRuntime<'conversation.input.dock'> & QueueDock
  * collapsible count header; an empty queue renders nothing. Local queued submissions
  * show sending status and disabled actions until their Host queue rows arrive.
  */
-export function QueueDock({ useSession, useProjection, updateQueue, notify, loadImage, renderFactorySlot, t }: QueueDockProps) {
+export function QueueDock({
+  sessionId, useSession, useSessionStatus, useProjection, updateQueue, notify, loadImage, renderFactorySlot, t,
+}: QueueDockProps) {
   const inbox = useProjection('inbox') as unknown as InboxState | undefined
   const pendingSubmissions = useSession(s => s.pendingSubmissions)
+  const blockedByInteraction = useSessionStatus(statuses => statuses.get(sessionId)?.pendingInteraction !== undefined)
   const queue = useMemo(() => {
     const rows = inbox?.['next-turn'] ?? EMPTY_QUEUE
     const inChat = new Set(pendingSubmissions.filter(item => item.placement === 'transcript').map(item => item.requestId))
@@ -123,6 +126,7 @@ export function QueueDock({ useSession, useProjection, updateQueue, notify, load
   }, [pendingSubmissions, queue])
   const rowCount = queue.length + pendingQueue.length
   const running = useSession(s => s.running)
+  const canSteer = running && !blockedByInteraction
   const queueMutable = useSession(s => s.subagent === null || s.subagent.address.mode === 'continuable')
   const [editing, setEditing] = useState<{ id: MessageId; text: string } | null>(null)
   const [busy, setBusy] = useState<MessageId | null>(null)
@@ -131,7 +135,9 @@ export function QueueDock({ useSession, useProjection, updateQueue, notify, load
 
   useEffect(() => {
     if (rowCount === 0 && !collapsed) setCollapsed(true)
-    if (editing !== null && (!queueMutable || !queue.some(row => row.id === editing.id))) setEditing(null)
+    if (editing !== null && (!queueMutable || !queue.some(row => row.id === editing.id))) {
+      setEditing(null)
+    }
   }, [collapsed, editing, queue, queueMutable, rowCount])
 
   if (rowCount === 0) return null
@@ -188,8 +194,8 @@ export function QueueDock({ useSession, useProjection, updateQueue, notify, load
             </span>
           </button>
         )}
-        <ul id={listId} className={css.list} hidden={!listVisible}>
-          {listVisible && queue.map((row) => {
+        {rowCount > 0 && <ul id={listId} className={css.list} hidden={!listVisible}>
+          {listVisible && queue.map((row, rowIndex) => {
             const attachments = queueAttachments(row.content)
             const text = textOf(row.content)
             return (
@@ -265,6 +271,44 @@ export function QueueDock({ useSession, useProjection, updateQueue, notify, load
                     )
                     : (
                       <>
+                        {queue.length > 1 && (
+                          <>
+                            <Tooltip portal label={t('queue.moveUp')} side="bottom" delayMs={500} disabled={rowIndex === 0}>
+                              <button
+                                type="button"
+                                className={css.action}
+                                aria-label={t('queue.moveUp')}
+                                disabled={busy !== null || rowIndex === 0}
+                                onClick={() => {
+                                  void applyAction(
+                                    row.id,
+                                    { kind: 'reorder', direction: 'up' },
+                                    t('queue.reorderFailed'),
+                                  )
+                                }}
+                              >
+                                <IconChevronUpOutlineRegular size={14} />
+                              </button>
+                            </Tooltip>
+                            <Tooltip portal label={t('queue.moveDown')} side="bottom" delayMs={500} disabled={rowIndex === queue.length - 1}>
+                              <button
+                                type="button"
+                                className={css.action}
+                                aria-label={t('queue.moveDown')}
+                                disabled={busy !== null || rowIndex === queue.length - 1}
+                                onClick={() => {
+                                  void applyAction(
+                                    row.id,
+                                    { kind: 'reorder', direction: 'down' },
+                                    t('queue.reorderFailed'),
+                                  )
+                                }}
+                              >
+                                <IconChevronDownOutlineRegular size={14} />
+                              </button>
+                            </Tooltip>
+                          </>
+                        )}
                         <Tooltip portal label={t('queue.edit')} side="bottom" delayMs={500} disabled={text === null}>
                           <button
                             type="button"
@@ -298,13 +342,13 @@ export function QueueDock({ useSession, useProjection, updateQueue, notify, load
                             <IconTrashOutlineRegular size={14} />
                           </button>
                         </Tooltip>
-                        <Tooltip portal label={t('queue.steer')} side="bottom" delayMs={500} disabled={!running}>
+                        <Tooltip portal label={t('queue.steer')} side="bottom" delayMs={500} disabled={!canSteer}>
                           <button
                             type="button"
                             className={css.action}
                             aria-label={t('queue.steer')}
-                            title={running ? undefined : t('queue.steer.unavailable')}
-                            disabled={busy !== null || !running}
+                            title={canSteer ? undefined : blockedByInteraction ? t('queue.steer.blocked') : t('queue.steer.unavailable')}
+                            disabled={busy !== null || !canSteer}
                             onClick={() => {
                               void applyAction(
                                 row.id,
@@ -384,7 +428,7 @@ export function QueueDock({ useSession, useProjection, updateQueue, notify, load
               </li>
             )
           })}
-        </ul>
+        </ul>}
       </div>
     </div>
   )

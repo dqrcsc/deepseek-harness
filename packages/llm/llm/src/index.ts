@@ -60,6 +60,8 @@ export type { ConfigureCall, LlmCallConfig, LlmCallConfigAdapterDefaults, LlmCal
 declare module '@deepseek-ai/cordis' {
   interface Context {
     llm: LlmRuntime
+    /** Optional user-configured lightweight model resolver for background auxiliary requests. */
+    auxiliaryModel?: import('./types.ts').AuxiliaryModelResolver
   }
 
   interface Events {

@@ -362,8 +362,8 @@ describe('QueueDock', () => {
 
     fireEvent.click(header)
     expect(header.getAttribute('aria-expanded')).toBe('true')
-    // Expanded renders one Edit/Remove/Steer group per row, plus the header.
-    expect(view.getAllByRole('button')).toHaveLength(1 + 2 * 3)
+    // Expanded renders one MoveUp/MoveDown/Edit/Remove/Steer group per row, plus the header.
+    expect(view.getAllByRole('button')).toHaveLength(1 + 2 * 5)
     expect(view.getByText('one')).toBeTruthy()
     expect(view.getByText('two')).toBeTruthy()
 
@@ -516,7 +516,7 @@ describe('QueueDock', () => {
     fireEvent.click(getByRole('button', { name: '2 条排队消息' }))
     expect([...container.querySelectorAll('li')].map(item => item.textContent))
       .toEqual(['第一条排队消息', 'image'])
-    expect(container.querySelectorAll('button')).toHaveLength(7)
+    expect(container.querySelectorAll('button')).toHaveLength(11)
     expect(container.querySelectorAll('[aria-label="编辑排队消息"]')).toHaveLength(2)
     expect(container.querySelectorAll('[aria-label="删除排队消息"]')).toHaveLength(2)
     expect(container.querySelectorAll('[aria-label="插话发送"]')).toHaveLength(2)

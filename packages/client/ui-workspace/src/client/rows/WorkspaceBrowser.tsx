@@ -32,11 +32,13 @@ import { workspaceDisplayTitle } from '@deepseek-ai/dsh-api-workspace-controller
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { WorkspaceBrowserProps } from '../contract/slots.ts'
-import type { ArchivedFilter, GroupNode, SearchResultNode, SessionNode, SessionOrderBy, SessionRowState } from '../tree.ts'
+import type {
+  ArchivedFilter, GroupNode, SearchResultNode, SessionNode, SessionOrderBy, SessionRowState, SessionStatusFilter,
+} from '../tree.ts'
 import {
-  currentRowSessionId, deriveFlat, deriveGroups, deriveSearchResults, deriveTrashGroups, orderByRecency,
-  sessionSearchIndex, owningGroupKey, owningParentFolder, pinCurrentBlank, reconcileManualOrder, sessionMemberIds,
-  UNGROUPED_KEY,
+  currentRowSessionId, deriveFlat, deriveGroups, deriveSearchResults, deriveTrashGroups, filterFlatByStatus,
+  filterGroupsByStatus, orderByRecency, sessionSearchIndex, owningGroupKey, owningParentFolder, pinCurrentBlank,
+  reconcileManualOrder, sessionMemberIds, summarizeSessionStatuses, UNGROUPED_KEY,
 } from '../tree.ts'
 import { ProjectRowItem, SearchResultItem, SessionNodeItem } from './Rows.tsx'
 import { FLAT_SESSION_ORDER_KEY, type SessionGroupBy } from '../stores.ts'
@@ -287,6 +289,10 @@ type SessionTreeProps = Pick<
   rowState: SessionRowState
   /** Switch the archived filter back to the default hide-archived view. */
   onLeaveArchivedOnly: () => void
+  /** Active operational status filter pill. */
+  statusFilter: SessionStatusFilter
+  /** Reset the operational status filter back to all sessions. */
+  onResetStatusFilter: () => void
   /** Open the rename dialog from a row title double-click. */
   onSessionRenameRequest: (sessionId: SessionNode['id'], currentTitle: string) => void
   /** One Session chosen from search that must be exposed and scrolled into view. */
@@ -295,8 +301,21 @@ type SessionTreeProps = Pick<
   onSessionRevealed: (sessionId: SessionId) => void
 }
 
-/** The list-empty placeholder — a glyph over the text; the archived-only view names its filter and offers the way back. */
-function EmptySessions({ rowState, onLeaveArchivedOnly, t }: Pick<SessionTreeProps, 'rowState' | 'onLeaveArchivedOnly' | 't'>) {
+/** The list-empty placeholder — a glyph over the text; active filters name themselves and offer the way back. */
+function EmptySessions({ rowState, onLeaveArchivedOnly, statusFilter, onResetStatusFilter, t }: Pick<
+  SessionTreeProps, 'rowState' | 'onLeaveArchivedOnly' | 'statusFilter' | 'onResetStatusFilter' | 't'
+>) {
+  if (statusFilter !== 'all') {
+    return (
+      <div className={css.emptyState} data-row-key="empty">
+        <IconQueueOutlineRegular size={24} />
+        <div>{t('statusFilter.empty')}</div>
+        <button type="button" className={css.emptyAction} onClick={onResetStatusFilter}>
+          {t('statusFilter.reset')}
+        </button>
+      </div>
+    )
+  }
   const archivedOnly = rowState.archivedFilter === 'only'
   return (
     <div className={css.emptyState} data-row-key="empty">
@@ -314,7 +333,7 @@ function EmptySessions({ rowState, onLeaveArchivedOnly, t }: Pick<SessionTreePro
 /** The scrolling session tree; unmounting drops the sessions subscription and the session watermarks. */
 function SessionTree({
   list, useSessionStatus, startSession, open, workspaces, ungroupedSessionIds,
-  rowState, onLeaveArchivedOnly,
+  rowState, onLeaveArchivedOnly, statusFilter, onResetStatusFilter,
   workspaceReady, animationResetKey, usePanelInfo, useSessionAccess, useWorkspaceAccess,
   onSessionRenameRequest,
   renderSlot, renderFactorySlot, useContextMenuOpener, useContextMenu,
@@ -366,16 +385,20 @@ function SessionTree({
     return keys
   }, [currentGroup, parents])
   const expandedGroups = useMemo(() => {
+    const allKeys = [...workspaces.map(workspace => workspace.workspaceId), UNGROUPED_KEY]
+    if (statusFilter !== 'all') return allKeys
     const ancestorKeys = new Set<string | undefined>(parents.values())
-    return [...workspaces.map(workspace => workspace.workspaceId), UNGROUPED_KEY]
-      .filter(key => groupExpansion[key] ?? ancestorKeys.has(key))
-  }, [groupExpansion, parents, workspaces])
+    return allKeys.filter(key => groupExpansion[key] ?? ancestorKeys.has(key))
+  }, [groupExpansion, parents, statusFilter, workspaces])
   const groups = useMemo(
-    () => deriveGroups(list, workspaces, rowState, statuses, {
-      expandedGroups,
-      ungroupedOrder: ungroupedSessionIds,
-    }),
-    [list, workspaces, rowState, statuses, expandedGroups, ungroupedSessionIds],
+    () => filterGroupsByStatus(
+      deriveGroups(list, workspaces, rowState, statuses, {
+        expandedGroups,
+        ungroupedOrder: ungroupedSessionIds,
+      }),
+      statusFilter,
+    ),
+    [list, workspaces, rowState, statuses, expandedGroups, ungroupedSessionIds, statusFilter],
   )
   useEffect(() => {
     for (let key = revealGroup; key !== undefined; key = parents.get(key)) {
@@ -667,7 +690,13 @@ function SessionTree({
         resetKey={JSON.stringify([animationResetKey, watermarkMotionKey])}
       >
         {groups.length === 0 && (
-          <EmptySessions rowState={rowState} onLeaveArchivedOnly={onLeaveArchivedOnly} t={t} />
+          <EmptySessions
+            rowState={rowState}
+            onLeaveArchivedOnly={onLeaveArchivedOnly}
+            statusFilter={statusFilter}
+            onResetStatusFilter={onResetStatusFilter}
+            t={t}
+          />
         )}
         {groupRows}
       </AnimatedRows>
@@ -677,7 +706,8 @@ function SessionTree({
 
 /** The flat "In one list" body: every session is one draggable top-level row. */
 function FlatList({
-  list, sessionIds, rowState, onLeaveArchivedOnly, useSessionStatus, useSessionAccess, open, onSessionRenameRequest,
+  list, sessionIds, rowState, onLeaveArchivedOnly, statusFilter, onResetStatusFilter,
+  useSessionStatus, useSessionAccess, open, onSessionRenameRequest,
   usePanelInfo, setSessionOrder, workspaceReady, animationResetKey,
   revealSessionId, onSessionRevealed, renderSlot, renderFactorySlot, useContextMenuOpener, useContextMenu, home, t,
 }: Pick<
@@ -696,6 +726,8 @@ function FlatList({
   | 'onSessionRevealed'
   | 'rowState'
   | 'onLeaveArchivedOnly'
+  | 'statusFilter'
+  | 'onResetStatusFilter'
   | 'home'
   | 't'
 > & {
@@ -705,8 +737,8 @@ function FlatList({
   const panelActive = usePanelInfo(info => info.activePanelId !== null)
   const statuses = useSessionStatus(s => s)
   const rows = useMemo(
-    () => deriveFlat(list, sessionIds, rowState, statuses),
-    [list, sessionIds, rowState, statuses],
+    () => filterFlatByStatus(deriveFlat(list, sessionIds, rowState, statuses), statusFilter),
+    [list, sessionIds, rowState, statuses, statusFilter],
   )
   const [drag, setDrag] = useState<DragState | null>(null)
   const dropCommitted = useRef(false)
@@ -733,7 +765,13 @@ function FlatList({
         resetKey={animationResetKey}
       >
         {rows.length === 0 && (
-          <EmptySessions rowState={rowState} onLeaveArchivedOnly={onLeaveArchivedOnly} t={t} />
+          <EmptySessions
+            rowState={rowState}
+            onLeaveArchivedOnly={onLeaveArchivedOnly}
+            statusFilter={statusFilter}
+            onResetStatusFilter={onResetStatusFilter}
+            t={t}
+          />
         )}
         {rows.map((node) => {
           const active = drag !== null && drag.pinned === node.pinned
@@ -1414,6 +1452,33 @@ export function WorkspaceBrowser({
     }
   }, [normalizedQuery, searchSessions])
 
+  const [statusFilter, setStatusFilter] = useState<SessionStatusFilter>('all')
+  const statuses = useSessionStatus(s => s)
+  const statusCounts = useMemo(
+    () => summarizeSessionStatuses(list, statuses, { archivedSessionIds, trashedSessionIds, archivedFilter }),
+    [list, statuses, archivedSessionIds, trashedSessionIds, archivedFilter],
+  )
+  const showStatusFilterBar = wide && normalizedQuery === '' && (
+    statusFilter !== 'all'
+    || statusCounts.attention > 0
+    || statusCounts.running > 0
+    || statusCounts.unread > 0
+  )
+  const resetStatusFilter = useCallback(() => { setStatusFilter('all') }, [])
+  const guardedOpenRef = useRef(guardedOpen)
+  guardedOpenRef.current = guardedOpen
+  useEffect(() => {
+    const onFocusSession = (event: Event): void => {
+      const detail = (event as CustomEvent<{ sessionId?: SessionId } | null>).detail
+      const sessionId = detail?.sessionId
+      if (sessionId === undefined) return
+      setStatusFilter('all')
+      setRevealSessionId(sessionId)
+      guardedOpenRef.current(sessionId)
+    }
+    window.addEventListener('reins:focus-session', onFocusSession)
+    return () => { window.removeEventListener('reins:focus-session', onFocusSession) }
+  }, [])
   // The search results' restore button; the row actions own the rest of the
   // Session verbs as slot entries.
   const onSessionUnarchive = (sessionId: SessionNode['id']) => {
@@ -1559,6 +1624,43 @@ export function WorkspaceBrowser({
         </Tooltip>
       </div>}
 
+      {showStatusFilterBar && (
+        <div
+          className={css.statusFilterBar}
+          role="group"
+          aria-label={t('statusFilter.aria')}
+          data-sidebar-status-filter=""
+        >
+          {([
+            ['all', t('statusFilter.all'), 0],
+            ['attention', t('statusFilter.attention'), statusCounts.attention],
+            ['running', t('statusFilter.running'), statusCounts.running],
+            ['unread', t('statusFilter.unread'), statusCounts.unread],
+          ] as const).map(([key, label, count]) => (
+            <button
+              key={key}
+              type="button"
+              className={clsx(css.statusFilterPill, statusFilter === key && css.statusFilterPillActive)}
+              aria-pressed={statusFilter === key}
+              data-status-filter={key}
+              onClick={() => { setStatusFilter(key) }}
+            >
+              <span>{label}</span>
+              {count > 0 && (
+                <span
+                  className={clsx(
+                    css.statusFilterBadge,
+                    key === 'attention' && css.statusFilterBadgeAttention,
+                  )}
+                >
+                  {count}
+                </span>
+              )}
+            </button>
+          ))}
+        </div>
+      )}
+
       {/* Always-mounted seat keeps the region's flex slot while the list
           itself is wide-only. */}
       <div ref={wide ? bindScrollerRef : undefined} className={css.listArea} data-sidebar-list-area="">
@@ -1592,8 +1694,10 @@ export function WorkspaceBrowser({
                     sessionIds={orderedFlatSessionIds}
                     rowState={rowState}
                     onLeaveArchivedOnly={leaveArchivedOnly}
+                    statusFilter={statusFilter}
+                    onResetStatusFilter={resetStatusFilter}
                     workspaceReady={workspaceReady}
-                    animationResetKey={`${groupBy}/${orderBy}/${archivedFilter}`}
+                    animationResetKey={`${groupBy}/${orderBy}/${archivedFilter}/${statusFilter}`}
                     useSessionStatus={useSessionStatus}
                     open={guardedOpen}
                     onSessionRenameRequest={requestSessionRename}
@@ -1623,12 +1727,14 @@ export function WorkspaceBrowser({
                     ungroupedSessionIds={orderedUngroupedSessionIds}
                     workspaceReady={workspaceReady}
                     nestWorkspaces={groupBy === 'workspace-tree'}
-                    animationResetKey={`${groupBy}/${orderBy}/${archivedFilter}`}
+                    animationResetKey={`${groupBy}/${orderBy}/${archivedFilter}/${statusFilter}`}
                     groupExpansion={groupExpansion}
                     setGroupExpanded={actions.setGroupExpanded}
                     setSessionOrder={saveSessionOrder}
                     rowState={rowState}
                     onLeaveArchivedOnly={leaveArchivedOnly}
+                    statusFilter={statusFilter}
+                    onResetStatusFilter={resetStatusFilter}
                     startSession={startSession}
                     open={guardedOpen}
                     insertWorkspaceBefore={insertWorkspaceBefore}

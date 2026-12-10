@@ -475,7 +475,8 @@ export class InputSuggestionController {
     analysis: SessionSuggestionAnalysis,
     signal: AbortSignal,
   ): Promise<SessionSuggestInputValue> {
-    const route = analysis.route ?? this.resolveDefaultRoute()
+    const fallbackRoute = analysis.route ?? this.resolveDefaultRoute()
+    const route = this.ctx.get('auxiliaryModel')?.resolveRoute('inputSuggestion', fallbackRoute) ?? fallbackRoute
     if (route === undefined) {
       return { suggestion: null, turnSeq: analysis.turnSeq }
     }

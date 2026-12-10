@@ -13,6 +13,7 @@ import {
   RotatingLogWriter,
   atomicWriteText,
   compareVersions,
+  ensureReinsDefaultBundles,
   extractWebLaunchUrl,
   isExecutedAsMain,
   isJsonRecord,
@@ -249,6 +250,16 @@ export async function runSupervisor(options: SupervisorRunOptions = {}): Promise
   rmSync(paths.webUrlFile, { force: true })
 
   const logger = new RotatingLogWriter(paths.daemonLogFile, options.maxLogBytes)
+  try {
+    const seeded = ensureReinsDefaultBundles(paths.dataDir)
+    if (seeded.added.length > 0) {
+      logger.writeLine(`[${new Date().toISOString()}] seeded Reins default bundles: ${seeded.added.join(', ')}`)
+    }
+  } catch (error) {
+    logger.writeLine(
+      `[${new Date().toISOString()}] warn: failed to seed default bundles: ${error instanceof Error ? error.message : String(error)}`,
+    )
+  }
   const startedAt = new Date().toISOString()
   const config = readReinsConfig(paths.configFile)
   const activeVersion = options.version ?? readCurrentVersion(paths.currentFile)

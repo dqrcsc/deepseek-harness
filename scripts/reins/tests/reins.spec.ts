@@ -15,9 +15,11 @@ import { injectInstallerDefaultFallback } from '../../build-reins-release.ts'
 import { runReinsCli } from '../cli.ts'
 import {
   FALLBACK_MIRROR_DISABLED,
+  REINS_DEFAULT_OPTIONAL_BUNDLES,
   REINS_UPDATE_RUN_DIR_ENV,
   RotatingLogWriter,
   compareVersions,
+  ensureReinsDefaultBundles,
   extractWebLaunchUrl,
   isExecutedAsMain,
   normalizeVersionTag,
@@ -1285,5 +1287,61 @@ describe('Reins dual-slot upgrader, automatic rollback, CLI personas, and POSIX 
 
     // Clean up stub supervisor process after verifying activation.
     await runReinsCli(['--root', rootDir, 'stop'], { env: { PATH: '' }, platform: 'darwin', stdout: () => {}, stderr: () => {} })
+  })
+
+  it('seeds default Reins optional bundles once on fresh and upgraded profiles without re-adding user removals', () => {
+    const dataDir = createTempDir('reins-seed-bundles-')
+    const first = ensureReinsDefaultBundles(dataDir)
+    expect(first.added).toEqual(REINS_DEFAULT_OPTIONAL_BUNDLES)
+    const freshManifest = JSON.parse(readFileSync(first.profileManifestPath, 'utf8')) as {
+      dsh: { profile: { bundles: string[] } }
+    }
+    expect(freshManifest.dsh.profile.bundles).toEqual([
+      '@deepseek-ai/dsh-base',
+      '@deepseek-ai/dsh-web-app',
+      ...REINS_DEFAULT_OPTIONAL_BUNDLES,
+    ])
+    expect(existsSync(join(dataDir, 'profiles', 'web', 'cordis.patch.yml'))).toBe(true)
+
+    // Simulate user disabling Sidechat in Plugins UI: a later restart must respect the removal.
+    freshManifest.dsh.profile.bundles = freshManifest.dsh.profile.bundles.filter(
+      name => name !== '@deepseek-ai/dsh-client-ui-sidechat',
+    )
+    writeFileSync(first.profileManifestPath, `${JSON.stringify(freshManifest, null, 2)}\n`, 'utf8')
+    const second = ensureReinsDefaultBundles(dataDir)
+    expect(second.added).toEqual([])
+    const afterRemoval = JSON.parse(readFileSync(first.profileManifestPath, 'utf8')) as {
+      dsh: { profile: { bundles: string[] } }
+    }
+    expect(afterRemoval.dsh.profile.bundles).not.toContain('@deepseek-ai/dsh-client-ui-sidechat')
+
+    // Simulate upgrading an existing v1.0.x profile that predates the seeded marker.
+    const upgradeDataDir = createTempDir('reins-upgrade-bundles-')
+    const profileDir = join(upgradeDataDir, 'profiles', 'web')
+    mkdirSync(profileDir, { recursive: true })
+    writeFileSync(
+      join(profileDir, 'package.json'),
+      `${JSON.stringify({
+        name: 'dsh-profile-web',
+        private: true,
+        dsh: {
+          profile: {
+            bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app', '@deepseek-ai/dsh-cua-bundle'],
+          },
+        },
+      }, null, 2)}\n`,
+      'utf8',
+    )
+    const upgraded = ensureReinsDefaultBundles(upgradeDataDir)
+    expect(upgraded.added).toEqual(REINS_DEFAULT_OPTIONAL_BUNDLES)
+    const upgradedManifest = JSON.parse(readFileSync(upgraded.profileManifestPath, 'utf8')) as {
+      dsh: { profile: { bundles: string[] } }
+    }
+    expect(upgradedManifest.dsh.profile.bundles).toEqual([
+      '@deepseek-ai/dsh-base',
+      '@deepseek-ai/dsh-web-app',
+      '@deepseek-ai/dsh-cua-bundle',
+      ...REINS_DEFAULT_OPTIONAL_BUNDLES,
+    ])
   })
 })

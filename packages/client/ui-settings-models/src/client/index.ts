@@ -20,6 +20,13 @@ import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-api-remotes/client'
 import { ModelsSection } from './ModelsSection.tsx'
 import type { ModelsSectionInjected } from './ModelsSection.tsx'
+import {
+  AUXILIARY_MODELS_NS,
+  AuxiliaryModelsCard,
+  AuxiliaryModelsController,
+  type AuxiliaryModelsCardInjected,
+  type AuxiliaryModelSettingsValue,
+} from './AuxiliaryModelsCard.tsx'
 import { DeepSeekOnboardingDialog } from './DeepSeekOnboardingDialog.tsx'
 import type { DeepSeekOnboardingInjected } from './DeepSeekOnboardingDialog.tsx'
 import { WelcomeNotice } from './WelcomeNotice.tsx'
@@ -119,6 +126,18 @@ export function apply(ctx: ClientContext, config: SyncedConfig<ModelsConfig>): v
     hooks: { welcome: welcomeController.store },
     t,
   })
+  const auxiliaryController = new AuxiliaryModelsController(
+    ctx.configForms.get<AuxiliaryModelSettingsValue>(AUXILIARY_MODELS_NS),
+    async () => (typeof ctx.remote.session.modelCatalog === 'function'
+      ? ctx.remote.session.modelCatalog()
+      : { ok: false as const }),
+  )
+  const auxiliaryInjected = (): AuxiliaryModelsCardInjected => ({
+    hooks: { auxiliary: auxiliaryController.store },
+    loadCatalog: () => { auxiliaryController.loadCatalog() },
+    setField: (field, route) => { auxiliaryController.setField(field, route) },
+    t,
+  })
 
   // Pushed invalidations converge every open surface without polling. The
   // configForms injection makes ui-settings activate first, and remote
@@ -126,7 +145,10 @@ export function apply(ctx: ClientContext, config: SyncedConfig<ModelsConfig>): v
   // mirror refresh before this store joins that refresh. The welcome notice
   // follows its settings scope, so it needs no subscription here.
   ctx.effect(() => {
-    const refreshModels = (): void => { refreshIfLoaded(controller) }
+    const refreshModels = (): void => {
+      refreshIfLoaded(controller)
+      auxiliaryController.refreshIfLoaded()
+    }
     const disposers = [
       ctx.remote.$on('settings/document-updated', () => { refreshModels() }),
       ctx.remote.$on('credentials/record-updated', refreshModels),
@@ -136,6 +158,7 @@ export function apply(ctx: ClientContext, config: SyncedConfig<ModelsConfig>): v
     ]
     return () => {
       welcomeController.dispose()
+      auxiliaryController.dispose()
       for (const dispose of disposers) dispose()
     }
   }, 'ui-settings-models: pushed invalidations')
@@ -151,6 +174,15 @@ export function apply(ctx: ClientContext, config: SyncedConfig<ModelsConfig>): v
       'settings.models.footer': { kind: 'list', scope: 'root' },
     },
   }, ModelsSection))
+  ctx.effect(
+    () => ctx.configForms.whileServed([AUXILIARY_MODELS_NS], () => ctx.slots.inject('settings.models.footer', () => ctx.slots.register({
+      name: 'settings.models.footer',
+      id: 'auxiliary-models',
+      order: 10,
+      inject: auxiliaryInjected,
+    }, AuxiliaryModelsCard))),
+    'ui-settings-models: auxiliary models footer',
+  )
   if (!nativeShell) ctx.slots.inject('settings.onboarding', () => ctx.slots.register({
     name: 'settings.onboarding',
     id: 'welcome-notice',

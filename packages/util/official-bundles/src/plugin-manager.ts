@@ -43,6 +43,8 @@ export const DESKTOP_ONLY_BUNDLES: ReadonlySet<string> = new Set([
  * this list, decides whether a bundle appears on the main list.
  */
 export const EXTENSION_BUNDLES: readonly string[] = [
+  '@deepseek-ai/dsh-client-ui-sidechat',
+  '@deepseek-ai/dsh-experimental-client-ui-stats',
   '@deepseek-ai/dsh-experimental-voice-input-bundle',
   '@deepseek-ai/dsh-read-aloud-bundle',
   '@deepseek-ai/dsh-experimental-plugin-market-bundle',
@@ -88,5 +90,7 @@ export const EXPERIMENTAL_BUNDLES: ReadonlySet<string> = new Set([
   '@deepseek-ai/dsh-experimental-liveshare',
   '@deepseek-ai/dsh-deepseek-chat-import',
   '@deepseek-ai/dsh-client-ui-connectors',
+  '@deepseek-ai/dsh-client-ui-sidechat',
+  '@deepseek-ai/dsh-experimental-client-ui-stats',
   '@deepseek-ai/dsh-office-frame-forwarding-bundle',
 ])

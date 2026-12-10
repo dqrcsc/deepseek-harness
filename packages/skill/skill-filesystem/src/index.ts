@@ -13,6 +13,7 @@ import { access, lstat, readdir, readFile, realpath, stat } from 'node:fs/promis
 import { unwatchFile, watchFile, type Stats } from 'node:fs'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
+import type {} from './sources.ts'
 import chokidar from 'chokidar'
 import z from '@deepseek-ai/schemastery'
 import type Schema from '@deepseek-ai/schemastery'
@@ -155,6 +156,7 @@ export class FileSystemSkillProvider implements SkillProvider {
   private readonly customSkillDirs: string[]
   private readonly watchManager: SkillWatchManager
   private readonly bundledSkillDir: string | undefined
+  private readonly unsubscribeSources: (() => void) | undefined
   private disposal: Promise<void> | undefined
 
   constructor(
@@ -168,6 +170,9 @@ export class FileSystemSkillProvider implements SkillProvider {
     this.agentsHome = resolveAgentsHome(config.agentsHome)
     this.customSkillDirs = (config.customSkillDirs ?? []).map(root => resolve(root))
     this.watchManager = new SkillWatchManager(ctx, control.invalidate, resolveWatchConfig(config))
+    this.unsubscribeSources = this.includeDefaultRoots
+      ? ctx.get('skillSources')?.subscribe(() => { control.invalidate() })
+      : undefined
     control.signal.addEventListener('abort', () => { void this.dispose() }, { once: true })
     // The environment bundled root is a default root: an isolated provider
     // must see only its explicit roots, or every such provider would
@@ -245,6 +250,7 @@ export class FileSystemSkillProvider implements SkillProvider {
    * @returns a shared promise that settles when every watcher reaches quiescence.
    */
   dispose(): Promise<void> {
+    this.unsubscribeSources?.()
     this.disposal ??= this.watchManager.dispose()
     return this.disposal
   }
@@ -258,11 +264,23 @@ export class FileSystemSkillProvider implements SkillProvider {
         { path: join(projectRoot, '.agents/skills'), source: 'project-agents', rank: PROJECT_AGENTS_RANK, projectRoot },
       )
     }
-    roots.push(...this.customSkillDirs.map(path => ({ path, source: 'custom' as const, rank: CUSTOM_RANK })))
+    const customSeen = new Set<string>()
+    for (const path of this.customSkillDirs) {
+      if (customSeen.has(path)) continue
+      customSeen.add(path)
+      roots.push({ path, source: 'custom' as const, rank: CUSTOM_RANK })
+    }
     if (this.includeDefaultRoots) {
+      const dshSkills = join(this.dshHome, 'skills')
+      const agentsSkills = join(this.agentsHome, 'skills')
+      for (const path of this.ctx.get('skillSources')?.extraDirs() ?? []) {
+        if (customSeen.has(path) || path === dshSkills || path === agentsSkills) continue
+        customSeen.add(path)
+        roots.push({ path, source: 'custom' as const, rank: CUSTOM_RANK })
+      }
       roots.push(
-        { path: join(this.dshHome, 'skills'), source: 'user-dsh', rank: USER_DSH_RANK, skipSystem: true },
-        { path: join(this.agentsHome, 'skills'), source: 'user-agents', rank: USER_AGENTS_RANK },
+        { path: dshSkills, source: 'user-dsh', rank: USER_DSH_RANK, skipSystem: true },
+        { path: agentsSkills, source: 'user-agents', rank: USER_AGENTS_RANK },
       )
     }
     if (this.bundledSkillDir !== undefined) {

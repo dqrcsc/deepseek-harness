@@ -1014,3 +1014,111 @@ export class RotatingLogWriter {
     this.currentBytes = 0
   }
 }
+
+/** Optional official bundles that Reins enables by default in its managed Web profile. */
+export const REINS_DEFAULT_OPTIONAL_BUNDLES: readonly string[] = [
+  '@deepseek-ai/dsh-client-ui-sidechat',
+  '@deepseek-ai/dsh-experimental-client-ui-stats',
+]
+
+const REINS_WEB_BASE_BUNDLES: readonly string[] = [
+  '@deepseek-ai/dsh-base',
+  '@deepseek-ai/dsh-web-app',
+]
+
+const SEEDED_BUNDLES_MARKER_FILE = 'reins-seeded-bundles.json'
+
+/** Result returned after reconciling Reins' default optional bundles into the managed Web profile. */
+export interface ReinsSeededBundlesResult {
+  /** Bundles appended during this reconciliation call. */
+  readonly added: readonly string[]
+  /** Absolute path to `<dataDir>/profiles/web/package.json`. */
+  readonly profileManifestPath: string
+}
+
+/**
+ * Seed Reins' default optional bundles into `<dataDir>/profiles/web/package.json` once per bundle name.
+ * Bundles already recorded in `<dataDir>/reins-seeded-bundles.json` are never re-added if a user removes them.
+ * @param dataDir - Reins isolated `DSH_HOME` data directory.
+ * @param defaultBundles - Optional bundle names to seed once; defaults to {@link REINS_DEFAULT_OPTIONAL_BUNDLES}.
+ * @returns Newly appended bundles and the profile manifest path.
+ */
+export function ensureReinsDefaultBundles(
+  dataDir: string,
+  defaultBundles: readonly string[] = REINS_DEFAULT_OPTIONAL_BUNDLES,
+): ReinsSeededBundlesResult {
+  const profileDir = join(dataDir, 'profiles', 'web')
+  const profileManifestPath = join(profileDir, 'package.json')
+  const markerPath = join(dataDir, SEEDED_BUNDLES_MARKER_FILE)
+
+  const seeded = new Set<string>()
+  if (existsSync(markerPath)) {
+    try {
+      const parsed: unknown = JSON.parse(readFileSync(markerPath, 'utf8'))
+      if (isJsonRecord(parsed) && Array.isArray(parsed.seeded)) {
+        for (const item of parsed.seeded) {
+          if (typeof item === 'string' && item.trim() !== '') seeded.add(item)
+        }
+      }
+    } catch (error) {
+      // Malformed marker falls back to re-checking the profile manifest without losing user edits.
+      void error
+    }
+  }
+
+  const unseeded = defaultBundles.filter(name => !seeded.has(name))
+  if (unseeded.length === 0) {
+    return { added: [], profileManifestPath }
+  }
+
+  mkdirSync(profileDir, { recursive: true })
+  const added: string[] = []
+  if (!existsSync(profileManifestPath)) {
+    const initialBundles = [...REINS_WEB_BASE_BUNDLES, ...unseeded]
+    added.push(...unseeded)
+    atomicWriteText(
+      profileManifestPath,
+      `${JSON.stringify({
+        name: 'dsh-profile-web',
+        private: true,
+        dsh: {
+          profile: {
+            bundles: initialBundles,
+          },
+        },
+      }, null, 2)}\n`,
+    )
+    const patchPath = join(profileDir, 'cordis.patch.yml')
+    if (!existsSync(patchPath)) {
+      atomicWriteText(patchPath, '[]\n')
+    }
+  } else {
+    const rawManifest: unknown = JSON.parse(readFileSync(profileManifestPath, 'utf8'))
+    if (isJsonRecord(rawManifest)) {
+      const dsh = isJsonRecord(rawManifest.dsh) ? { ...rawManifest.dsh } : {}
+      const profile = isJsonRecord(dsh.profile) ? { ...dsh.profile } : {}
+      const existing = Array.isArray(profile.bundles)
+        ? profile.bundles.filter((entry): entry is string => typeof entry === 'string')
+        : [...REINS_WEB_BASE_BUNDLES]
+      const nextBundles = [...existing]
+      for (const name of unseeded) {
+        if (!nextBundles.includes(name)) {
+          nextBundles.push(name)
+          added.push(name)
+        }
+      }
+      if (added.length > 0) {
+        profile.bundles = nextBundles
+        dsh.profile = profile
+        atomicWriteText(profileManifestPath, `${JSON.stringify({ ...rawManifest, dsh }, null, 2)}\n`)
+      }
+    }
+  }
+
+  for (const name of unseeded) seeded.add(name)
+  atomicWriteText(
+    markerPath,
+    `${JSON.stringify({ schemaVersion: 1, seeded: [...seeded] }, null, 2)}\n`,
+  )
+  return { added, profileManifestPath }
+}

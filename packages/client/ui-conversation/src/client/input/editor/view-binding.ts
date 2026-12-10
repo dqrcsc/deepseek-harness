@@ -40,6 +40,8 @@ interface DraftViewGate {
   uploadsHeldText: string
   showToast: (text: string) => void
   canAcceptDrop: boolean
+  onLongPaste?: (text: string) => boolean
+  beforeSubmit?: () => void
 }
 
 /**
@@ -156,6 +158,7 @@ export function installDraftKeymap(
         g.showToast(g.uploadsHeldText)
         return
       }
+      g.beforeSubmit?.()
       keyboard.submit(resolveSubmitMode(
         g.busyEnter,
         g.running,
@@ -166,6 +169,7 @@ export function installDraftKeymap(
     intakeFiles: (files, directories) => { gate.current.intakeFiles(files, directories) },
     pasteText: (text) => {
       if (gate.current.machineBusy || gate.current.locked) return
+      if (gate.current.onLongPaste?.(text) === true) return
       keyboard.paste(text)
     },
     handleSuggestionEnter: () => {

@@ -49,6 +49,13 @@ import { SettingsSectionView } from './SettingsSectionView.tsx'
 import { GeneralGroup, DisplayGroup, InteractionGroup, NotificationsGroup, DataGroup, UpdatesGroup } from './GeneralGroup.tsx'
 import { CurrentVersionRow, type CurrentVersionRowInjected } from './CurrentVersionRow.tsx'
 import { DeveloperToolsRow, type DeveloperToolsRowInjected } from './DeveloperToolsRow.tsx'
+import { SessionNotificationsRow } from './SessionNotificationsRow.tsx'
+import {
+  SKILL_SOURCES_NS,
+  SkillSourcesRow,
+  type SkillSourcesRowInjected,
+  type SkillSourcesSettings,
+} from './SkillSourcesRow.tsx'
 import { SettingsDocumentAction } from './SettingsDocumentAction.tsx'
 import type { SettingsDocumentActionInjected } from './SettingsDocumentAction.tsx'
 import { SettingsDocumentStore } from './settings-document-store.ts'
@@ -210,11 +217,31 @@ export function apply(ctx: ClientContext): void {
     label: () => t('general.group.notifications'),
     children: { 'settings.general.group.notifications.item': { kind: 'list', scope: 'root' } },
   }, NotificationsGroup))
+  ctx.slots.inject('settings.general.group.notifications.item', () => ctx.slots.register({
+    name: 'settings.general.group.notifications.item',
+    id: 'session-notifications',
+    order: 10,
+    locale: NS,
+  }, SessionNotificationsRow))
   ctx.slots.inject('settings.general.group', () => ctx.slots.register({
     name: 'settings.general.group', id: 'data', order: 50,
     label: () => t('general.group.data'),
     children: { 'settings.general.group.data.item': { kind: 'list', scope: 'root' } },
   }, DataGroup))
+  const skillSourcesForm = ctx.configForms.get<SkillSourcesSettings>(SKILL_SOURCES_NS)
+  ctx.effect(
+    () => ctx.configForms.whileServed([SKILL_SOURCES_NS], () => ctx.slots.inject('settings.general.group.data.item', () => ctx.slots.register({
+      name: 'settings.general.group.data.item',
+      id: 'skill-sources',
+      order: 20,
+      locale: NS,
+      inject: (): SkillSourcesRowInjected => ({
+        hooks: { skillSources: skillSourcesForm },
+        setField: (key, value) => skillSourcesForm.set(key, value),
+      }),
+    }, SkillSourcesRow))),
+    'ui-settings-general: skill sources row',
+  )
   ctx.slots.inject('settings.general.group', () => ctx.slots.register({
     name: 'settings.general.group', id: 'updates', order: 60,
     label: () => t('general.group.updates'),

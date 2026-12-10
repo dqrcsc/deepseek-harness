@@ -797,3 +797,110 @@ export function owningParentFolder(path: string, parents: readonly string[]): st
   }
   return owner
 }
+
+/** Active status filter pill selected in the Workspace browser. */
+export type SessionStatusFilter = 'all' | 'attention' | 'running' | 'unread'
+
+/** Aggregate counts of top-level visible sessions by operational status. */
+export interface SessionStatusCounts {
+  /** Sessions currently waiting on user approval, plan review, or question input. */
+  readonly attention: number
+  /** Sessions actively running a turn or one or more subagents. */
+  readonly running: number
+  /** Sessions with an unread completion or explicit unread mark. */
+  readonly unread: number
+}
+
+/**
+ * Evaluate whether one session row satisfies the active status filter.
+ * @param session - projected session row flags.
+ * @param filter - selected status filter pill.
+ * @returns true when the session belongs in the filtered view.
+ */
+export function matchesSessionStatusFilter(
+  session: Pick<SessionNode, 'pendingInteraction' | 'running' | 'runningSubagentCount' | 'completed'>,
+  filter: SessionStatusFilter,
+): boolean {
+  switch (filter) {
+    case 'all':
+      return true
+    case 'attention':
+      return session.pendingInteraction !== undefined
+    case 'running':
+      return session.running || session.runningSubagentCount > 0
+    case 'unread':
+      return session.completed
+    /* v8 ignore next 2 -- closed-union backstop; only reached if the filter is forged */
+    default:
+      return assertNever(filter)
+  }
+}
+
+/**
+ * Summarize top-level visible non-blank sessions into attention, running, and unread buckets.
+ * @param list - sessions list snapshot.
+ * @param statuses - unified UI status snapshot by Session.
+ * @param rowState - archive/trash sets and archived visibility mode.
+ * @returns counts used to populate the sidebar status filter bar.
+ */
+export function summarizeSessionStatuses(
+  list: SessionListState,
+  statuses: SessionStatuses,
+  rowState: Pick<SessionRowState, 'archivedSessionIds' | 'trashedSessionIds' | 'archivedFilter'>,
+): SessionStatusCounts {
+  const archived = new Set(rowState.archivedSessionIds)
+  const trashed = new Set(rowState.trashedSessionIds ?? [])
+  const current = currentRowSessionId(list)
+  let attention = 0
+  let running = 0
+  let unread = 0
+  for (const id of list.ids) {
+    const summary = list.byId[id]
+    if (summary === undefined || summary.blank) continue
+    if (!sessionVisible(summary, current, archived, trashed, rowState.archivedFilter)) continue
+    const status = statuses.get(id)
+    if (visiblePendingKind(status?.pendingInteraction?.kind) !== undefined) attention += 1
+    if ((status?.running ?? summary.running) || runningChildCount(list, id, statuses) > 0) running += 1
+    if (status?.completionUnread === true) unread += 1
+  }
+  return { attention, running, unread }
+}
+
+/**
+ * Filter derived Workspace groups by status, omitting groups with zero matching sessions when filtered.
+ * @param groups - derived Workspace group nodes (expanded when filtering so folded matches surface).
+ * @param filter - active status filter pill.
+ * @returns filtered group list in original order.
+ */
+export function filterGroupsByStatus(
+  groups: readonly GroupNode[],
+  filter: SessionStatusFilter,
+): GroupNode[] {
+  if (filter === 'all') return [...groups]
+  const next: GroupNode[] = []
+  for (const group of groups) {
+    const sessions = group.sessions.filter(session => !session.blank && matchesSessionStatusFilter(session, filter))
+    if (sessions.length === 0) continue
+    next.push({
+      ...group,
+      expanded: true,
+      sessionCount: sessions.length,
+      sessions,
+    })
+  }
+  return next
+}
+
+/**
+ * Filter derived flat session rows by status.
+ * @param sessions - derived flat session nodes.
+ * @param filter - active status filter pill.
+ * @returns filtered session rows in original order.
+ */
+export function filterFlatByStatus(
+  sessions: readonly SessionNode[],
+  filter: SessionStatusFilter,
+): SessionNode[] {
+  if (filter === 'all') return [...sessions]
+  return sessions.filter(session => !session.blank && matchesSessionStatusFilter(session, filter))
+}

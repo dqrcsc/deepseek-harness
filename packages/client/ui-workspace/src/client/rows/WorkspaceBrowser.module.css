@@ -776,7 +776,63 @@
   color: var(--dsw-alias-label-tertiary);
 }
 
+.statusFilterBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  padding: 2px var(--dsh-sidebar-row-padding) 6px;
+}
+
+.statusFilterPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 7px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 11px;
+  line-height: 16px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.statusFilterPillActive {
+  background: var(--dsw-alias-interactive-bg-selected);
+  border-color: var(--dsw-alias-border-l2);
+  color: var(--dsw-alias-label-primary);
+}
+
+.statusFilterBadge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--dsw-alias-bg-layer-3);
+  color: var(--dsw-alias-label-secondary);
+  font-size: 10px;
+  line-height: 14px;
+  font-variant-numeric: tabular-nums;
+}
+
+.statusFilterBadgeAttention {
+  background: var(--dsw-alias-state-warning-primary);
+  color: var(--dsw-alias-bg-layer-1);
+}
+
 @media (hover: hover) {
+  .statusFilterPill:hover {
+    background: var(--dsw-alias-interactive-bg-hover);
+    color: var(--dsw-alias-label-primary);
+  }
+
   .trashToggleButton:hover,
   .trashGroupHeader:hover {
     background: var(--dsw-alias-interactive-bg-hover);

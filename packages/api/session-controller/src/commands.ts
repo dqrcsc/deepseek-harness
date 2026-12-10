@@ -542,6 +542,24 @@ export class SessionCommandController {
         agent.inbox.remove(request.itemId)
         agent.steer(message)
         break
+      case 'reorder': {
+        if (target !== 'next-turn') {
+          throw new RemoteError('gateway/bad-request', 'only queued next-turn items can be reordered', {})
+        }
+        const index = agent.inbox.nextTurn.findIndex(item => item.id === request.itemId)
+        if (request.action.direction === 'up' && index > 0) {
+          const previous = agent.inbox.nextTurn[index - 1]
+          if (previous !== undefined) {
+            agent.inbox.splice('next-turn', index - 1, 2, [message, previous])
+          }
+        } else if (request.action.direction === 'down' && index >= 0 && index < agent.inbox.nextTurn.length - 1) {
+          const following = agent.inbox.nextTurn[index + 1]
+          if (following !== undefined) {
+            agent.inbox.splice('next-turn', index, 2, [following, message])
+          }
+        }
+        break
+      }
       /* v8 ignore next 2 -- closed-union exhaustiveness guard */
       default:
         assertNever(request.action, 'queue action')

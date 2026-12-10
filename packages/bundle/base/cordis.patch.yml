@@ -96,6 +96,11 @@
         provider: deepseek-official
         model: deepseek-flash
 
+    # Shared lightweight model preference for background auxiliary tasks
+    # (session titles, memory extraction, and post-turn input suggestions).
+    - id: auxiliary-model-selection
+      name: '@deepseek-ai/dsh-agent-default-model/auxiliary'
+
     - id: jobs
       name: '@deepseek-ai/dsh-jobs-local'
 
@@ -333,6 +338,10 @@
 
     - id: skill
       name: '@deepseek-ai/dsh-skill'
+
+    # Cross-tool user skill roots (Codex, Claude Code, and extra custom directories).
+    - id: skill-sources
+      name: '@deepseek-ai/dsh-skill-filesystem/sources'
 
     - id: skill-filesystem
       name: '@deepseek-ai/dsh-skill-filesystem'

@@ -78,6 +78,8 @@ export const OPTIONAL_BUNDLES: readonly string[] = [
   '@deepseek-ai/dsh-experimental-forge-bundle',
   '@deepseek-ai/dsh-deepseek-chat-import',
   '@deepseek-ai/dsh-client-ui-connectors',
+  '@deepseek-ai/dsh-client-ui-sidechat',
+  '@deepseek-ai/dsh-experimental-client-ui-stats',
 ]
 
 /** Public DSH release members available through the ordinary on-demand bundle installer. */
