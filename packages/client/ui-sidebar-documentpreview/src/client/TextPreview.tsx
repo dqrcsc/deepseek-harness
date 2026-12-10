@@ -15,7 +15,7 @@
  * loading states. A document layer handling Escape calls `preventDefault()` to
  * keep the navigator from also closing.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import clsx from 'clsx'
 import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
@@ -37,7 +37,30 @@ import type { DocumentPreviewDefinition } from './document/registry.ts'
 import { unviewableBinaryPath } from './document/unviewable.ts'
 import { PLAIN_BODY_ID } from './text/index.ts'
 import { clearLineMark, loadedPages, lastLineLoaded, markLine, scrollToLine } from './text/lines.ts'
+import type { AnnotationBarInput } from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
+import { SnapshotToolbar } from './snapshots/SnapshotToolbar.tsx'
 import css from './TextPreview.module.css'
+
+function annotationKindFor(rendererId: string): AnnotationBarInput['targetKind'] {
+  if (rendererId.endsWith('/markdown')) return 'markdown'
+  if (rendererId.endsWith('/office')) return 'office'
+  if (rendererId.endsWith('/pdf')) return 'pdf'
+  if (rendererId.endsWith('/excel')) return 'excel'
+  if (rendererId.endsWith('/html')) return 'html'
+  if (rendererId.endsWith('/code')) return 'code'
+  return 'document'
+}
+
+const AnnotationBarSeat = memo(function AnnotationBarSeat({
+  renderFactorySlot, targetPath, targetLabel, targetKind, getSelectionText,
+}: PropsRenderFactories & AnnotationBarInput): ReactNode {
+  return renderFactorySlot('sidebar.preview.annotationBar', {
+    targetPath,
+    targetLabel,
+    targetKind,
+    ...(getSelectionText === undefined ? {} : { getSelectionText }),
+  })
+})
 
 export { linesOf, loadedPages, lastLineLoaded, scrollToLine } from './text/lines.ts'
 export type { LoadedPage } from './text/lines.ts'
@@ -123,6 +146,13 @@ export function TextPreview({
     const next = scrollport ?? bodyRef.current
     scrollportRef.current = next
     if (next !== null) next.scrollTop = storedScrollTopRef.current
+  }, [])
+  const readPreviewSelection = useCallback((): string => {
+    const selection = typeof window === 'undefined' ? null : window.getSelection()
+    if (selection === null || selection.isCollapsed) return ''
+    const host = bodyRef.current
+    if (host !== null && selection.anchorNode !== null && !host.contains(selection.anchorNode)) return ''
+    return selection.toString().trim()
   }, [])
 
   // First mount reads the first page; a body coming back to a tab with content
@@ -254,6 +284,16 @@ export function TextPreview({
   }
   const next = loadedThrough + 1
   const { name } = pathPartsOf(displayPath)
+  const annotationTargetKind = annotationKindFor(selected.id)
+  const annotationFooter = (
+    <AnnotationBarSeat
+      renderFactorySlot={renderFactorySlot}
+      targetPath={displayPath}
+      targetLabel={name}
+      targetKind={annotationTargetKind}
+      getSelectionText={readPreviewSelection}
+    />
+  )
   const loadNext = (): void => {
     if (!canRead || current?.loading || current?.eof) return
     loadPage(tab.id, file, next, signal, meta.value?.version)
@@ -338,6 +378,13 @@ export function TextPreview({
             </Tooltip>
           )}
           {content !== undefined && renderSlot('sidebar.right.tab.document.action', { content }, { entryKey: selected.id, hookContext: useTabInfo })}
+          <SnapshotToolbar
+            sessionId={sessionId}
+            path={displayPath}
+            observedVersion={observedVersion}
+            onRestored={reload}
+            t={t}
+          />
           <span hidden>
             <Tooltip label={t(state.autoRefresh ? 'autoRefresh.disable' : 'autoRefresh.enable')} side="bottom" delayMs={500}>
               <button type="button" className={css.tool} aria-label={t('autoRefresh')}
@@ -365,6 +412,7 @@ export function TextPreview({
         </>
       )}
       handoff={handoff}
+      footer={annotationFooter}
     >
       <div
         ref={bindBody}

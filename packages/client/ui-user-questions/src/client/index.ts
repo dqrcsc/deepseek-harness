@@ -27,6 +27,8 @@ import type { ToolCallId } from '@deepseek-ai/dsh-llm'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { createWaterfallRequest, PendingQuestion, type QuestionRpcChannel } from './contract/slots.ts'
 import { createQuestionDraftStore } from './draft-store.ts'
+import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
+import type { ReviewAnnotationItem } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import { QuestionComposer } from './QuestionComposer.tsx'
 import { answeredQuestionDefinition, questionReplyDefinition } from './question-reply.ts'
 import { QuestionReplyView } from './QuestionReplyView.tsx'
@@ -379,6 +381,7 @@ export function apply(ctx: ClientContext): void {
   } satisfies UserQuestionPanels)
   ctx.effect(() => disposePanels, 'ui-user-questions: answer panels')
   ctx.effect(() => publishContinuedQuestions(ctx, cards), 'ui-user-questions: continued questions')
+  const emptyPlanAnnotations = createSnapshotStore<readonly ReviewAnnotationItem[]>([])
   ctx.slots.inject('conversation.composer', () => ctx.slots.register(
     {
       name: 'conversation.composer',
@@ -386,7 +389,27 @@ export function apply(ctx: ClientContext): void {
         pendingInteraction instanceof PendingQuestion ? pendingInteraction : null,
       locale: NS,
       store: questionDraftStore,
-      inject: () => ({ keyedHooks: { questionCard: (key: string) => cards.source(key) } }),
+      inject: (sessionId) => {
+        const annotations = ctx.get('reviewAnnotations')
+        return {
+          keyedHooks: { questionCard: (key: string) => cards.source(key) },
+          hooks: { planAnnotations: annotations?.storeFor(sessionId) ?? emptyPlanAnnotations },
+          consumePlanAnnotations: () => {
+            if (annotations === undefined) return
+            const planNotes = annotations.list(sessionId).filter(item => item.targetKind === 'plan')
+            if (planNotes.length === 0) return
+            const actx = ctx.sessions.scope(sessionId)
+            const conversation = actx?.get('conversation')
+            if (actx === undefined || conversation === undefined) return
+            const lang = typeof document !== 'undefined' && document.documentElement.lang ? document.documentElement.lang : 'zh'
+            const shell = conversation.input.for(actx)
+            shell.setDraft(annotations.composeDraft(shell.state.getSnapshot().draft, planNotes, lang))
+            const consumedIds = new Set(planNotes.map(item => item.id))
+            annotations.clear(sessionId, item => consumedIds.has(item.id))
+            shell.focus()
+          },
+        }
+      },
       children: { 'conversation.plan-review.actions': { kind: 'list', scope: 'session' } },
     },
     QuestionComposer,

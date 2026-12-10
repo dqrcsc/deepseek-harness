@@ -51,6 +51,9 @@ import { GUIDE_ID, guideDefinition } from './tabs/guide/definition.ts'
 import { createGuidePins } from './tabs/guide/guide-pins.ts'
 import { guideTabInfoFactory, tabInfoFactory } from './tab-info.ts'
 import type { TabId } from '@deepseek-ai/dsh-client-ui-dockkit/client'
+import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
+import type { ReviewAnnotationItem } from '@deepseek-ai/dsh-client-ui-conversation/client'
+import { AnnotationBar, type AnnotationBarInjected } from './annotations/AnnotationBar.tsx'
 import { defaultSeed } from './contract/seed.ts'
 
 export type { SidebarRightTarget } from './focus.ts'
@@ -79,6 +82,7 @@ export type {
 export type { FloatRect, PaneId, TabId, TabRecord } from '@deepseek-ai/dsh-client-ui-dockkit/client'
 export type { PinResource, SidebarRightNavigator, TabOccurrence, SidebarRightOccurrenceId } from './tab-domain.ts'
 export type { SidebarRightKey } from './locales.ts'
+export type { AnnotationBarInjected, AnnotationBarInput } from './annotations/AnnotationBar.tsx'
 export type { OpenContentIntent } from './stores.ts'
 export type { SidebarRightOpenTab } from './tab-inventory.ts'
 
@@ -195,6 +199,33 @@ export function apply(ctx: ClientContext): void {
   }, 'ui-sidebar-right: service faces')
 
   ctx.effect(() => ctx.locale.register(NS, { zh, en, ja, es, fr, de, ru, pt }), 'ui-sidebar-right: dictionaries')
+  const emptyAnnotations = createSnapshotStore<readonly ReviewAnnotationItem[]>([])
+  ctx.effect(() => ctx.slots.registerFactory({
+    name: 'sidebar.preview.annotationBar',
+    scope: 'session',
+    locale: NS,
+    inject: (sessionId): AnnotationBarInjected => {
+      const service = ctx.get('reviewAnnotations')
+      if (service === undefined) {
+        return {
+          hooks: { annotations: emptyAnnotations },
+          available: false,
+          eventName: 'reins:add-annotation',
+          formatAnchor: () => '',
+          addAnnotation: () => {},
+          removeAnnotation: () => {},
+        }
+      }
+      return {
+        hooks: { annotations: service.storeFor(sessionId) },
+        available: true,
+        eventName: service.eventName,
+        formatAnchor: (anchor, lang) => service.formatAnchor(anchor, lang),
+        addAnnotation: (input) => { service.add(sessionId, input) },
+        removeAnnotation: (id) => { service.remove(sessionId, id) },
+      }
+    },
+  }, AnnotationBar), 'ui-sidebar-right: preview annotation bar factory')
   ctx.effect(() => registerSidebarShortcuts(ctx.shortcuts, controller, t, () => {
     void ctx.shortcuts.closeWindow().catch((error: unknown) => { console.error('Window close failed', error) })
   }), 'ui-sidebar-right: shortcuts')

@@ -432,6 +432,13 @@
     - id: workspace-changes
       name: '@deepseek-ai/dsh-workspace-changes'
 
+    # Persistent non-Git-compatible artifact snapshots with deduplicated blobs,
+    # LRU disk quota, revision diffs, and safe restore with pre-restore backup.
+    - id: artifact-snapshots
+      name: '@deepseek-ai/dsh-workspace-changes/artifact-snapshots'
+      config:
+        storageDir: !!js dshHomePath('artifact-snapshots')
+
     # Personalized recommendations: one optional card below an answer that
     # offers a new personalized page or an official plugin. The two kinds
     # register into action-cards; its `enabled` field is the Settings switch.

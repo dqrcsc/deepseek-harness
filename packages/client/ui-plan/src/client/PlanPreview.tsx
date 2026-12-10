@@ -1,22 +1,30 @@
 /** Read-only Markdown viewer for logged plans and temporary review documents. */
-import { useMemo } from 'react'
+import { useCallback, useMemo, useRef } from 'react'
 import { FileTypeIcon, MarkdownText } from '@deepseek-ai/dsh-client-ui-primitives/client'
-import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
+import type { PropsLocale, PropsRenderFactories, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
 import type {} from './plan-resource.ts'
 import { isReviewPreviewAddress } from './review-preview.ts'
 import { planFailureLine } from './failure-line.ts'
 import css from './PlanPreview.module.css'
 
-type PlanPreviewProps = PropsRuntime<'sidebar.right.pane.tab'> & PropsLocale<'plan'>
+type PlanPreviewProps = PropsRuntime<'sidebar.right.pane.tab'> & Partial<PropsRenderFactories> & PropsLocale<'plan'>
 
 /**
  * Render the submitted plan with its complete Markdown.
  * @param props - Framework-bound tab identity, resource, and copy.
  * @returns the plan document or a localized loading/failure state.
  */
-export function PlanPreview({ useTabInfo, useResource, t }: PlanPreviewProps) {
+export function PlanPreview({ useTabInfo, useResource, renderFactorySlot, t }: PlanPreviewProps) {
   const tab = useTabInfo()
+  const documentRef = useRef<HTMLDivElement | null>(null)
+  const getSelectionText = useCallback((): string => {
+    const selection = typeof window === 'undefined' ? null : window.getSelection()
+    if (selection === null || selection.isCollapsed) return ''
+    const host = documentRef.current
+    if (host !== null && selection.anchorNode !== null && !host.contains(selection.anchorNode)) return ''
+    return selection.toString().trim()
+  }, [])
   const resource = useResource<'plan'>(tab.tab.navigation.address)
   const temporary = isReviewPreviewAddress(tab.tab.navigation.address)
   const params = tab.tab.navigation.params
@@ -32,9 +40,18 @@ export function PlanPreview({ useTabInfo, useResource, t }: PlanPreviewProps) {
       {!temporary && resource.failure !== undefined && <p>{planFailureLine(t, resource.failure)}</p>}
     </div>
   )
+  const targetPath = 'callId' in plan && typeof plan.callId === 'string'
+    ? plan.callId
+    : tab.tab.navigation.address
   return (
-    <section className={css.preview} data-plan-preview={'callId' in plan ? plan.callId : tab.tab.navigation.address} aria-label={plan.title}>
-      <div className={css.document}><MarkdownText text={plan.markdown} labels={labels} /></div>
+    <section className={css.preview} data-plan-preview={targetPath} aria-label={plan.title}>
+      <div ref={documentRef} className={css.document}><MarkdownText text={plan.markdown} labels={labels} /></div>
+      {renderFactorySlot?.('sidebar.preview.annotationBar', {
+        targetPath,
+        targetLabel: plan.title,
+        targetKind: 'plan',
+        getSelectionText,
+      })}
     </section>
   )
 }

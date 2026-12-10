@@ -49,12 +49,18 @@ interface Recorded {
 async function boot(shortcuts: Partial<Shortcuts> = {}) {
   const ctx = new Context()
   const registered: Recorded[] = []
+  const factories: Recorded[] = []
   const slots = {
     inject: vi.fn((_name: string, register: Parameters<SlotRegistry['inject']>[1]) => ctx.effect(register)),
     register: vi.fn((options: Omit<Recorded, 'component'>, component: unknown) => {
       const entry: Recorded = { ...options, component }
       registered.push(entry)
       return () => { registered.splice(registered.indexOf(entry), 1) }
+    }),
+    registerFactory: vi.fn((options: Omit<Recorded, 'component'>, component: unknown) => {
+      const entry: Recorded = { ...options, component }
+      factories.push(entry)
+      return () => { factories.splice(factories.indexOf(entry), 1) }
     }),
     entriesOfSlot: vi.fn((name: string) => registered.filter(entry => entry.name === name)),
     subscribe: vi.fn((_name: string, _listener: () => void) => () => {}),

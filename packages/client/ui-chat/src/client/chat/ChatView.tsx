@@ -3,7 +3,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type {
-  NodeKey, RenderEntry,
+  NodeKey, RenderEntry, TodoItem,
 } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { InboxState } from '@deepseek-ai/dsh-agent/types'
 import type { PendingSubmission } from '@deepseek-ai/dsh-api-session-controller/client'
@@ -17,6 +17,7 @@ import type { ChatSnapshot } from '../contract/snapshot.ts'
 import { markdownLabels } from '../markdown-labels.ts'
 import { TurnNavigator } from './TurnNavigator.tsx'
 import { ChatSearchBar } from './ChatSearchBar.tsx'
+import { TurnFocusBar } from './TurnFocusBar.tsx'
 import { ChatAside } from './ChatAside.tsx'
 import { mergeTurnRailItems } from './turn-rail-items.ts'
 import { useTextInteraction } from './text-interaction.ts'
@@ -102,6 +103,10 @@ export function ChatView({
     [turnNavigationItems, turnOutline],
   )
   const inbox = useProjection('inbox') as InboxState | undefined
+  const rawTodos: unknown = useProjection('todos')
+  const todos = Array.isArray(rawTodos) ? (rawTodos as readonly TodoItem[]) : undefined
+  const legacyNodes = useChat(s => s.legacy.nodes)
+  const runningCalls = useChat(s => s.legacy.runningCalls)
   // Workspace root off the session list row: path summaries display relative to it.
   const cwd = useSessions(s => s.byId[sessionId]?.cwd)
   // The directory the Session works in now: a relative image target resolves from it, as a relative link does.
@@ -269,6 +274,13 @@ export function ChatView({
         onPrevious={search.previous}
         onNext={search.next}
         onClose={search.close}
+        t={t}
+      />
+      <TurnFocusBar
+        running={running}
+        todos={todos}
+        nodes={legacyNodes}
+        runningCalls={runningCalls}
         t={t}
       />
       {scroll.initialized && (

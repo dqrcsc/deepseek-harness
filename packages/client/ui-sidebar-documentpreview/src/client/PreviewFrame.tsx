@@ -52,6 +52,8 @@ export type PreviewFrameProps = NavigatorSeatProps & {
   readonly handoff?: ReactNode
   /** The content before the navigator. */
   readonly children: ReactNode
+  /** Optional footer bar rendered beneath the content row (for example, review annotations). */
+  readonly footer?: ReactNode
   /** Data attributes forwarded to the root element. */
   readonly [attribute: `data-${string}`]: string | undefined
 }
@@ -62,7 +64,7 @@ export type PreviewFrameProps = NavigatorSeatProps & {
  * @returns the preview root.
  */
 export function PreviewFrame({
-  path, pathTrigger, banner, tools, handoff, children, useTabInfo, renderFactorySlot, ...data
+  path, pathTrigger, banner, tools, handoff, children, footer, useTabInfo, renderFactorySlot, ...data
 }: PreviewFrameProps): ReactNode {
   return (
     <div className={css.preview} {...data}>
@@ -77,6 +79,7 @@ export function PreviewFrame({
         {children}
         <NavigatorSeat useTabInfo={useTabInfo} renderFactorySlot={renderFactorySlot} />
       </div>
+      {footer}
     </div>
   )
 }

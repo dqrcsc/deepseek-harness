@@ -46,6 +46,17 @@ export const zh = {
   'tab.guide.title': '开始',
   'tab.guide.more': '更多工具',
   'tab.unavailable': '这类内容还没有可用的查看方式。',
+  'annotation.add': '+ 记批注',
+  'annotation.fileCount': '本文件 {count} 条',
+  'annotation.quoteSelection': '引用当前选中文本',
+  'annotation.pageLabel': '页码 ',
+  'annotation.sheetPlaceholder': '工作表名',
+  'annotation.rangePlaceholder': '列/区域（如 B2:D10）',
+  'annotation.areaPlaceholder': '页面区域（可选，如 顶部KPI卡）',
+  'annotation.placeholder': '输入修改意见，将暂存至对话批注池，支持跨文件汇总发送…（⌘/Ctrl+Enter 保存）',
+  'annotation.cancel': '取消',
+  'annotation.save': '加入批注池',
+  'annotation.remove': '移除',
 } satisfies Record<string, string>
 
 /** Right-Sidebar dictionary key union. */
@@ -91,6 +102,17 @@ export const en = {
   'tab.guide.title': 'Start',
   'tab.guide.more': 'More tools',
   'tab.unavailable': 'Nothing here can view this kind of content yet.',
+  'annotation.add': '+ Add note',
+  'annotation.fileCount': '{count} on this file',
+  'annotation.quoteSelection': 'Quote selection',
+  'annotation.pageLabel': 'Page ',
+  'annotation.sheetPlaceholder': 'Sheet name',
+  'annotation.rangePlaceholder': 'Column / range (e.g. B2:D10)',
+  'annotation.areaPlaceholder': 'Section (optional, e.g. Hero KPI)',
+  'annotation.placeholder': 'Write a revision note to queue across artifacts… (⌘/Ctrl+Enter to save)',
+  'annotation.cancel': 'Cancel',
+  'annotation.save': 'Add to draft',
+  'annotation.remove': 'Remove',
 } satisfies Record<SidebarRightKey, string>
 
 /** Japanese copy, checked against the English keys. */
@@ -133,6 +155,17 @@ export const ja = {
   'tab.guide.title': '開始',
   'tab.guide.more': 'その他のツール',
   'tab.unavailable': 'この種類のコンテンツを表示できるものはまだありません。',
+  'annotation.add': '+ 注釈を追加',
+  'annotation.fileCount': 'このファイル {count} 件',
+  'annotation.quoteSelection': '選択テキストを引用',
+  'annotation.pageLabel': 'ページ ',
+  'annotation.sheetPlaceholder': 'シート名',
+  'annotation.rangePlaceholder': '列/範囲 (例: B2:D10)',
+  'annotation.areaPlaceholder': '対象エリア（任意）',
+  'annotation.placeholder': '修正コメントを入力（⌘/Ctrl+Enter で保存）',
+  'annotation.cancel': 'キャンセル',
+  'annotation.save': 'ドラフトに追加',
+  'annotation.remove': '削除',
 } satisfies Record<keyof typeof en, string>
 
 /** Spanish dictionary, checked against the English keys. */
@@ -175,6 +208,17 @@ export const es = {
   'tab.guide.title': 'Empezar',
   'tab.guide.more': 'Más herramientas',
   'tab.unavailable': 'Nada aquí puede ver este tipo de contenido todavía.',
+  'annotation.add': '+ Añadir nota',
+  'annotation.fileCount': '{count} en este archivo',
+  'annotation.quoteSelection': 'Citar selección',
+  'annotation.pageLabel': 'Página ',
+  'annotation.sheetPlaceholder': 'Hoja',
+  'annotation.rangePlaceholder': 'Columna / rango (p. ej. B2:D10)',
+  'annotation.areaPlaceholder': 'Sección (opcional)',
+  'annotation.placeholder': 'Escribe una nota de revisión… (⌘/Ctrl+Enter para guardar)',
+  'annotation.cancel': 'Cancelar',
+  'annotation.save': 'Añadir',
+  'annotation.remove': 'Eliminar',
 } satisfies Record<keyof typeof en, string>
 
 /** French dictionary, checked against the English keys. */
@@ -217,6 +261,17 @@ export const fr = {
   'tab.guide.title': 'Commencer',
   'tab.guide.more': "Plus d'outils",
   'tab.unavailable': 'Rien ici ne peut encore afficher ce type de contenu.',
+  'annotation.add': '+ Annoter',
+  'annotation.fileCount': '{count} sur ce fichier',
+  'annotation.quoteSelection': 'Citer la sélection',
+  'annotation.pageLabel': 'Page ',
+  'annotation.sheetPlaceholder': 'Feuille',
+  'annotation.rangePlaceholder': 'Colonne / plage (ex. B2:D10)',
+  'annotation.areaPlaceholder': 'Zone (optionnel)',
+  'annotation.placeholder': 'Saisir un commentaire de révision… (⌘/Ctrl+Entrée pour enregistrer)',
+  'annotation.cancel': 'Annuler',
+  'annotation.save': 'Ajouter',
+  'annotation.remove': 'Retirer',
 } satisfies Record<keyof typeof en, string>
 
 /** German dictionary, checked against the English keys. */
@@ -259,6 +314,17 @@ export const de = {
   'tab.guide.title': 'Starten',
   'tab.guide.more': 'Weitere Werkzeuge',
   'tab.unavailable': 'Diese Art von Inhalten kann hier noch nicht angezeigt werden.',
+  'annotation.add': '+ Notiz',
+  'annotation.fileCount': '{count} in dieser Datei',
+  'annotation.quoteSelection': 'Auswahl zitieren',
+  'annotation.pageLabel': 'Seite ',
+  'annotation.sheetPlaceholder': 'Blatt',
+  'annotation.rangePlaceholder': 'Spalte / Bereich (z. B. B2:D10)',
+  'annotation.areaPlaceholder': 'Bereich (optional)',
+  'annotation.placeholder': 'Änderungshinweis eingeben… (⌘/Ctrl+Enter zum Speichern)',
+  'annotation.cancel': 'Abbrechen',
+  'annotation.save': 'Hinzufügen',
+  'annotation.remove': 'Entfernen',
 } satisfies Record<keyof typeof en, string>
 
 /** Russian dictionary, checked against the English keys. */
@@ -301,6 +367,17 @@ export const ru = {
   'tab.guide.title': 'Старт',
   'tab.guide.more': 'Дополнительные инструменты',
   'tab.unavailable': 'Ничто здесь пока не может просматривать такой контент.',
+  'annotation.add': '+ Заметка',
+  'annotation.fileCount': '{count} в этом файле',
+  'annotation.quoteSelection': 'Цитировать выделение',
+  'annotation.pageLabel': 'Стр. ',
+  'annotation.sheetPlaceholder': 'Лист',
+  'annotation.rangePlaceholder': 'Столбец / диапазон (напр. B2:D10)',
+  'annotation.areaPlaceholder': 'Область (необязательно)',
+  'annotation.placeholder': 'Введите замечание для правки… (⌘/Ctrl+Enter для сохранения)',
+  'annotation.cancel': 'Отмена',
+  'annotation.save': 'Добавить',
+  'annotation.remove': 'Удалить',
 } satisfies Record<keyof typeof en, string>
 
 /** Portuguese dictionary, checked against the English keys. */
@@ -343,4 +420,15 @@ export const pt = {
   'tab.guide.title': 'Começar',
   'tab.guide.more': 'Mais ferramentas',
   'tab.unavailable': 'Nada aqui pode visualizar esse tipo de conteúdo ainda.',
+  'annotation.add': '+ Anotar',
+  'annotation.fileCount': '{count} neste arquivo',
+  'annotation.quoteSelection': 'Citar seleção',
+  'annotation.pageLabel': 'Página ',
+  'annotation.sheetPlaceholder': 'Planilha',
+  'annotation.rangePlaceholder': 'Coluna / intervalo (ex.: B2:D10)',
+  'annotation.areaPlaceholder': 'Seção (opcional)',
+  'annotation.placeholder': 'Escreva uma nota de revisão… (⌘/Ctrl+Enter para salvar)',
+  'annotation.cancel': 'Cancelar',
+  'annotation.save': 'Adicionar',
+  'annotation.remove': 'Remover',
 } satisfies Record<keyof typeof en, string>

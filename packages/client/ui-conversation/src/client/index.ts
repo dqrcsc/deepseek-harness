@@ -108,6 +108,21 @@ export type {
 } from './contract/input.ts'
 export type { ArbitrateKey, ArbitrateOutcome, DraftInput, DraftQuote, DraftReference, DraftSnapshot, ReferenceInsert, TokenSpan } from './contract/draft-editor.ts'
 export type { ComposerBlock, ComposerBlocks } from './contract/composer-blocks.ts'
+export {
+  REINS_ADD_ANNOTATION_EVENT,
+  composeDraftWithAnnotations,
+  createReviewAnnotationsService,
+  formatReviewAnchor,
+  formatReviewAnnotationsPrompt,
+} from './annotations/store.ts'
+export type {
+  AddAnnotationEventDetail,
+  AddReviewAnnotationInput,
+  ReviewAnnotationAnchor,
+  ReviewAnnotationItem,
+  ReviewAnnotationsService,
+  ReviewAnnotationTargetKind,
+} from './annotations/store.ts'
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
@@ -115,6 +130,8 @@ declare module '@deepseek-ai/cordis' {
     conversation: import('./service.ts').IConversation
     /** Target-neutral Conversation registries and per-Session assembly. */
     uiConversation: import('./conversation/assembly.ts').UiConversation
+    /** Session-scoped draft pool for cross-artifact review annotations. */
+    reviewAnnotations: import('./annotations/store.ts').ReviewAnnotationsService
   }
 }
 

@@ -7544,6 +7544,9 @@ importers:
       fflate:
         specifier: ^0.8.3
         version: 0.8.3
+      mermaid:
+        specifier: 11.17.2
+        version: 11.17.2
       papaparse:
         specifier: 5.7.0
         version: 5.7.0

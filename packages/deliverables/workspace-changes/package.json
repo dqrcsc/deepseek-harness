@@ -22,6 +22,10 @@
       "types": "./lib/types/types.d.ts",
       "default": "./lib/types/types.js"
     },
+    "./artifact-snapshots": {
+      "types": "./lib/types/artifact-snapshots.d.ts",
+      "default": "./lib/artifact-snapshots.js"
+    },
     "./src/*": "./src/*",
     "./package.json": "./package.json",
     "./locale/*.json": "./locale/*.json"
@@ -30,6 +34,7 @@
   "files": [
     "locale/*.json",
     "lib/index.js",
+    "lib/artifact-snapshots.js",
     "lib/types/**/*.js",
     "lib/types/**/*.d.ts",
     "lib/types/**/*.d.ts.map",

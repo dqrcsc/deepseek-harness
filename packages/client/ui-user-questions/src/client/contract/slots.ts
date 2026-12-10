@@ -1,5 +1,7 @@
 /** Question composer props and one pending Remote waterfall response. */
 import type { InjectFace, PropsLocale, PropsRenderSlots, PropsRuntime, PropsStore } from '@deepseek-ai/dsh-client-ui-slots/client'
+import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
+import type { ReviewAnnotationItem } from '@deepseek-ai/dsh-client-ui-conversation/client'
 // The client module declares the conversation.composer SlotMap entry required by PropsRuntime.
 import type { ToolCallId } from '@deepseek-ai/dsh-llm/types'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
@@ -569,6 +571,10 @@ export type QuestionComposerProps =
   PropsRuntime<'conversation.composer'>
   & PropsStore<ReturnType<typeof createQuestionDraftStore>>
   & PropsRenderSlots<'conversation.plan-review.actions'>
-  & InjectFace<{ keyedHooks: { questionCard: (key: string) => PendingQuestion | undefined } }>
+  & InjectFace<{
+    keyedHooks: { questionCard: (key: string) => PendingQuestion | undefined }
+    hooks: { readonly planAnnotations: ObservableSnapshot<readonly ReviewAnnotationItem[]> }
+    readonly consumePlanAnnotations: () => void
+  }>
   & { matched: QuestionWait }
   & PropsLocale<'question'>

@@ -9,7 +9,8 @@
     "src/index.ts",
     "src/changes.ts",
     "src/presented.ts",
-    "src/present-open.ts"
+    "src/present-open.ts",
+    "src/artifact-snapshots-routes.ts"
   ],
   "references": [
     {

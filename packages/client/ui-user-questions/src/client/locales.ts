@@ -33,6 +33,7 @@ export const zh = {
   'plan.approve': '同意执行',
   'plan.decline': '拒绝',
   'plan.discuss': '要求修改',
+  'plan.discussWithNotes': '携 {count} 条批注要求修改',
 } satisfies Record<string, string>
 
 /** The question namespace key union. */
@@ -71,6 +72,7 @@ export const en = {
   'plan.approve': 'Approve',
   'plan.decline': 'Refuse',
   'plan.discuss': 'Request changes',
+  'plan.discussWithNotes': 'Request changes ({count} notes)',
 } satisfies Record<QuestionKey, string>
 
 /** Japanese copy, checked against the English keys. */
@@ -106,6 +108,7 @@ export const ja = {
   'plan.approve': '承認',
   'plan.decline': '拒否',
   'plan.discuss': '変更を依頼',
+  'plan.discussWithNotes': '{count} 件の注釈を添えて変更を依頼',
 } satisfies Record<keyof typeof en, string>
 
 /** Spanish dictionary, checked against the English keys. */
@@ -141,6 +144,7 @@ export const es = {
   'plan.approve': 'Aprobar',
   'plan.decline': 'Rechazar',
   'plan.discuss': 'Solicitar cambios',
+  'plan.discussWithNotes': 'Solicitar cambios ({count} notas)',
 } satisfies Record<keyof typeof en, string>
 
 /** French dictionary, checked against the English keys. */
@@ -176,6 +180,7 @@ export const fr = {
   'plan.approve': 'Approuver',
   'plan.decline': 'Refuser',
   'plan.discuss': 'Demander des modifications',
+  'plan.discussWithNotes': 'Demander des modifications ({count} notes)',
 } satisfies Record<keyof typeof en, string>
 
 /** German dictionary, checked against the English keys. */
@@ -211,6 +216,7 @@ export const de = {
   'plan.approve': 'Genehmigen',
   'plan.decline': 'Ablehnen',
   'plan.discuss': 'Fordern Sie Änderungen an',
+  'plan.discussWithNotes': 'Änderungen anfordern ({count} Notizen)',
 } satisfies Record<keyof typeof en, string>
 
 /** Russian dictionary, checked against the English keys. */
@@ -246,6 +252,7 @@ export const ru = {
   'plan.approve': 'Утвердить',
   'plan.decline': 'Отказаться',
   'plan.discuss': 'Запросить изменения',
+  'plan.discussWithNotes': 'Запросить изменения ({count} заметок)',
 } satisfies Record<keyof typeof en, string>
 
 /** Portuguese dictionary, checked against the English keys. */
@@ -281,4 +288,5 @@ export const pt = {
   'plan.approve': 'Aprovar',
   'plan.decline': 'Recusar',
   'plan.discuss': 'Solicitar alterações',
+  'plan.discussWithNotes': 'Solicitar alterações ({count} notas)',
 } satisfies Record<keyof typeof en, string>

@@ -7,7 +7,12 @@ import css from './PlanReviewPanel.module.css'
 
 /** The panel's own props: the question domain face, the narrowed review, and the locale seat. */
 export type PlanReviewPanelProps =
-  { pending: PendingQuestion; review: PlanReview } & Pick<QuestionComposerProps, 't' | 'renderSlot'>
+  {
+    pending: PendingQuestion
+    review: PlanReview
+    usePlanAnnotations?: QuestionComposerProps['usePlanAnnotations']
+    consumePlanAnnotations?: QuestionComposerProps['consumePlanAnnotations']
+  } & Pick<QuestionComposerProps, 't' | 'renderSlot'>
 
 /**
  * Optional-prop spread for a decision button's tooltip: `title` is optional on
@@ -26,7 +31,12 @@ function tooltip(description: string | undefined): { title?: string } {
  * @param props - the question domain face, the narrowed plan review, and `t`.
  * @returns The plan-review takeover for this request.
  */
-export function PlanReviewPanel({ pending, review, t, renderSlot }: PlanReviewPanelProps) {
+export function PlanReviewPanel({
+  pending, review, t, renderSlot, usePlanAnnotations, consumePlanAnnotations,
+}: PlanReviewPanelProps) {
+  const planAnnotationCount = usePlanAnnotations?.(
+    items => items.filter(item => item.targetKind === 'plan').length,
+  ) ?? 0
   // Foreground decisions wait for the resolved frame; accepted Remote decisions
   // hide the panel. A failed send re-enables the buttons and shows the error.
   const [busy, setBusy] = useState(false)
@@ -73,9 +83,15 @@ export function PlanReviewPanel({ pending, review, t, renderSlot }: PlanReviewPa
           <div className={css.actions}>
             <Button
               variant="outline" className={css.discuss} icon={<IconEditOutlineRegular size={14} />}
-              disabled={busy} onClick={() => { settle(() => pending.dismiss()) }}
+              disabled={busy}
+              onClick={() => {
+                if (planAnnotationCount > 0) consumePlanAnnotations?.()
+                settle(() => pending.dismiss())
+              }}
             >
-              {t('plan.discuss')}
+              {planAnnotationCount > 0
+                ? t('plan.discussWithNotes', { count: String(planAnnotationCount) })
+                : t('plan.discuss')}
             </Button>
             <Button
               variant="primary" {...tooltip(review.approve.description)}

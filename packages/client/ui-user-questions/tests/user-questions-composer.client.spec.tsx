@@ -120,6 +120,8 @@ const inputState: InputState = {
  *  the composed props type mandates delivery of the rest (framework hooks are
  *  plain stubs per the client testing discipline). */
 const kitBase: Omit<QuestionComposerProps, 'matched' | 'useStore' | 'useQuestionCard' | 'actions'> = {
+  usePlanAnnotations: selector => selector([]),
+  consumePlanAnnotations: () => {},
   renderSlot: () => null,
   SessionProvider: ({ children }) => children,
   session: undefined,

@@ -164,7 +164,17 @@ export function QuestionComposer(props: QuestionComposerProps) {
         actions={props.actions}
       />
     )
-    : <PlanReviewPanel key={question.key} pending={question} review={review} t={props.t} renderSlot={props.renderSlot} />
+    : (
+      <PlanReviewPanel
+        key={question.key}
+        pending={question}
+        review={review}
+        t={props.t}
+        renderSlot={props.renderSlot}
+        usePlanAnnotations={props.usePlanAnnotations}
+        consumePlanAnnotations={props.consumePlanAnnotations}
+      />
+    )
 }
 
 type QuestionFlowProps =

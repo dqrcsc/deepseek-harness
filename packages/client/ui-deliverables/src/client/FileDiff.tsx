@@ -138,11 +138,12 @@ function noteOf(diff: Extract<ChangesDiff, { kind: 'text' }>): 'diff.created' | 
  * @param props - comparison state, layout choices, retry action, and localized copy.
  * @returns the comparison or its loading, unavailable, or error state.
  */
-export function FileDiff({ state, split, wrap, retry, t }: {
+export function FileDiff({ state, split, wrap, retry, onSelectLine, t }: {
   state: ChangesDiffState | undefined
   split: boolean
   wrap: boolean
   retry: () => void
+  onSelectLine?: (side: 'old' | 'new', line: number, snippet: string) => void
 } & PropsLocale<typeof NS>): ReactNode {
   if (state === undefined || state === 'loading') return <p className={css.status} role="status">{t('diff.loading')}</p>
   if (state === 'missing') return <p className={css.status}>{t('diff.missing')}</p>
@@ -154,7 +155,7 @@ export function FileDiff({ state, split, wrap, retry, t }: {
   const hasAdditions = state.hunks.some(hunk => hunk.lines.some(line => line.startsWith('+')))
   const hasDeletions = state.hunks.some(hunk => hunk.lines.some(line => line.startsWith('-')))
   const oneSided = hasAdditions !== hasDeletions
-  return <TextDiff diff={state} split={split && !oneSided} wrap={wrap} t={t} />
+  return <TextDiff diff={state} split={split && !oneSided} wrap={wrap} onSelectLine={onSelectLine} t={t} />
 }
 
 /** The kind a paired row carries: a deletion or addition on either side, otherwise context. */
@@ -173,7 +174,11 @@ function hunkHeader(hunk: WorkspaceDiffHunk): string {
  * Every line is one fixed-height row, which keeps the sides aligned.
  * The columns suppress elastic overscroll while retaining native in-range scrolling.
  */
-function SplitColumns({ hunks, highlights }: { hunks: readonly WorkspaceDiffHunk[]; highlights: readonly HunkHighlights[] }): ReactNode {
+function SplitColumns({ hunks, highlights, onSelectLine }: {
+  hunks: readonly WorkspaceDiffHunk[]
+  highlights: readonly HunkHighlights[]
+  onSelectLine?: ((side: 'old' | 'new', line: number, snippet: string) => void) | undefined
+}): ReactNode {
   const paired = useMemo(() => hunks.map(hunk => ({ header: hunkHeader(hunk), rows: splitRows(hunk) })), [hunks])
   const columns = useRef<Record<'left' | 'right', HTMLDivElement | null>>({ left: null, right: null })
   const offsets = useRef({ left: { scrollLeft: 0, scrollTop: 0 }, right: { scrollLeft: 0, scrollTop: 0 } })
@@ -204,7 +209,14 @@ function SplitColumns({ hunks, highlights }: { hunks: readonly WorkspaceDiffHunk
                 const spans = cell === undefined ? undefined : highlights[position]?.[side === 'left' ? 'old' : 'new']?.get(cell.no)
                 return (
                   <div key={at} className={`${css.sideLine} ${cell === undefined ? css.empty : css[cell.kind]}`} data-diff-line={splitRowKind(row)}>
-                    <span className={css.number}>{cell?.no ?? ''}</span>
+                    <span
+                      className={css.number}
+                      onClick={cell !== undefined && onSelectLine !== undefined
+                        ? () => { onSelectLine(side === 'left' ? 'old' : 'new', cell.no, cell.text) }
+                        : undefined}
+                    >
+                      {cell?.no ?? ''}
+                    </span>
                     <DiffText text={cell?.text ?? ''} spans={spans} />
                   </div>
                 )
@@ -218,7 +230,12 @@ function SplitColumns({ hunks, highlights }: { hunks: readonly WorkspaceDiffHunk
 }
 
 /** The hunks of a text comparison with their line numbers, unified or side by side. */
-function TextDiff({ diff, split, wrap, t }: { diff: Extract<ChangesDiff, { kind: 'text' }>; split: boolean; wrap: boolean } & PropsLocale<typeof NS>): ReactNode {
+function TextDiff({ diff, split, wrap, onSelectLine, t }: {
+  diff: Extract<ChangesDiff, { kind: 'text' }>
+  split: boolean
+  wrap: boolean
+  onSelectLine?: ((side: 'old' | 'new', line: number, snippet: string) => void) | undefined
+} & PropsLocale<typeof NS>): ReactNode {
   const note = noteOf(diff)
   const { hunks, truncated } = useMemo(() => renderedHunks(diff.hunks), [diff.hunks])
   const highlighter = useCodeHighlighter(languageForPath(diff.path))
@@ -228,25 +245,57 @@ function TextDiff({ diff, split, wrap, t }: { diff: Extract<ChangesDiff, { kind:
       {note !== undefined && <p className={css.note} data-diff-note={hunks.length === 0 ? 'empty' : 'metadata'}>{t(note)}</p>}
       {diff.coarse && <p className={css.note} data-diff-coarse>{t('diff.coarse')}</p>}
       {truncated && <p className={css.note} data-diff-truncated>{t('diff.truncated', { count: String(MAX_RENDERED_LINES) })}</p>}
-      {split && !wrap ? <SplitColumns hunks={hunks} highlights={highlights} /> : hunks.map((hunk, position) => {
+      {split && !wrap ? <SplitColumns hunks={hunks} highlights={highlights} onSelectLine={onSelectLine} /> : hunks.map((hunk, position) => {
         const highlighted = highlights[position]
         return <section key={position} className={css.hunk}>
           <div className={css.hunkHeader} data-diff-hunk-header>{hunkHeader(hunk)}</div>
-          {split ? splitRows(hunk).map((row, at) => (
-            <div key={at} className={css.splitLine} data-diff-line={splitRowKind(row)}>
-              <span className={`${css.cell} ${row.left === undefined ? css.empty : css[row.left.kind]}`}>
-                <span className={css.number}>{row.left?.no ?? ''}</span>
-                <DiffText text={row.left?.text ?? ''} spans={row.left === undefined ? undefined : highlighted?.old?.get(row.left.no)} />
-              </span>
-              <span className={`${css.cell} ${row.right === undefined ? css.empty : css[row.right.kind]}`}>
-                <span className={css.number}>{row.right?.no ?? ''}</span>
-                <DiffText text={row.right?.text ?? ''} spans={row.right === undefined ? undefined : highlighted?.new?.get(row.right.no)} />
-              </span>
-            </div>
-          )) : hunkRows(hunk).map((row, at) => (
+          {split ? splitRows(hunk).map((row, at) => {
+            const left = row.left
+            const right = row.right
+            return (
+              <div key={at} className={css.splitLine} data-diff-line={splitRowKind(row)}>
+                <span className={`${css.cell} ${left === undefined ? css.empty : css[left.kind]}`}>
+                  <span
+                    className={css.number}
+                    onClick={left !== undefined && onSelectLine !== undefined
+                      ? () => { onSelectLine('old', left.no, left.text) }
+                      : undefined}
+                  >
+                    {left?.no ?? ''}
+                  </span>
+                  <DiffText text={left?.text ?? ''} spans={left === undefined ? undefined : highlighted?.old?.get(left.no)} />
+                </span>
+                <span className={`${css.cell} ${right === undefined ? css.empty : css[right.kind]}`}>
+                  <span
+                    className={css.number}
+                    onClick={right !== undefined && onSelectLine !== undefined
+                      ? () => { onSelectLine('new', right.no, right.text) }
+                      : undefined}
+                  >
+                    {right?.no ?? ''}
+                  </span>
+                  <DiffText text={right?.text ?? ''} spans={right === undefined ? undefined : highlighted?.new?.get(right.no)} />
+                </span>
+              </div>
+            )
+          }) : hunkRows(hunk).map((row, at) => (
             <div key={at} className={`${css.line} ${css[row.kind]}`} data-diff-line={row.kind}>
-              <span className={css.number}>{row.old ?? ''}</span>
-              <span className={css.number}>{row.new ?? ''}</span>
+              <span
+                className={css.number}
+                onClick={row.old !== undefined && onSelectLine !== undefined
+                  ? () => { onSelectLine('old', row.old as number, row.text) }
+                  : undefined}
+              >
+                {row.old ?? ''}
+              </span>
+              <span
+                className={css.number}
+                onClick={row.new !== undefined && onSelectLine !== undefined
+                  ? () => { onSelectLine('new', row.new as number, row.text) }
+                  : undefined}
+              >
+                {row.new ?? ''}
+              </span>
               <span className={css.sign}>{row.kind === 'add' ? '+' : row.kind === 'del' ? '-' : ' '}</span>
               <DiffText text={row.text} spans={row.kind === 'add' ? highlighted?.new?.get(row.new as number) : highlighted?.old?.get(row.old as number)} />
             </div>

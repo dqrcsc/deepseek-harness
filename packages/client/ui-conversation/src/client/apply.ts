@@ -40,6 +40,8 @@ import { createComposerFileIntake } from './input/file-intake.ts'
 import { ComposerSubmissionPolicy } from './input/submission-policy.ts'
 import { queueDockEntry } from './queue/QueueDock.tsx'
 import { promptTemplatesEntry } from './input/PromptTemplatesButton.tsx'
+import { createReviewAnnotationsDockEntry } from './annotations/ReviewAnnotationsDock.tsx'
+import { createReviewAnnotationsService } from './annotations/store.ts'
 import { EnterBehaviorRow } from './settings/EnterBehaviorRow.tsx'
 import type { EnterBehaviorRowInjected } from './settings/EnterBehaviorRow.tsx'
 import { InputSuggestionRow } from './settings/InputSuggestionRow.tsx'
@@ -612,6 +614,10 @@ export function apply(ctx: Context, config: SyncedConfig<ConversationConfig>): v
     yield registerComposerBar()
   })
 
+  const reviewAnnotations = createReviewAnnotationsService()
+  const disposeReviewAnnotations = ctx.reflect.provide('reviewAnnotations', reviewAnnotations)
+  ctx.effect(() => disposeReviewAnnotations, 'ui-conversation: reviewAnnotations')
+
   ctx.plugin(ConversationController, {
     input: inputHub,
     blocks: composerBlocks,
@@ -619,5 +625,6 @@ export function apply(ctx: Context, config: SyncedConfig<ConversationConfig>): v
   })
   ctx.plugin(todoDockEntry)
   ctx.plugin(queueDockEntry)
+  ctx.plugin(createReviewAnnotationsDockEntry(reviewAnnotations))
   ctx.plugin(promptTemplatesEntry)
 }

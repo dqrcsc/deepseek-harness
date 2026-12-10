@@ -10,7 +10,9 @@ import {
   IconChevronDownOutlineRegular, IconCompareSplitOutlineRegular, IconInspectOutlineRegular,
   IconNowrapFillRegular, IconWrapFillRegular, Menu, PathLabel, Tooltip,
 } from '@deepseek-ai/dsh-client-ui-primitives/client'
-import type { InjectFace, PropsLocale, PropsRenderSlots, PropsRuntime, PropsStore } from '@deepseek-ai/dsh-client-ui-slots/client'
+import type { InjectFace, PropsLocale, PropsRenderFactories, PropsRenderSlots, PropsRuntime, PropsStore } from '@deepseek-ai/dsh-client-ui-slots/client'
+import type {} from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
+import type { AddAnnotationEventDetail } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
 import { fileAddressFor, resolveWorkspacePath } from '@deepseek-ai/dsh-util-workspace-path'
 import type { WorkspaceChangedFile } from '@deepseek-ai/dsh-workspace-changes/types'
@@ -44,6 +46,7 @@ export interface ReviewInjected {
 /** The body's composed props: the tab it draws, its store, its injected face, and its copy. */
 export type ReviewTabProps = PropsRuntime<'sidebar.right.pane.tab'> & PropsStore<ReturnType<typeof createReviewStore>>
   & InjectFace<ReviewInjected> & PropsLocale<typeof NS> & PropsRenderSlots<'deliverables.review.file.actions'>
+  & Partial<PropsRenderFactories>
 
 /** The file index a navigation names, when it names one. */
 function navigatedIndex(params: unknown): number | undefined {
@@ -68,7 +71,7 @@ function Counts({ file, t }: { file: WorkspaceChangedFile } & PropsLocale<typeof
  */
 export function ReviewTab({
   useTabInfo, sessionId, useSessions, useStore, actions, useChangesSummary, useChangesDiff, usePresentedOpen, usePresentedHost,
-  loadChangesSummary, loadChangesDiff, reloadPresentedHost, openChanged, t, renderSlot,
+  loadChangesSummary, loadChangesDiff, reloadPresentedHost, openChanged, t, renderSlot, renderFactorySlot,
 }: ReviewTabProps): ReactNode {
   const { tab } = useTabInfo()
   const { navigation, signal } = tab
@@ -159,7 +162,20 @@ export function ReviewTab({
       {summaryState === 'loading' && <p className={diffCss.status} role="status">{t('diff.loading')}</p>}
       {summaryState === 'missing' && <p className={diffCss.status}>{t('diff.missing')}</p>}
       {file !== undefined && <FileDiff state={diffState} split={split} wrap={wrap} t={t}
+        onSelectLine={(side, line, snippet) => {
+          const detail: AddAnnotationEventDetail = {
+            sessionId,
+            targetPath: file.path,
+            anchor: { kind: 'diff-line', side, line, snippet },
+          }
+          window.dispatchEvent(new CustomEvent('reins:add-annotation', { detail }))
+        }}
         retry={() => { void loadChangesDiff(sessionId, seq, index) }} />}
+      {file !== undefined && renderFactorySlot?.('sidebar.preview.annotationBar', {
+        targetPath: file.path,
+        targetLabel: file.display,
+        targetKind: 'diff',
+      })}
     </div>
   )
 }
