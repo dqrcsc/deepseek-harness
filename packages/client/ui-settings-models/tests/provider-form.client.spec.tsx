@@ -43,6 +43,7 @@ const PiAiConfig = Schema.object({
         Schema.dict(Schema.union([Schema.string(), Schema.const(null)]), Schema.union(LEVELS)),
       ]),
     })),
+    defaultInput: Schema.array(Schema.union(['text', 'image'])).default(['text']),
     reasoning: Schema.union(['off', 'high']),
   })),
 })
@@ -933,6 +934,93 @@ describe('endpoint interrogation', () => {
     const secondMutation = mutate.mock.calls[1] as [string, readonly { readonly value: unknown }[]] | undefined
     expect(secondMutation?.[1]?.[0]?.value).toEqual([
       { id: 'bare', name: 'Bare Vision', contextWindow: 65_536, maxTokens: 8192 },
+    ])
+  })
+
+  it('backfills disclosed input when effective value carries only the schema defaultInput, but preserves explicit user or base defaultInput', async () => {
+    const discover = vi.fn(() => Promise.resolve(ok([
+      { id: 'bare', name: 'Bare Vision', inputModalities: ['text', 'image'] },
+    ])))
+    const { mutate } = await mountSection({
+      discover,
+      providers: {
+        'schema-defaulted': {
+          api: 'openai-completions',
+          baseURL: 'https://schema-default.acme.example/v1',
+          defaultInput: ['text'],
+          models: [{ id: 'bare' }],
+        },
+        'base-defaulted': {
+          api: 'openai-completions',
+          baseURL: 'https://base-default.acme.example/v1',
+          defaultInput: ['text', 'image'],
+          models: [{ id: 'bare' }],
+        },
+        'user-defaulted': {
+          api: 'openai-completions',
+          baseURL: 'https://user-default.acme.example/v1',
+          defaultInput: ['text'],
+          models: [{ id: 'bare' }],
+        },
+      },
+      userProviders: {
+        'schema-defaulted': {
+          api: 'openai-completions',
+          baseURL: 'https://schema-default.acme.example/v1',
+          models: [{ id: 'bare' }],
+        },
+        'base-defaulted': {
+          api: 'openai-completions',
+          baseURL: 'https://base-default.acme.example/v1',
+          models: [{ id: 'bare' }],
+        },
+        'user-defaulted': {
+          api: 'openai-completions',
+          baseURL: 'https://user-default.acme.example/v1',
+          defaultInput: ['text'],
+          models: [{ id: 'bare' }],
+        },
+      },
+      baseProviders: {
+        'base-defaulted': {
+          api: 'openai-completions',
+          baseURL: 'https://base-default.acme.example/v1',
+          defaultInput: ['text', 'image'],
+        },
+      },
+      declaredRoutes: ['schema-defaulted', 'base-defaulted', 'user-defaulted'],
+    })
+
+    openEditor('schema-defaulted')
+    fireEvent.click(screen.getByText(en.fetchModels))
+    await screen.findByText(en.fetchTitle)
+    fireEvent.click(screen.getByText(en.fetchAdopt))
+    fireEvent.click(screen.getByText(en.apply))
+    await waitFor(() => { expect(mutate).toHaveBeenCalledTimes(1) })
+    expect(firstMutate(mutate).ops[0]?.value).toEqual([
+      { id: 'bare', name: 'Bare Vision', input: ['text', 'image'] },
+    ])
+
+    openEditor('base-defaulted')
+    fireEvent.click(screen.getByText(en.fetchModels))
+    await screen.findByText(en.fetchTitle)
+    fireEvent.click(screen.getByText(en.fetchAdopt))
+    fireEvent.click(screen.getByText(en.apply))
+    await waitFor(() => { expect(mutate).toHaveBeenCalledTimes(2) })
+    const baseMutation = mutate.mock.calls[1] as [string, readonly { readonly value: unknown }[]] | undefined
+    expect(baseMutation?.[1]?.[0]?.value).toEqual([
+      { id: 'bare', name: 'Bare Vision' },
+    ])
+
+    openEditor('user-defaulted')
+    fireEvent.click(screen.getByText(en.fetchModels))
+    await screen.findByText(en.fetchTitle)
+    fireEvent.click(screen.getByText(en.fetchAdopt))
+    fireEvent.click(screen.getByText(en.apply))
+    await waitFor(() => { expect(mutate).toHaveBeenCalledTimes(3) })
+    const userMutation = mutate.mock.calls[2] as [string, readonly { readonly value: unknown }[]] | undefined
+    expect(userMutation?.[1]?.[0]?.value).toEqual([
+      { id: 'bare', name: 'Bare Vision' },
     ])
   })
 

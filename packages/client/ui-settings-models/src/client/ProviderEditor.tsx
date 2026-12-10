@@ -433,7 +433,15 @@ export function ProviderEditor(props: ProviderEditorProps): ReactNode {
     const models = modelDrafts(modelsOverridden ? customModels : inheritedModels())
     const defaultContextWindow = schema.getPath(fallback, ['defaultContextWindow'])
     const defaultMaxTokens = schema.getPath(fallback, ['maxTokens'])
-    const defaultInput = schema.getPath(fallback, ['defaultInput'])
+    const schemaDefaultInput: unknown = schema.nodeAtPath(node, ['defaultInput'])?.meta.default
+    const rawDefaultInput = schema.getPath(fallback, ['defaultInput'])
+    // Resolved `namespace.value` materializes the schema's `defaultInput` fallback (`['text']`),
+    // which must not block endpoint discovery from backfilling disclosed modalities onto kept rows.
+    const defaultInput = Array.isArray(rawDefaultInput)
+      && (schema.hasPath(draft, ['defaultInput'])
+        || JSON.stringify(rawDefaultInput) !== JSON.stringify(schemaDefaultInput))
+      ? rawDefaultInput
+      : undefined
     const baseURL = stringAt(fallback, 'baseURL') ?? props.defaultBaseURL
     const endpointEnv = props.baseURLEnv ?? []
     const endpointHint = family === 'deepseek' ? t('deepSeekEndpointHint')
@@ -554,7 +562,7 @@ export function ProviderEditor(props: ProviderEditorProps): ReactNode {
                     catalogProvider={props.declared === true ? undefined : props.provider}
                     reasoningLevels={reasoning.levels}
                     reasoningLevelsOnly={reasoning.levelsOnly}
-                    defaultInput={Array.isArray(defaultInput) ? defaultInput : undefined}
+                    defaultInput={defaultInput}
                     probe={probe}
                     probeBlocked={keyRemoval !== undefined ? 'keyRemovePending' : shownKeyFailure}
                     operations={operations}
