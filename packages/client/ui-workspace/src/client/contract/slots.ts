@@ -64,12 +64,13 @@ declare module '@deepseek-ai/dsh-client-ui-context-menu/client' {
   }
 }
 
-/** One request for the existing Workspace rename or delete dialog. */
+/** One request for the existing Workspace rename, reference-pack, or delete dialog. */
 export type WorkspaceActionRequest = {
-  readonly action: 'rename' | 'delete'
+  readonly action: 'rename' | 'delete' | 'reference-packs'
   readonly workspaceId: WorkspaceId
   readonly displayTitle: string
   readonly storedTitle: string
+  readonly path?: string
 }
 
 /**

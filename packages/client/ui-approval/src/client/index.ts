@@ -19,6 +19,7 @@ export type {
   ApprovalDecision,
   ApprovalDetailOwnerProps,
   ApprovalPresentationRequest,
+  ApprovalRememberAction,
   PendingApproval,
 } from './contract/slots.ts'
 export type { ApprovalKey } from './locales.ts'

@@ -27,6 +27,7 @@ import {
   type AuxiliaryModelsCardInjected,
   type AuxiliaryModelSettingsValue,
 } from './AuxiliaryModelsCard.tsx'
+import { ModelRoutingCard, type ModelRoutingCardInjected } from './ModelRoutingCard.tsx'
 import { DeepSeekOnboardingDialog } from './DeepSeekOnboardingDialog.tsx'
 import type { DeepSeekOnboardingInjected } from './DeepSeekOnboardingDialog.tsx'
 import { WelcomeNotice } from './WelcomeNotice.tsx'
@@ -40,6 +41,7 @@ import { WELCOME_NOTICE_SETTINGS_NAMESPACE } from '../onboarding-copy.ts'
 import type { ModelsConfig } from '../types.ts'
 
 export type { ModelsSectionInjected, ModelsSectionProps } from './ModelsSection.tsx'
+export type { ModelRoutingCardInjected, ModelRoutingCardProps } from './ModelRoutingCard.tsx'
 export type { ModelsFooterOwnerProps, ProviderCardExtrasOwnerProps } from './slot-contract.ts'
 export type { ModelsKey } from './locales.ts'
 
@@ -138,6 +140,12 @@ export function apply(ctx: ClientContext, config: SyncedConfig<ModelsConfig>): v
     setField: (field, route) => { auxiliaryController.setField(field, route) },
     t,
   })
+  const modelRoutingInjected = (): ModelRoutingCardInjected => ({
+    fetchCatalog: async () => (typeof ctx.remote.session.modelCatalog === 'function'
+      ? ctx.remote.session.modelCatalog()
+      : { ok: false as const }),
+    t,
+  })
 
   // Pushed invalidations converge every open surface without polling. The
   // configForms injection makes ui-settings activate first, and remote
@@ -175,13 +183,25 @@ export function apply(ctx: ClientContext, config: SyncedConfig<ModelsConfig>): v
     },
   }, ModelsSection))
   ctx.effect(
-    () => ctx.configForms.whileServed([AUXILIARY_MODELS_NS], () => ctx.slots.inject('settings.models.footer', () => ctx.slots.register({
-      name: 'settings.models.footer',
-      id: 'auxiliary-models',
-      order: 10,
-      inject: auxiliaryInjected,
-    }, AuxiliaryModelsCard))),
-    'ui-settings-models: auxiliary models footer',
+    () => ctx.configForms.whileServed([AUXILIARY_MODELS_NS], () => ctx.slots.inject('settings.models.footer', () => {
+      const disposeAux = ctx.slots.register({
+        name: 'settings.models.footer',
+        id: 'auxiliary-models',
+        order: 10,
+        inject: auxiliaryInjected,
+      }, AuxiliaryModelsCard)
+      const disposeRouting = ctx.slots.register({
+        name: 'settings.models.footer',
+        id: 'model-routing',
+        order: 20,
+        inject: modelRoutingInjected,
+      }, ModelRoutingCard)
+      return () => {
+        disposeRouting()
+        disposeAux()
+      }
+    })),
+    'ui-settings-models: auxiliary and routing footer',
   )
   if (!nativeShell) ctx.slots.inject('settings.onboarding', () => ctx.slots.register({
     name: 'settings.onboarding',

@@ -10,10 +10,17 @@ import {
   DEFAULT_PROMPT_TEMPLATES,
   PROMPT_TEMPLATES_STORAGE_KEY,
   deletePromptTemplate,
+  duplicatePromptTemplate,
+  exportPromptTemplatesJson,
   extractTemplateVariables,
+  importPromptTemplatesJson,
+  listTemplateCategories,
   loadPromptTemplates,
   renderTemplateBody,
+  restoreDefaultPromptTemplates,
   savePromptTemplates,
+  sortPromptTemplates,
+  togglePromptTemplatePin,
   upsertPromptTemplate,
 } from '../src/client/input/prompt-templates.ts'
 
@@ -56,5 +63,30 @@ describe('prompt templates store', () => {
 
     const afterDelete = deletePromptTemplate(added, 'custom-1')
     expect(afterDelete.some(item => item.id === 'custom-1')).toBe(false)
+  })
+
+  it('supports pinning, category discovery, duplication, JSON export/import, and restoring defaults', () => {
+    const initial = loadPromptTemplates()
+    expect(listTemplateCategories(initial)).toContain('数据分析')
+
+    const pinned = togglePromptTemplatePin(initial, 'builtin-ppt-outline')
+    expect(sortPromptTemplates(pinned)[0]?.id).toBe('builtin-ppt-outline')
+
+    const dup = duplicatePromptTemplate(pinned, 'builtin-data-exploration', '副本', 'copy-1')
+    expect(dup.created?.title).toContain('副本')
+    expect(dup.templates[0]?.id).toBe('copy-1')
+
+    const exported = exportPromptTemplatesJson([dup.templates[0]!])
+    const imported = importPromptTemplatesJson(exported, initial)
+    expect(imported.ok).toBe(true)
+    if (imported.ok) {
+      expect(imported.importedCount).toBe(1)
+      expect(imported.templates.some(item => item.id === 'copy-1')).toBe(true)
+      const reduced = deletePromptTemplate(imported.templates, 'builtin-ppt-outline')
+      const restored = restoreDefaultPromptTemplates(reduced)
+      expect(restored.some(item => item.id === 'builtin-ppt-outline')).toBe(true)
+      expect(restored.some(item => item.id === 'copy-1')).toBe(true)
+    }
+    expect(importPromptTemplatesJson('not-json', initial)).toEqual({ ok: false })
   })
 })

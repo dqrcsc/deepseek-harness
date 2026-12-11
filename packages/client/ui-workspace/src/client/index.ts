@@ -384,10 +384,16 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
     dismissToast: () => { rowToast.set(null) },
   })
   const workspaceActionRequest = createSnapshotStore<WorkspaceActionRequest | null>(null)
-  const requestWorkspaceAction = (workspaceId: WorkspaceId, displayTitle: string, action: 'rename' | 'delete'): void => {
+  const requestWorkspaceAction = (
+    workspaceId: WorkspaceId,
+    displayTitle: string,
+    action: 'rename' | 'delete' | 'reference-packs',
+  ): void => {
     const workspace = workspaces.list.getSnapshot().items.find(row => row.workspaceId === workspaceId)
-    if (workspace === undefined || !ctx.remoteAccess.source('workspace', workspaceId, `workspace/${action}`).getSnapshot()) return
-    workspaceActionRequest.set({ action, workspaceId, displayTitle, storedTitle: workspace.title })
+    if (workspace === undefined) return
+    if (action !== 'reference-packs'
+      && !ctx.remoteAccess.source('workspace', workspaceId, `workspace/${action}`).getSnapshot()) return
+    workspaceActionRequest.set({ action, workspaceId, displayTitle, storedTitle: workspace.title, path: workspace.path })
   }
   ctx.slots.inject('contextMenu.icon', function* () {
     for (const [key, Icon] of Object.entries({
@@ -403,6 +409,15 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
     resolve: ({ workspaceId, displayTitle }) => ctx.remoteAccess.source('workspace', workspaceId, 'workspace/rename').getSnapshot()
       ? [{ id: 'rename', label: ctx.locale.bind(NS)('rename'), icon: { key: 'workspace.rename' }, run: () => { requestWorkspaceAction(workspaceId, displayTitle, 'rename') } }] : [],
   }), 'workspace: rename menu action')
+  ctx.effect(() => ctx.contextMenus.register({
+    id: 'workspace.referencePacks', target: 'workspace', order: 200,
+    resolve: ({ workspaceId, displayTitle }) => [{
+      id: 'reference-packs',
+      label: ctx.locale.bind(NS)('refPacks.menu'),
+      icon: { key: 'workspace.copy' },
+      run: () => { requestWorkspaceAction(workspaceId, displayTitle, 'reference-packs') },
+    }],
+  }), 'workspace: reference-packs menu action')
   ctx.effect(() => ctx.contextMenus.register({
     id: 'workspace.delete', target: 'workspace', order: 300,
     resolve: ({ workspaceId, displayTitle }) => ctx.remoteAccess.source('workspace', workspaceId, 'workspace/delete').getSnapshot()

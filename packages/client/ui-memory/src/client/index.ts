@@ -23,6 +23,7 @@ import { de, en, es, fr, ja, NS, pt, ru, zh, type MemoryCenterKey } from './loca
 import { MemoryCenterIcon } from './MemoryCenterIcon.tsx'
 import { MemoryCenterPage, type MemoryCenterInjected } from './MemoryCenterPage.tsx'
 import { MemoryCitationsPill, type MemoryCitationsInjected } from './MemoryCitationsPill.tsx'
+import { PinMemoryAction, type PinMemoryActionInjected } from './PinMemoryAction.tsx'
 import { memoryTurnDefinition } from './memory-turn.ts'
 import { SessionIncognitoAction, type SessionIncognitoInjected } from './SessionIncognitoAction.tsx'
 
@@ -122,6 +123,16 @@ export function apply(ctx: ClientContext): void {
         setSessionIncognito: controller.setSessionIncognito,
       }),
     }, SessionIncognitoAction))
+
+    yield ctx.slots.inject('conversation.chat.assistant-actions', () => ctx.slots.register({
+      name: 'conversation.chat.assistant-actions',
+      id: 'memory-pin',
+      order: 20,
+      locale: NS,
+      inject: (): PinMemoryActionInjected => ({
+        onCreateEntry: controller.createEntry,
+      }),
+    }, PinMemoryAction))
 
     yield ctx.slots.inject('conversation.chat.turnTail', () => ctx.slots.register({
       name: 'conversation.chat.turnTail',

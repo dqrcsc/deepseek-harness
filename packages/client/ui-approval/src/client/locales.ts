@@ -9,6 +9,8 @@ export const zh = {
   allow: '允许',
   allowOnce: '允许一次',
   allowAlways: '始终允许',
+  rememberSession: '本会话允许 {pattern}',
+  rememberWorkspace: '本工作区记住 {pattern}',
 } satisfies Record<string, string>
 
 /** Approval dictionary key union. */
@@ -23,6 +25,8 @@ export const en = {
   allow: 'Allow',
   allowOnce: 'Allow once',
   allowAlways: 'Always allow',
+  rememberSession: 'Allow {pattern} this session',
+  rememberWorkspace: 'Remember {pattern} in workspace',
 } satisfies Record<ApprovalKey, string>
 
 /** Japanese copy, checked against the English keys. */
@@ -34,6 +38,8 @@ export const ja = {
   'allow': '許可',
   'allowOnce': '1 回だけ許可',
   'allowAlways': '常に許可',
+  'rememberSession': 'このセッションで {pattern} を許可',
+  'rememberWorkspace': 'ワークスペースで {pattern} を記憶',
 } satisfies Record<keyof typeof en, string>
 
 /** Spanish dictionary, checked against the English keys. */
@@ -45,6 +51,8 @@ export const es = {
   allow: 'Permitir',
   allowOnce: 'permitir una vez',
   allowAlways: 'Permitir siempre',
+  rememberSession: 'Permitir {pattern} en esta sesión',
+  rememberWorkspace: 'Recordar {pattern} en el espacio',
 } satisfies Record<keyof typeof en, string>
 
 /** French dictionary, checked against the English keys. */
@@ -56,6 +64,8 @@ export const fr = {
   allow: 'Autoriser',
   allowOnce: 'Autoriser une fois',
   allowAlways: 'Toujours autoriser',
+  rememberSession: 'Autoriser {pattern} pour cette session',
+  rememberWorkspace: "Mémoriser {pattern} dans l'espace",
 } satisfies Record<keyof typeof en, string>
 
 /** German dictionary, checked against the English keys. */
@@ -67,6 +77,8 @@ export const de = {
   allow: 'Erlauben',
   allowOnce: 'Einmal zulassen',
   allowAlways: 'Immer zulassen',
+  rememberSession: '{pattern} für diese Sitzung zulassen',
+  rememberWorkspace: '{pattern} im Arbeitsbereich merken',
 } satisfies Record<keyof typeof en, string>
 
 /** Russian dictionary, checked against the English keys. */
@@ -78,6 +90,8 @@ export const ru = {
   allow: 'Разрешить',
   allowOnce: 'Разрешить один раз',
   allowAlways: 'Всегда разрешать',
+  rememberSession: 'Разрешить {pattern} в этой сессии',
+  rememberWorkspace: 'Запомнить {pattern} для рабочей области',
 } satisfies Record<keyof typeof en, string>
 
 /** Portuguese dictionary, checked against the English keys. */
@@ -89,4 +103,6 @@ export const pt = {
   allow: 'Permitir',
   allowOnce: 'Permitir uma vez',
   allowAlways: 'Sempre permitir',
+  rememberSession: 'Permitir {pattern} nesta sessão',
+  rememberWorkspace: 'Lembrar {pattern} no workspace',
 } satisfies Record<keyof typeof en, string>

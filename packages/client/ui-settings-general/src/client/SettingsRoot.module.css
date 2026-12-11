@@ -27,6 +27,19 @@
   margin: 8px 0 10px;
 }
 
+.railUpdateDot {
+  position: absolute;
+  top: 2px;
+  inset-inline-end: 2px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  corner-shape: round;
+  background: var(--dsw-alias-state-error-primary);
+  box-shadow: 0 0 0 1.5px var(--dsw-alias-bg-layer-1);
+  pointer-events: none;
+}
+
 .trigger {
   flex: 1;
   min-width: 0;
@@ -210,6 +223,15 @@
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+
+.navUpdateDot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  corner-shape: round;
+  background: var(--dsw-alias-state-error-primary);
 }
 
 /* Header (figma .Header 501:29981): h54, pad (10,20,14,8), close right. */

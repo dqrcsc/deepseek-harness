@@ -31,6 +31,7 @@ import {
 } from './domain.ts'
 import { selectMemoriesForContext, tokenizeForRelevance } from './selector.ts'
 import { memoryDomain } from './storage.ts'
+import { registerMemoryTidyRoutes } from './tidy.ts'
 import type {
   MemoryCatalogRequest,
   MemoryCatalogResult,
@@ -53,6 +54,20 @@ import type {
 } from './types.ts'
 
 export { MemoryInputError } from './domain.ts'
+export {
+  MEMORY_TIDY_ANALYZE_PATH,
+  MEMORY_TIDY_APPLY_PATH,
+  analyzeMemoryTidy,
+  analyzeMemoryTidyDeterministic,
+  applyMemoryTidyDecisions,
+  type MemoryTidyAnalysis,
+  type MemoryTidyAnalyzeOptions,
+  type MemoryTidyApplyResult,
+  type MemoryTidyDecision,
+  type MemoryTidyMutator,
+  type MemoryTidyProposal,
+  type MemoryTidyProposalKind,
+} from './tidy.ts'
 export type * from './client.ts'
 
 declare module '@deepseek-ai/cordis' {
@@ -150,6 +165,7 @@ export class MemoryService extends TypertRemoteService {
         await domain.close()
       }
     })
+    registerMemoryTidyRoutes(ctx, this)
   }
 
   async [Service.init](): Promise<void> {

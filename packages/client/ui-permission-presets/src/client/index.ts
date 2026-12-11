@@ -40,6 +40,7 @@ import { PermissionSelect } from './PermissionSelect.tsx'
 import type { PermissionSelectInjected } from './PermissionSelect.tsx'
 import { PermissionRow } from './PermissionRow.tsx'
 import type { PermissionRowInjected } from './PermissionRow.tsx'
+import { SecurityOverviewCard } from './SecurityOverviewCard.tsx'
 import {
   accessEn, accessJa, accessEs, accessFr, accessDe, accessRu, accessPt, accessZh, en, ja, es, fr, de, ru, pt, PERMISSION_ACCESS_NS, zh,
 } from './locales.ts'
@@ -49,6 +50,7 @@ import {
 import { PermissionPresetSettingsController } from './settings-store.ts'
 
 export type { PermissionRowInjected, PermissionRowProps } from './PermissionRow.tsx'
+export type { SecurityOverviewCardProps } from './SecurityOverviewCard.tsx'
 export type { PermissionCatalogState } from './catalog.ts'
 export type { PermissionSelectInjected, PermissionSelectProps } from './PermissionSelect.tsx'
 export type {
@@ -173,6 +175,13 @@ export function apply(ctx: ClientContext): void {
     locale: 'settings.permission',
     inject: injected,
   }, PermissionRow))
+
+  ctx.slots.inject('settings.general.group.display.item', () => ctx.slots.register({
+    name: 'settings.general.group.display.item',
+    id: 'security-overview',
+    order: 1,
+    locale: 'settings.permission',
+  }, SecurityOverviewCard))
 
   ctx.slots.inject('conversation.input.permission', () => ctx.slots.register({
     name: 'conversation.input.permission',

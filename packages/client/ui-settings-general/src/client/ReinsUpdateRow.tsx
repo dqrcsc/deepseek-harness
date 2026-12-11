@@ -54,14 +54,19 @@ export function ReinsUpdateRow({ useReinsUpdate, checkNow, openDialog, t }: Rein
     description = t('reins.update.row.upToDate', { version: status.currentVersion })
   }
 
+  const ready = status.phase === 'ready' && status.targetVersion !== undefined
+
   return (
     <div className={css.row} role="group" aria-label={t('reins.update.row.title')}>
       <div className={css.rowText}>
-        <div className={css.title}>{t('reins.update.row.title')}</div>
+        <div className={css.titleRow}>
+          <span className={css.title}>{t('reins.update.row.title')}</span>
+          {ready && <span className={css.readyDot} data-reins-update-ready-dot="" aria-hidden="true" />}
+        </div>
         <div className={css.description}>{description}</div>
       </div>
       <div className={css.actions}>
-        {status.phase === 'ready' && status.targetVersion !== undefined ? (
+        {ready ? (
           <Button variant="primary" disabled={applying} onClick={openDialog}>
             {t('desktop.update.ready')}
           </Button>

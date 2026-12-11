@@ -7,7 +7,8 @@
   },
   "files": [
     "src/types.ts",
-    "src/index.ts"
+    "src/index.ts",
+    "src/reference-packs-routes.ts"
   ],
   "references": [
     {
@@ -15,6 +16,12 @@
     },
     {
       "path": "../../../vendor/schemastery"
+    },
+    {
+      "path": "../connection/tsconfig.host.json"
+    },
+    {
+      "path": "../../workspace/workspace"
     }
   ]
 }

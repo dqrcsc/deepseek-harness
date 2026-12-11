@@ -240,3 +240,23 @@ it('opens download status while the original download action remains pending and
     statusDialog.resolve(undefined)
   }
 })
+
+it('shows the red alert dot only in available and ready phases', async () => {
+  const f = fixture()
+  try {
+    await f.emit({ phase: 'available', version: 'v1.3.0' })
+    expect(document.querySelector('[data-update-alert-dot]')).not.toBeNull()
+
+    await f.emit({ phase: 'downloading', version: 'v1.3.0', percent: 45 })
+    expect(document.querySelector('[data-update-alert-dot]')).toBeNull()
+
+    await f.emit({ phase: 'ready', version: 'v1.3.0' })
+    expect(document.querySelector('[data-update-alert-dot]')).not.toBeNull()
+
+    await f.emit({ phase: 'installing', version: 'v1.3.0' })
+    expect(document.querySelector('[data-update-alert-dot]')).toBeNull()
+  } finally {
+    f.view.unmount()
+    f.status.resolve({ phase: 'idle' })
+  }
+})

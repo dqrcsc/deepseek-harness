@@ -24,7 +24,7 @@ import {
 import type { ConnectionIndicatorState } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { SettingsRootComponentProps, SettingsSectionRow } from './shell-contract.ts'
 import css from './SettingsRoot.module.css'
-import { DesktopUpdateIndicator } from './DesktopUpdateIndicator.tsx'
+import { DesktopUpdateIndicator, hasUpdateAlertDot } from './DesktopUpdateIndicator.tsx'
 
 const RECOVERY_CONFIRMATION_MS = 2_000
 
@@ -48,6 +48,7 @@ type PanelProps = {
   renderSlot: SettingsRootComponentProps['renderSlot']
   renderFactorySlot: SettingsRootComponentProps['renderFactorySlot']
   activeId: string | undefined
+  updateAlert: boolean
   onSelect: (id: string) => void
   onClose: () => void
 }
@@ -58,7 +59,7 @@ type PanelProps = {
  * document-level Escape (mounted only while open, so the listener lifetime is
  * the panel's).
  */
-function SettingsPanel({ rows, renderSlot, renderFactorySlot, activeId, onSelect, onClose }: PanelProps) {
+function SettingsPanel({ rows, renderSlot, renderFactorySlot, activeId, updateAlert, onSelect, onClose }: PanelProps) {
   // Entries can unmount underneath the requested id, so the render-time
   // projection falls back to the first row when the id is gone.
   const active = rows.find(r => r.id === activeId)?.id ?? rows[0]?.id
@@ -97,6 +98,9 @@ function SettingsPanel({ rows, renderSlot, renderFactorySlot, activeId, onSelect
                   })}
                 </span>
                 <span className={css.navLabel}>{row.label}</span>
+                {updateAlert && row.id === 'general' && (
+                  <span className={css.navUpdateDot} data-settings-nav-update-dot="" aria-hidden="true" />
+                )}
               </button>
             ))}
           </div>
@@ -229,6 +233,8 @@ export function SettingsRoot(props: SettingsRootComponentProps) {
     else actions.openSection(sectionId)
   }
 
+  const updateAlert = hasUpdateAlertDot(desktopUpdate)
+
   return (
     <>
       <div className={css.noticeRow} hidden={!wide}><div className={css.notice}>{renderSlot('settings.notice', { openSettings })}</div></div>
@@ -250,6 +256,9 @@ export function SettingsRoot(props: SettingsRootComponentProps) {
             {renderSlot('settings.trigger', { wide })}
           </button>
         </Tooltip> })}
+        {!wide && updateAlert && (
+          <span className={css.railUpdateDot} data-settings-rail-update-dot="" aria-hidden="true" />
+        )}
         <ConnectionIndicator
           state={wide && desktopUpdate.presentation?.phase !== 'installing' ? connectionIndicator : undefined}
           disconnectedLabel={t('connection.error')}
@@ -269,6 +278,7 @@ export function SettingsRoot(props: SettingsRootComponentProps) {
             renderSlot={renderSlot}
             renderFactorySlot={renderFactorySlot}
             activeId={activeId}
+            updateAlert={updateAlert}
             onSelect={actions.select}
             onClose={close}
           />

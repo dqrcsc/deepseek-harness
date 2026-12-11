@@ -96,6 +96,7 @@ describe('Reins Web auto-update client', () => {
         />,
       )
       expect(screen.getByText('正在后台静默下载新版本 v1.1.0（42%）…')).toBeTruthy()
+      expect(document.querySelector('[data-reins-update-ready-dot]')).toBeNull()
 
       currentStatus = {
         ...currentStatus,
@@ -115,6 +116,7 @@ describe('Reins Web auto-update client', () => {
       expect(await bridge.status()).toEqual({ phase: 'ready', version: 'v1.1.0' })
       expect(observed).toContain('ready')
       expect(screen.getByRole('button', { name: '安装并重启' })).toBeTruthy()
+      expect(document.querySelector('[data-reins-update-ready-dot]')).not.toBeNull()
     } finally {
       off()
       source.dispose()

@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Button, Modal } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { WorkspaceId, WorkspaceView } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type { WorkspaceActionRequest, WorkspaceBrowserProps } from '../contract/slots.ts'
+import { ReferencePacksModal } from './ReferencePacksModal.tsx'
 import css from './WorkspaceBrowser.module.css'
 
 type Props = Pick<WorkspaceBrowserProps, 'renameWorkspace' | 'deleteWorkspace' | 'settleWorkspaceAction' | 't'> & {
@@ -137,5 +138,14 @@ export function WorkspaceDialogs({ request, workspaces, renameWorkspace, deleteW
       {deleting && <div className={css.deleteStatus} role="status">{t('delete.pending')}</div>}
       {deleteError !== null && <div className={css.renameError} role="alert">{deleteError}</div>}
     </Modal>
+    {request.action === 'reference-packs' && (
+      <ReferencePacksModal
+        open
+        workspacePath={request.path ?? workspaces.find(w => w.workspaceId === request.workspaceId)?.path ?? ''}
+        workspaceTitle={request.displayTitle}
+        onClose={settleWorkspaceAction}
+        t={t}
+      />
+    )}
   </>
 }

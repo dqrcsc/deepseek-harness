@@ -44,6 +44,7 @@ import {
   type MemoryErrorKey,
 } from './catalog-source.ts'
 import type { NS } from './locales.ts'
+import { MemoryTidyModal } from './MemoryTidyModal.tsx'
 import css from './MemoryCenterPage.module.css'
 
 /** Injected catalog state and actions for the Memory center page. */
@@ -117,6 +118,7 @@ export function MemoryCenterPage(props: MemoryCenterPageProps) {
   const [prefBusy, setPrefBusy] = useState(false)
 
   const [addOpen, setAddOpen] = useState(false)
+  const [tidyOpen, setTidyOpen] = useState(false)
   const [addContent, setAddContent] = useState('')
   const [addCategory, setAddCategory] = useState<MemoryCategory>('preference')
   const [addScopeKind, setAddScopeKind] = useState<'global' | 'workspace'>('global')
@@ -214,6 +216,17 @@ export function MemoryCenterPage(props: MemoryCenterPageProps) {
               <p className={css.subtitle}>{t('subtitle')}</p>
             </div>
             <div className={css.headerActions}>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={catalog.items.length < 2}
+                onClick={() => {
+                  setPageError(null)
+                  setTidyOpen(true)
+                }}
+              >
+                {t('tidy.button')}
+              </Button>
               <Button
                 variant="outline"
                 size="sm"
@@ -754,6 +767,12 @@ export function MemoryCenterPage(props: MemoryCenterPageProps) {
             </Button>
           </div>
         )}
+      />
+      <MemoryTidyModal
+        open={tidyOpen}
+        onClose={() => { setTidyOpen(false) }}
+        onApplied={onRefresh}
+        t={t}
       />
     </div>
   )

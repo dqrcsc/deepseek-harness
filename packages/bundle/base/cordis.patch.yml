@@ -107,6 +107,11 @@
     - id: llm-retry
       name: '@deepseek-ai/dsh-llm-retry'
 
+    - id: model-routing
+      name: '@deepseek-ai/dsh-llm-retry/failover'
+      config:
+        storageDir: !!js dshHomePath('model-routing')
+
     # Live Config forms persist through the active profile patch.
 
     # Live configuration forms persist through the launcher's profile.
@@ -290,6 +295,11 @@
       name: '@deepseek-ai/dsh-user-approval'
       config:
         policy: !!js "(process.env.DSH_PERMISSION_MODE ?? 'workspace-write') === 'danger-full-access' ? 'never' : 'ask'"
+
+    - id: approval-rules
+      name: '@deepseek-ai/dsh-user-approval/rules'
+      config:
+        storageDir: !!js dshHomePath('approval-rules')
 
     - id: permission
       name: '@deepseek-ai/dsh-permission-presets'

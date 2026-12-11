@@ -1,6 +1,7 @@
 /**
  * Browser-local prompt template favorites with `{{variable}}` placeholder
- * extraction and curated starter templates for hybrid analysis, PPT, and design work.
+ * extraction, pinning, duplication, JSON backup/import, and curated starter
+ * templates for hybrid analysis, PPT, and solution-design work.
  */
 
 /** LocalStorage key storing user-saved prompt templates. */
@@ -12,6 +13,7 @@ export interface PromptTemplate {
   readonly title: string
   readonly category: string
   readonly body: string
+  readonly pinned?: boolean
 }
 
 /** Curated starter templates tailored for data exploration, PPT authoring, and solution design. */
@@ -43,6 +45,26 @@ export const DEFAULT_PROMPT_TEMPLATES: readonly PromptTemplate[] = [
 ]
 
 const VARIABLE_RE = /\{\{\s*([^{}]+?)\s*\}\}/gu
+
+function isValidTemplate(item: unknown): item is PromptTemplate {
+  if (typeof item !== 'object' || item === null) return false
+  const candidate = item as Partial<PromptTemplate>
+  return typeof candidate.id === 'string' && candidate.id.trim() !== ''
+    && typeof candidate.title === 'string' && candidate.title.trim() !== ''
+    && typeof candidate.category === 'string'
+    && typeof candidate.body === 'string'
+    && (candidate.pinned === undefined || typeof candidate.pinned === 'boolean')
+}
+
+function normalizeTemplate(item: PromptTemplate): PromptTemplate {
+  return {
+    id: item.id,
+    title: item.title,
+    category: item.category,
+    body: item.body,
+    ...(item.pinned === true ? { pinned: true } : {}),
+  }
+}
 
 /**
  * Extract unique `{{variable}}` placeholder names in order of first appearance.
@@ -76,6 +98,38 @@ export function renderTemplateBody(body: string, values: Readonly<Record<string,
 }
 
 /**
+ * Order templates with pinned favorites first while preserving relative order within each group.
+ * @param templates - unordered template array.
+ * @returns sorted copy with pinned templates ahead of unpinned entries.
+ */
+export function sortPromptTemplates(templates: readonly PromptTemplate[]): PromptTemplate[] {
+  const pinned: PromptTemplate[] = []
+  const regular: PromptTemplate[] = []
+  for (const item of templates) {
+    if (item.pinned === true) pinned.push(item)
+    else regular.push(item)
+  }
+  return [...pinned, ...regular]
+}
+
+/**
+ * List unique non-empty categories in first-appearance order.
+ * @param templates - template collection to inspect.
+ * @returns unique category names.
+ */
+export function listTemplateCategories(templates: readonly PromptTemplate[]): string[] {
+  const seen = new Set<string>()
+  const categories: string[] = []
+  for (const item of templates) {
+    const name = item.category.trim()
+    if (name === '' || seen.has(name)) continue
+    seen.add(name)
+    categories.push(name)
+  }
+  return categories
+}
+
+/**
  * Load saved prompt templates from storage, seeding defaults when unset or malformed.
  * @param storage - optional Storage instance (defaults to `window.localStorage`).
  * @returns validated template array.
@@ -96,13 +150,7 @@ export function loadPromptTemplates(storage?: Pick<Storage, 'getItem'>): PromptT
     if (raw === null || raw.trim() === '') return [...DEFAULT_PROMPT_TEMPLATES]
     const parsed: unknown = JSON.parse(raw)
     if (!Array.isArray(parsed)) return [...DEFAULT_PROMPT_TEMPLATES]
-    const valid = parsed.filter((item): item is PromptTemplate => (
-      typeof item === 'object' && item !== null
-      && typeof (item as Partial<PromptTemplate>).id === 'string'
-      && typeof (item as Partial<PromptTemplate>).title === 'string'
-      && typeof (item as Partial<PromptTemplate>).category === 'string'
-      && typeof (item as Partial<PromptTemplate>).body === 'string'
-    ))
+    const valid = parsed.filter(isValidTemplate).map(normalizeTemplate)
     return valid.length > 0 ? valid : [...DEFAULT_PROMPT_TEMPLATES]
   } catch (error) {
     // Malformed localStorage JSON falls back to built-in templates.
@@ -148,9 +196,10 @@ export function upsertPromptTemplate(
   templates: readonly PromptTemplate[],
   template: PromptTemplate,
 ): PromptTemplate[] {
-  const index = templates.findIndex(item => item.id === template.id)
-  if (index === -1) return [template, ...templates]
-  return templates.map((item, i) => (i === index ? template : item))
+  const normalized = normalizeTemplate(template)
+  const index = templates.findIndex(item => item.id === normalized.id)
+  if (index === -1) return [normalized, ...templates]
+  return templates.map((item, i) => (i === index ? normalized : item))
 }
 
 /**
@@ -164,4 +213,93 @@ export function deletePromptTemplate(
   id: string,
 ): PromptTemplate[] {
   return templates.filter(item => item.id !== id)
+}
+
+/**
+ * Toggle the pinned favorite flag on one template.
+ * @param templates - current template list.
+ * @param id - template identifier to pin or unpin.
+ * @returns updated template array.
+ */
+export function togglePromptTemplatePin(
+  templates: readonly PromptTemplate[],
+  id: string,
+): PromptTemplate[] {
+  return templates.map((item) => {
+    if (item.id !== id) return item
+    return normalizeTemplate({ ...item, pinned: item.pinned !== true })
+  })
+}
+
+/**
+ * Duplicate an existing template with a new id and suffix so users can adapt built-ins freely.
+ * @param templates - current template list.
+ * @param id - source template identifier.
+ * @param copySuffix - localized suffix appended to the duplicated title.
+ * @param newId - unique identifier for the duplicated template.
+ * @returns tuple of updated template list and created copy (or undefined if source not found).
+ */
+export function duplicatePromptTemplate(
+  templates: readonly PromptTemplate[],
+  id: string,
+  copySuffix: string,
+  newId: string,
+): { readonly templates: PromptTemplate[]; readonly created?: PromptTemplate } {
+  const source = templates.find(item => item.id === id)
+  if (source === undefined) return { templates: [...templates] }
+  const created: PromptTemplate = {
+    id: newId,
+    title: `${source.title} (${copySuffix})`,
+    category: source.category,
+    body: source.body,
+  }
+  return { templates: [created, ...templates], created }
+}
+
+/**
+ * Restore all built-in starter templates while preserving every custom user template.
+ * @param templates - current template list.
+ * @returns merged template list with defaults restored.
+ */
+export function restoreDefaultPromptTemplates(templates: readonly PromptTemplate[]): PromptTemplate[] {
+  const defaultIds = new Set(DEFAULT_PROMPT_TEMPLATES.map(item => item.id))
+  const customOnly = templates.filter(item => !defaultIds.has(item.id))
+  return [...customOnly, ...DEFAULT_PROMPT_TEMPLATES]
+}
+
+/**
+ * Serialize prompt templates into formatted JSON suitable for backup or sharing.
+ * @param templates - template collection to export.
+ * @returns formatted JSON text.
+ */
+export function exportPromptTemplatesJson(templates: readonly PromptTemplate[]): string {
+  return `${JSON.stringify(templates.map(normalizeTemplate), null, 2)}\n`
+}
+
+/**
+ * Parse and validate imported template JSON, merging into the existing collection by id.
+ * @param raw - raw JSON string from user file or clipboard.
+ * @param existing - current template collection to merge with.
+ * @returns merged templates and imported count, or `{ ok: false }` when invalid.
+ */
+export function importPromptTemplatesJson(
+  raw: string,
+  existing: readonly PromptTemplate[],
+): { readonly ok: true; readonly templates: PromptTemplate[]; readonly importedCount: number } | { readonly ok: false } {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch (error) {
+    // Invalid JSON input is rejected cleanly by the caller's inline notice.
+    void error
+    return { ok: false }
+  }
+  if (!Array.isArray(parsed)) return { ok: false }
+  const incoming = parsed.filter(isValidTemplate).map(normalizeTemplate)
+  if (incoming.length === 0) return { ok: false }
+  let merged = [...existing]
+  for (const item of incoming) {
+    merged = upsertPromptTemplate(merged, item)
+  }
+  return { ok: true, templates: merged, importedCount: incoming.length }
 }

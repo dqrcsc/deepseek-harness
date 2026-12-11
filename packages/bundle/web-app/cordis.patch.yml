@@ -439,6 +439,13 @@
       config:
         storageDir: !!js dshHomePath('artifact-snapshots')
 
+    # Workspace-scoped read-only reference directory packs (Context Pack) for
+    # shared templates, metric dictionaries, and reference libraries.
+    - id: workspace-reference-packs
+      name: '@deepseek-ai/dsh-workspace/reference-packs'
+      config:
+        storageDir: !!js dshHomePath('workspace-reference-packs')
+
     # Personalized recommendations: one optional card below an answer that
     # offers a new personalized page or an official plugin. The two kinds
     # register into action-cards; its `enabled` field is the Settings switch.

@@ -203,6 +203,16 @@ export type ApprovalComposerProps =
   & PropsLocale<'approval'>
   & ApprovalInjected
 
+/** Optional scoped-remember action button offered alongside Allow once. */
+export interface ApprovalRememberAction {
+  /** Stable button identifier. */
+  readonly id: string
+  /** Localized button text. */
+  readonly label: string
+  /** Persist rule and settle the pending approval. */
+  readonly onSelect: () => Promise<void>
+}
+
 /** Data and decisions accepted by the shared approval card. */
 export interface ApprovalCardInput {
   /** Identity whose change resets the pending submission. */
@@ -227,4 +237,6 @@ export interface ApprovalCardInput {
   onReject: () => Promise<void>
   /** Explicit persistent choice; absent when the caller cannot save permission. */
   onAlways?: () => Promise<void>
+  /** Optional safe prefix-remember choices rendered beside Allow once. */
+  extraActions?: readonly ApprovalRememberAction[]
 }

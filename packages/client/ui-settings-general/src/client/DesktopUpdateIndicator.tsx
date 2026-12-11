@@ -11,6 +11,20 @@ const BUSY_PHASES: ReadonlySet<DesktopUpdatePresentation['phase']> = new Set([
   'checking', 'downloading', 'verifying', 'installing',
 ])
 
+const ALERT_PHASES: ReadonlySet<DesktopUpdatePresentation['phase']> = new Set([
+  'available', 'ready',
+])
+
+/**
+ * Determine whether the current update state merits a prominent red notification dot.
+ * @param view - current desktop or Reins update carrier snapshot.
+ * @returns `true` only when a new release is available or downloaded and ready to install.
+ */
+export function hasUpdateAlertDot(view: DesktopUpdateView): boolean {
+  const { presentation: state, failed } = view
+  return !failed && state !== undefined && state.configurationError === undefined && ALERT_PHASES.has(state.phase)
+}
+
 function updateCopy(state: DesktopUpdatePresentation, t: SettingsTranslate): { label: string; detail: string } {
   if (state.configurationError !== undefined) return { label: t('desktop.channel.unavailable'), detail: t(`desktop.update.configuration.${state.configurationError}`) }
   const labels: Readonly<Record<DesktopUpdatePresentation['phase'], string>> = {
@@ -73,15 +87,17 @@ export function DesktopUpdateIndicator({ wide, hidden, t, view, onOpen }: {
   const label = failed ? retryLabel : copy.label
   const error = failed || state?.phase === 'error' || state?.configurationError !== undefined
   const busy = opening || (state !== undefined && state.configurationError === undefined && BUSY_PHASES.has(state.phase))
+  const showAlertDot = !error && !busy && hasUpdateAlertDot(view)
   const disabled = opening || (busy && state?.phase !== 'downloading')
   return <Tooltip label={failed ? retryLabel : copy.detail} side="top">
-    <button type="button" className={css.indicator}
+    <button type="button" className={showAlertDot ? `${css.indicator} ${css.indicatorAlert}` : css.indicator}
       aria-label={label} aria-disabled={disabled} onClick={() => { if (!disabled) onOpen() }}>
       <span className={css.icon} aria-hidden="true">
         {error ? <span className={css.errorDot} />
           : busy ? <IconLoadingOutlineRegular className={css.spinner} size={14} /> : <IconDownloadOutlineRegular size={14} />}
       </span>
       <span className={!error && state?.phase === 'downloading' ? css.progress : undefined}>{label}</span>
+      {showAlertDot && <span className={css.alertDot} data-update-alert-dot="" aria-hidden="true" />}
     </button>
   </Tooltip>
 }
@@ -94,14 +110,21 @@ type BadgeProps = PropsRuntime<'sidebar.toggle.badge'> & PropsLocale<'settings'>
  * @returns A non-interactive brand-blue notification on the sidebar expand button.
  */
 export function DesktopUpdateBadge({ useDesktopUpdate, useConnectionState, t }: BadgeProps) {
-  const { presentation: state, failed } = useDesktopUpdate(value => value)
+  const view = useDesktopUpdate(value => value)
+  const { presentation: state, failed } = view
   const connection = useConnectionState(value => value)
   if (((connection === 'disconnected' || connection === 'connecting') && state?.phase !== 'installing')
     || (!failed && (state === undefined || (state.phase === 'idle' && state.configurationError === undefined)))) return null
   const retryLabel = t('desktop.update.retry')
   const copy = state === undefined ? { label: retryLabel, detail: retryLabel } : updateCopy(state, t)
   const label = failed ? retryLabel : copy.label
+  const showAlert = hasUpdateAlertDot(view)
   return <Tooltip label={failed ? label : copy.detail} side="right">
-    <span role="img" aria-label={label} className={css.badge} />
+    <span
+      role="img"
+      aria-label={label}
+      data-update-badge-alert={showAlert ? 'true' : undefined}
+      className={showAlert ? `${css.badge} ${css.badgeAlert}` : css.badge}
+    />
   </Tooltip>
 }

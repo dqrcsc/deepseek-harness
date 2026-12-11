@@ -145,8 +145,8 @@ export type PreStepDecision =
     startsRequestSeries?: true
   }
 
-/** Action returned by a listener that owns model-request recovery. */
-export type RequestErrorAction = { kind: 'retry' } | undefined
+/** Action returned by a listener that owns model-request recovery, optionally switching to a fallback route. */
+export type RequestErrorAction = { kind: 'retry'; selection?: Readonly<ModelSelection> } | undefined
 
 /** Why a session lifecycle began; seeded creates are `startup`, while persisted loads are `resume`. */
 export type SessionStartSource = 'startup' | 'resume' | 'clear' | 'compact'

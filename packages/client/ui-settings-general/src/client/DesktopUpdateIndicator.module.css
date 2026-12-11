@@ -1,4 +1,5 @@
 .indicator {
+  position: relative;
   display: inline-grid;
   grid-template-columns: 14px max-content;
   align-items: center;
@@ -18,6 +19,34 @@
   text-align: left;
   white-space: nowrap;
   cursor: pointer;
+}
+
+.indicatorAlert {
+  border-color: color-mix(in srgb, var(--dsw-alias-brand-primary-new-colorprimary-new-color) 38%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary-new-colorprimary-new-color) 13%, transparent);
+}
+
+.alertDot {
+  position: absolute;
+  top: -3px;
+  inset-inline-end: -3px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  corner-shape: round;
+  background: var(--dsw-alias-state-error-primary);
+  box-shadow: 0 0 0 1.5px var(--dsw-alias-bg-layer-1);
+  pointer-events: none;
+}
+
+.alertDot::after {
+  content: '';
+  position: absolute;
+  inset: -2px;
+  border-radius: 50%;
+  corner-shape: round;
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 35%, transparent);
+  animation: updateDotPulse 2.2s ease-out infinite;
 }
 
 .progress {
@@ -44,10 +73,35 @@
   background: var(--dsw-alias-brand-primary-new-colorprimary-new-color);
 }
 
+.badgeAlert {
+  width: 8px;
+  height: 8px;
+  background: var(--dsw-alias-state-error-primary);
+  box-shadow: 0 0 0 1.5px var(--dsw-alias-bg-layer-1);
+}
+
+.badgeAlert::after {
+  content: '';
+  position: absolute;
+  inset: -2px;
+  border-radius: 50%;
+  corner-shape: round;
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 35%, transparent);
+  animation: updateDotPulse 2.2s ease-out infinite;
+}
+
 .errorDot { background: currentColor; width: 6px; height: 6px; border-radius: 50%; corner-shape: round; }
 .spinner { animation: spin 1s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }
+@keyframes updateDotPulse {
+  0% { transform: scale(0.9); opacity: 0.85; }
+  70% { transform: scale(1.75); opacity: 0; }
+  100% { transform: scale(1.75); opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .spinner { animation: none; }
+  .alertDot::after, .badgeAlert::after { animation: none; display: none; }
+}
 
 .indicator[aria-disabled="true"] {
   cursor: default;

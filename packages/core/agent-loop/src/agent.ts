@@ -426,16 +426,19 @@ export class ReactLoopAgent implements Agent {
     signal.throwIfAborted()
 
     const { assembly } = decision
+    let activeSelection = decision.selection
+    let selectionSwitched = false
     let firstAttempt = true
     while (true) {
-      const { config, preparedCall } = await this.prepareRequest(turn, step, decision.selection, signal)
+      const { config, preparedCall } = await this.prepareRequest(turn, step, activeSelection, signal)
       const currentContext = this.loopCtx.systemPrompt.refreshContext(assembly, {
-        ...assembleContextFor(this, signal), modelSelection: decision.selection,
+        ...assembleContextFor(this, signal), modelSelection: activeSelection,
       })
       const sections = renderContextSections(currentContext)
       const context = this.runtimeContext.project(sections)
       signal.throwIfAborted()
-      const startsRequestSeries = firstAttempt && decision.startsRequestSeries === true
+      const startsRequestSeries = (firstAttempt && decision.startsRequestSeries === true) || selectionSwitched
+      selectionSwitched = false
       let contextAdmitted = false
       // A retry writes only the rebuild that an intervening compaction requires.
       for (const { message, intent } of assembly.systemUpdates(!firstAttempt)) {
@@ -540,6 +543,10 @@ export class ReactLoopAgent implements Agent {
           signal.throwIfAborted()
           if (action?.kind !== 'retry') {
             throw LlmError.fromFailure(finish.failure)
+          }
+          if (action.selection !== undefined) {
+            activeSelection = action.selection
+            selectionSwitched = true
           }
           continue
         }
