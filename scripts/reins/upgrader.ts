@@ -502,6 +502,12 @@ export async function pruneReleaseSlots(
   return removed
 }
 
+/** Options controlling one `startAndVerify` daemon readiness check. */
+export interface StartAndVerifyOptions {
+  /** Reject startups where core Web host plugins or official `@deepseek-ai/dsh-*` imports failed (default `true`). */
+  readonly verifyCoreStartup?: boolean | undefined
+}
+
 /** Daemon control callbacks injected by the CLI into upgrade and rollback transactions. */
 export interface DaemonTransactionHooks {
   /** Return whether the background daemon is currently alive. */
@@ -509,7 +515,7 @@ export interface DaemonTransactionHooks {
   /** Gracefully stop the background daemon and wait for process exit. */
   readonly stop: () => Promise<void>
   /** Start the background daemon from the current slot and await readiness. */
-  readonly startAndVerify: (timeoutMs: number) => Promise<void>
+  readonly startAndVerify: (timeoutMs: number, options?: StartAndVerifyOptions) => Promise<void>
   /** Refresh `<root>/bin/` shims after switching slots. */
   readonly syncShims: () => void
 }
@@ -995,7 +1001,7 @@ export async function activateStagedRelease(
         writeCurrentVersion(options.paths.currentFile, previousVersion)
         options.hooks.syncShims()
         if (wasRunning || options.restartOnRollback === true) {
-          await options.hooks.startAndVerify(healthTimeoutMs)
+          await options.hooks.startAndVerify(healthTimeoutMs, { verifyCoreStartup: false })
         }
         const detail = healthError instanceof Error ? healthError.message : String(healthError)
         throw new Error(
@@ -1161,7 +1167,7 @@ export async function performUpgrade(options: PerformUpgradeOptions): Promise<Up
           writeCurrentVersion(options.paths.currentFile, previousVersion)
           options.hooks.syncShims()
           if (wasRunning) {
-            await options.hooks.startAndVerify(healthTimeoutMs)
+            await options.hooks.startAndVerify(healthTimeoutMs, { verifyCoreStartup: false })
           }
           const detail = healthError instanceof Error ? healthError.message : String(healthError)
           throw new Error(
@@ -1228,7 +1234,7 @@ export async function performRollback(
   writeCurrentVersion(paths.currentFile, targetVersion)
   hooks.syncShims()
   if (wasRunning) {
-    await hooks.startAndVerify(healthTimeoutMs)
+    await hooks.startAndVerify(healthTimeoutMs, { verifyCoreStartup: false })
   }
   return { fromVersion, toVersion: targetVersion }
 }

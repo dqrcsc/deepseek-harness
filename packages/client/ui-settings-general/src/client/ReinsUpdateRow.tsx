@@ -8,6 +8,7 @@ import css from './ReinsUpdateRow.module.css'
 export interface ReinsUpdateRowInjected {
   readonly checkNow: () => Promise<void>
   readonly openDialog: () => void
+  readonly openChangelog?: () => void
   readonly hooks: {
     readonly reinsUpdate: ReinsUpdateSource['store']
   }
@@ -23,7 +24,7 @@ export type ReinsUpdateRowProps =
  * @param props - Observable Reins update state, actions, and localized copy.
  * @returns Settings row element, or null when unavailable.
  */
-export function ReinsUpdateRow({ useReinsUpdate, checkNow, openDialog, t }: ReinsUpdateRowProps) {
+export function ReinsUpdateRow({ useReinsUpdate, checkNow, openDialog, openChangelog, t }: ReinsUpdateRowProps) {
   const view = useReinsUpdate(value => value)
   if (!view.available || view.status === undefined) return null
 
@@ -66,6 +67,11 @@ export function ReinsUpdateRow({ useReinsUpdate, checkNow, openDialog, t }: Rein
         <div className={css.description}>{description}</div>
       </div>
       <div className={css.actions}>
+        {openChangelog !== undefined && (
+          <Button variant="outline" data-reins-open-changelog="" onClick={openChangelog}>
+            {t('reins.changelog.button')}
+          </Button>
+        )}
         {ready ? (
           <Button variant="primary" disabled={applying} onClick={openDialog}>
             {t('desktop.update.ready')}

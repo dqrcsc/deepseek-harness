@@ -8,13 +8,19 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { basename, dirname, join } from 'node:path'
+import { basename, dirname, join, resolve, sep } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import type {} from '@deepseek-ai/dsh-jobs'
+import {
+  filterReleasesBetween,
+  isValidReinsVersion,
+  parseReinsChangelog,
+  type ReinsChangelogRelease,
+} from './changelog.ts'
 import type {
   ReinsUpdateApplyResponse,
   ReinsUpdatePhase,
@@ -150,6 +156,72 @@ export function inspectReinsActiveTasks(ctx: Context): ReinsUpdateTasksSnapshot 
   }
 }
 
+const MAX_STAGED_CHANGELOG_BYTES = 512 * 1024
+
+/**
+ * Safely read and filter `(currentVersion, targetVersion]` release highlights from
+ * `<root>/releases/<targetVersion>/changelog.json` while refusing path traversal,
+ * symlinks, oversized files, or invalid JSON.
+ * @param runDir - Reins supervisor run directory (`<root>/run`).
+ * @param currentVersion - Currently running Reins version.
+ * @param targetVersion - Staged target version awaiting activation.
+ * @returns Filtered releases newest-first, or `undefined` when absent/invalid.
+ */
+export function readPendingReleasesFromStagedSlot(
+  runDir: string,
+  currentVersion: string,
+  targetVersion: string,
+): readonly ReinsChangelogRelease[] | undefined {
+  if (!isValidReinsVersion(targetVersion)) return undefined
+  const releasesRoot = resolve(dirname(resolve(runDir)), 'releases')
+  let realReleasesRoot: string
+  try {
+    realReleasesRoot = realpathSync(releasesRoot)
+  } catch (error) {
+    // Missing or unreadable releases directory simply omits pre-update preview.
+    void error
+    return undefined
+  }
+
+  const candidate = resolve(realReleasesRoot, targetVersion, 'changelog.json')
+  if (!candidate.startsWith(`${realReleasesRoot}${sep}`)) return undefined
+
+  let statResult: ReturnType<typeof lstatSync>
+  try {
+    statResult = lstatSync(candidate)
+  } catch (error) {
+    // Older staged slots without changelog.json degrade cleanly to baseline update UI.
+    void error
+    return undefined
+  }
+  if (!statResult.isFile() || statResult.isSymbolicLink() || statResult.size > MAX_STAGED_CHANGELOG_BYTES) {
+    return undefined
+  }
+
+  let realCandidate: string
+  try {
+    realCandidate = realpathSync(candidate)
+  } catch (error) {
+    // Unresolvable candidate fails closed without exposing filesystem details.
+    void error
+    return undefined
+  }
+  if (!realCandidate.startsWith(`${realReleasesRoot}${sep}`)) return undefined
+
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(readFileSync(realCandidate, 'utf8'))
+  } catch (error) {
+    // Corrupted JSON never breaks update status polling.
+    void error
+    return undefined
+  }
+  const doc = parseReinsChangelog(parsed)
+  if (doc === undefined) return undefined
+  const filtered = filterReleasesBetween(doc.releases, currentVersion, targetVersion)
+  return filtered.length > 0 ? filtered : undefined
+}
+
 function sendJson(res: ServerResponse, status: number, payload: unknown): void {
   res.statusCode = status
   res.setHeader('content-type', 'application/json; charset=utf-8')
@@ -187,8 +259,15 @@ export function registerReinsUpdateHostRoutes(ctx: Context, runDirOverride?: str
       }
       const persisted = readPersistedUpdateState(stateFile)
       const tasks = inspectReinsActiveTasks(webCtx)
+      const pendingReleases = persisted?.phase === 'ready' && persisted.targetVersion !== undefined
+        ? readPendingReleasesFromStagedSlot(resolvedRunDir, persisted.currentVersion, persisted.targetVersion)
+        : undefined
       const payload: ReinsUpdateStatusResponse = persisted !== undefined
-        ? { ...persisted, tasks }
+        ? {
+          ...persisted,
+          tasks,
+          ...(pendingReleases === undefined ? {} : { pendingReleases }),
+        }
         : {
           phase: 'idle',
           currentVersion: process.env.DSH_CLIENT_VERSION ?? 'unknown',

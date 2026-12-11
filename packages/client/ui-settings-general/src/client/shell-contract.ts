@@ -33,6 +33,14 @@ export interface SettingsOnboardingStep {
   order: number
 }
 
+/** Auto-open evaluation context published by SettingsRoot once session state settles. */
+export interface SettingsChangelogAutoCheck {
+  readonly sessionsReady: boolean
+  readonly onboardingActive: boolean
+  readonly hasExistingSessions: boolean
+  readonly settingsOpen: boolean
+}
+
 /**
  * Registrant-private injected share of the settings shell (assembled in
  * apply): connection state and ledger projections arrive as hook-compartment
@@ -43,6 +51,10 @@ export type SettingsRootInjected = {
   openDesktopUpdate: () => void
   /** Request a fresh logical generation and physical WebSocket immediately. */
   reconnect: () => void
+  /** Open the Reins release-history changelog dialog. */
+  openChangelog?: () => void
+  /** Notify the changelog coordinator about onboarding, session readiness, and modal occupancy. */
+  onAutoCheckChangelog?: (state: SettingsChangelogAutoCheck) => void
   hooks: {
     /** Effective command presentation, shared with the reference. */
     shortcuts: HostObservable<readonly ShortcutCatalogEntry[]>

@@ -11,6 +11,8 @@
     "docs/i18n/translation-prompt.md",
     "docs/reins/roadmap.md",
     "docs/reins/v1.1-technical-design.md",
-    "docs/reins/v1.2-technical-design.md"
+    "docs/reins/v1.2-technical-design.md",
+    "docs/reins/v1.3-technical-design.md",
+    "docs/reins/changelog-technical-design.md"
   ]
 }

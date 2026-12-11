@@ -1,6 +1,6 @@
 /** Host route tests for Reins self-update status, manual checks, and task-gated restart admission. */
 
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -10,6 +10,7 @@ import {
   REINS_UPDATE_APPLY_PATH,
   REINS_UPDATE_CHECK_PATH,
   REINS_UPDATE_STATUS_PATH,
+  readPendingReleasesFromStagedSlot,
   registerReinsUpdateHostRoutes,
 } from '../src/reins-update-host.ts'
 
@@ -226,6 +227,104 @@ describe('Reins update host routes', () => {
     const res = await invoke(REINS_UPDATE_APPLY_PATH, 'POST')
     expect(res.status).toBe(409)
     expect(res.json).toMatchObject({ accepted: false, reason: 'not-ready' })
+    await ctx.fiber.dispose()
+  })
+
+  it('attaches filtered pendingReleases from staged slot changelog.json and rejects traversal/corrupt/oversized/symlink files', async () => {
+    const rootDir = makeRunDir()
+    const runDir = join(rootDir, 'run')
+    const slotDir = join(rootDir, 'releases', 'v1.4.0')
+    mkdirSync(runDir, { recursive: true })
+    mkdirSync(slotDir, { recursive: true })
+
+    writeFileSync(
+      join(runDir, 'update-state.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        phase: 'ready',
+        currentVersion: 'v1.2.1',
+        targetVersion: 'v1.4.0',
+        updatedAt: '2026-12-11T00:00:00.000Z',
+      }),
+      'utf8',
+    )
+
+    const sampleChangelog = {
+      schemaVersion: 1,
+      releases: [
+        {
+          version: 'v1.4.0',
+          date: '2026-12-15',
+          title: { zh: '桌面壳层与用量看板', en: 'Desktop shell and usage' },
+          summary: { zh: '每日用量与多模态升级', en: 'Daily usage and voice' },
+          highlights: [
+            {
+              id: 'v1.4.0-usage',
+              kind: 'feature',
+              title: { zh: '每日 Token 用量看板', en: 'Daily token usage' },
+              description: { zh: '按天查看 Token 消耗。', en: 'Inspect daily token usage.' },
+              action: { kind: 'none' },
+            },
+          ],
+        },
+        {
+          version: 'v1.3.1',
+          date: '2026-12-11',
+          title: { zh: '更新日志', en: 'Changelog' },
+          summary: { zh: '升级前后均可查看亮点', en: 'Preview changes before and after upgrade' },
+          highlights: [
+            {
+              id: 'v1.3.1-log',
+              kind: 'feature',
+              title: { zh: '新版亮点', en: 'What\'s New' },
+              description: { zh: '升级后自动提示一次。', en: 'Shown once after upgrading.' },
+              action: { kind: 'none' },
+            },
+          ],
+        },
+        {
+          version: 'v1.2.1',
+          date: '2026-12-11',
+          title: { zh: '旧版本', en: 'Current version' },
+          summary: { zh: '已在运行中，不应包含在待升级预览', en: 'Already installed' },
+          highlights: [
+            {
+              id: 'v1.2.1-old',
+              kind: 'fix',
+              title: { zh: '旧修复', en: 'Old fix' },
+              description: { zh: '已在当前版本中。', en: 'Already in current version.' },
+              action: { kind: 'none' },
+            },
+          ],
+        },
+      ],
+    }
+    writeFileSync(join(slotDir, 'changelog.json'), JSON.stringify(sampleChangelog), 'utf8')
+
+    const { ctx, invoke } = setupHost({ runDir, agents: [], jobs: [] })
+    const status = await invoke(REINS_UPDATE_STATUS_PATH, 'GET')
+    expect(status.status).toBe(200)
+    const pending = status.json?.pendingReleases as Array<{ version: string }> | undefined
+    expect(pending?.map(r => r.version)).toEqual(['v1.4.0', 'v1.3.1'])
+
+    // Path traversal targetVersion is refused.
+    expect(readPendingReleasesFromStagedSlot(runDir, 'v1.2.1', '../etc')).toBeUndefined()
+
+    // Corrupted JSON degrades cleanly to undefined.
+    writeFileSync(join(slotDir, 'changelog.json'), '{not-json', 'utf8')
+    expect(readPendingReleasesFromStagedSlot(runDir, 'v1.2.1', 'v1.4.0')).toBeUndefined()
+
+    // Oversized file (>512 KiB) is rejected.
+    writeFileSync(join(slotDir, 'changelog.json'), ' '.repeat(600 * 1024), 'utf8')
+    expect(readPendingReleasesFromStagedSlot(runDir, 'v1.2.1', 'v1.4.0')).toBeUndefined()
+
+    // Symlink pointing outside releases root is rejected.
+    const externalFile = join(rootDir, 'secret.json')
+    writeFileSync(externalFile, JSON.stringify(sampleChangelog), 'utf8')
+    rmSync(join(slotDir, 'changelog.json'))
+    symlinkSync(externalFile, join(slotDir, 'changelog.json'))
+    expect(readPendingReleasesFromStagedSlot(runDir, 'v1.2.1', 'v1.4.0')).toBeUndefined()
+
     await ctx.fiber.dispose()
   })
 })

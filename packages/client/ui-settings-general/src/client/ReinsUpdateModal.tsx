@@ -3,6 +3,7 @@ import clsx from 'clsx'
 import { Button, Modal, IconWarningOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
+import { pickChangelogText, type ReinsChangelogItemKind } from '../changelog.ts'
 import type { ReinsUpdateSource } from './reins-update-source.ts'
 import css from './ReinsUpdateModal.module.css'
 
@@ -11,6 +12,7 @@ export interface ReinsUpdateModalInjected {
   readonly close: () => void
   readonly refresh: () => Promise<unknown>
   readonly apply: () => Promise<void>
+  readonly getLocale?: () => string
   readonly hooks: {
     readonly reinsUpdate: ReinsUpdateSource['store']
   }
@@ -27,7 +29,7 @@ export type ReinsUpdateModalProps =
  * @param props - Observable Reins update state, actions, and localized copy.
  * @returns The confirmation modal while open, or null.
  */
-export function ReinsUpdateModal({ useReinsUpdate, close, refresh, apply, t }: ReinsUpdateModalProps) {
+export function ReinsUpdateModal({ useReinsUpdate, close, refresh, apply, getLocale, t }: ReinsUpdateModalProps) {
   const view = useReinsUpdate(value => value)
   if (!view.dialogOpen || !view.available) return null
 
@@ -38,6 +40,26 @@ export function ReinsUpdateModal({ useReinsUpdate, close, refresh, apply, t }: R
   const canApply = !isBusy && !isInstalling && status?.phase === 'ready' && status.targetVersion !== undefined
   const currentVersion = status?.currentVersion ?? t('hostRelease.unknown')
   const targetVersion = status?.targetVersion ?? t('hostRelease.unknown')
+  const pendingReleases = status?.pendingReleases ?? []
+  const locale = getLocale?.() ?? (typeof document !== 'undefined' && document.documentElement.lang !== ''
+    ? document.documentElement.lang
+    : 'zh')
+
+  const previewKindClass = (kind: ReinsChangelogItemKind): string => {
+    switch (kind) {
+      case 'feature': return clsx(css.previewKind, css.previewKindFeature)
+      case 'improvement': return clsx(css.previewKind, css.previewKindImprovement)
+      case 'fix': return clsx(css.previewKind, css.previewKindFix)
+    }
+  }
+
+  const previewKindLabel = (kind: ReinsChangelogItemKind): string => {
+    switch (kind) {
+      case 'feature': return t('reins.changelog.kind.feature')
+      case 'improvement': return t('reins.changelog.kind.improvement')
+      case 'fix': return t('reins.changelog.kind.fix')
+    }
+  }
 
   const countParts: string[] = []
   if (tasks !== undefined) {
@@ -89,6 +111,33 @@ export function ReinsUpdateModal({ useReinsUpdate, close, refresh, apply, t }: R
           <span aria-hidden="true" className={css.arrow} />
           <span className={`${css.version} ${css.target}`}>{targetVersion}</span>
         </div>
+
+        {pendingReleases.length > 0 && (
+          <div className={css.previewSection} data-reins-update-preview="">
+            <div className={css.previewHeading}>{t('reins.changelog.previewTitle')}</div>
+            <div className={css.previewList}>
+              {pendingReleases.map(release => (
+                <section key={release.version} className={css.previewRelease} data-preview-version={release.version}>
+                  <div className={css.previewReleaseHead}>
+                    <span className={css.previewReleaseTitle}>{pickChangelogText(release.title, locale)}</span>
+                    <span className={css.previewVersion}>{release.version}</span>
+                  </div>
+                  <ul className={css.previewItems}>
+                    {release.highlights.map(item => (
+                      <li key={item.id} className={css.previewItem}>
+                        <div className={css.previewItemRow}>
+                          <span className={previewKindClass(item.kind)}>{previewKindLabel(item.kind)}</span>
+                          <span className={css.previewItemTitle}>{pickChangelogText(item.title, locale)}</span>
+                        </div>
+                        <span className={css.previewItemDesc}>{pickChangelogText(item.description, locale)}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              ))}
+            </div>
+          </div>
+        )}
 
         {isBusy && (
           <div className={css.busyBox} role="alert">

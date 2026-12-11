@@ -1,0 +1,358 @@
+{
+  "schemaVersion": 1,
+  "releases": [
+    {
+      "version": "v1.3.1",
+      "date": "2026-12-11",
+      "title": {
+        "zh": "应用内更新日志与新版亮点引导",
+        "en": "In-app changelog and What's New guide"
+      },
+      "summary": {
+        "zh": "升级前可提前看新版改了什么，升级后首次打开自动弹出亮点卡片，同时修复 v1.3.0 启动加载插件报错并加固升级自动回滚。",
+        "en": "Preview upcoming changes before restarting, see a one-time What's New summary after upgrading, and fix the v1.3.0 plugin boot failure with automatic rollback protection."
+      },
+      "highlights": [
+        {
+          "id": "v1.3.1-pre-update-preview",
+          "kind": "feature",
+          "title": {
+            "zh": "升级前预览全部跨版本亮点",
+            "en": "Preview all changes before installing an update"
+          },
+          "description": {
+            "zh": "后台下载完新版本后，点开「立即更新并重启」弹窗即可查看本次及跨版本跳过的所有新增能力与修复内容。",
+            "en": "Before restarting for an update, the confirmation dialog summarizes every highlight across the versions you are upgrading through."
+          },
+          "action": { "kind": "none" }
+        },
+        {
+          "id": "v1.3.1-whats-new",
+          "kind": "feature",
+          "title": {
+            "zh": "升级后自动弹出新版亮点并支持「去试试」",
+            "en": "Automatic What's New guide with quick actions"
+          },
+          "description": {
+            "zh": "更新重启后首次打开会自动展示一次新版变化，重要功能附带一键跳转，且不会打扰新手引导或正在打开的设置弹窗。",
+            "en": "See unread release highlights once after updating, with one-click shortcuts to settings, memory, or sample prompts—never interrupting onboarding."
+          },
+          "action": { "kind": "none" }
+        },
+        {
+          "id": "v1.3.1-history-timeline",
+          "kind": "improvement",
+          "title": {
+            "zh": "随时回看完整历史更新日志",
+            "en": "Browse full release history anytime"
+          },
+          "description": {
+            "zh": "在「设置 → 通用 → 更新」与侧栏底栏新增更新日志入口，支持按新功能、体验优化、问题修复筛选回顾过往版本。",
+            "en": "Open the changelog timeline from General Settings or the sidebar footer and filter past releases by features, improvements, or fixes."
+          },
+          "action": {
+            "kind": "open-settings",
+            "sectionId": "general",
+            "label": {
+              "zh": "打开通用设置",
+              "en": "Open General Settings"
+            }
+          }
+        },
+        {
+          "id": "v1.3.1-packaging-and-rollback-fix",
+          "kind": "fix",
+          "title": {
+            "zh": "修复 v1.3.0 启动加载插件失败，并加固升级自动回滚",
+            "en": "Fix v1.3.0 plugin boot failure and harden automatic rollback"
+          },
+          "description": {
+            "zh": "修复工作区与文稿快照发布包漏打共享模块导致的启动报错，新增发布闭包门禁与升级后核心插件健康检测自动回滚机制。",
+            "en": "Include missing shared bundle chunks for workspace and artifact snapshot packages, enforce release import-closure gates, and automatically roll back upgrades if core Web host plugins fail to activate."
+          },
+          "action": { "kind": "none" }
+        }
+      ]
+    },
+    {
+      "version": "v1.3.0",
+      "date": "2026-12-11",
+      "title": {
+        "zh": "多模型熔断切换、审批记忆与模板工作台重构",
+        "en": "Multi-model failover, remembered approvals, and rebuilt prompt templates"
+      },
+      "summary": {
+        "zh": "长任务遇配额/限流可自动切备选模型，安全命令支持一次记住免重复点确认，记忆支持整理与一键收藏，提示词模板全面重构。",
+        "en": "Automatically fail over when a model hits quota or outages, remember safe command approvals, tidy or pin memories, attach read-only reference folders, and enjoy a wider prompt template studio."
+      },
+      "highlights": [
+        {
+          "id": "v1.3.0-model-routing",
+          "kind": "feature",
+          "title": {
+            "zh": "场景化多模型路由、自动熔断切换与用量概览",
+            "en": "Plan Mode routing, automatic failover, and usage overview"
+          },
+          "description": {
+            "zh": "可为规划模式指定专用推理模型，并配置备选模型链；遇到 429、配额耗尽或服务端波动时自动切换健康且支持图片的模型，还能查看近 7 / 30 天各模型 Token 消耗。",
+            "en": "Assign a dedicated reasoning model for Plan Mode, configure an ordered fallback chain with image-modality checks, and inspect 7-day / 30-day token usage per model."
+          },
+          "action": {
+            "kind": "open-settings",
+            "sectionId": "models",
+            "label": {
+              "zh": "去配置模型路由",
+              "en": "Configure model routing"
+            }
+          }
+        },
+        {
+          "id": "v1.3.0-approval-rules",
+          "kind": "feature",
+          "title": {
+            "zh": "安全命令前缀记住白名单与统一安全总览",
+            "en": "Remember safe command prefixes and unified security overview"
+          },
+          "description": {
+            "zh": "运行 python3、libreoffice、git status 等安全命令时可选择「本会话记住」或「本工作区记住」，危险命令强制禁止记住；在通用设置中可一屏查看沙盒边界、白名单与网络模式并随时撤销。",
+            "en": "Remember safe command prefixes per session or workspace while automatically blocking compound or destructive commands, and review or revoke all rules in General Settings."
+          },
+          "action": {
+            "kind": "open-settings",
+            "sectionId": "general",
+            "label": {
+              "zh": "查看安全总览",
+              "en": "View security overview"
+            }
+          }
+        },
+        {
+          "id": "v1.3.0-memory-tidy-pin",
+          "kind": "feature",
+          "title": {
+            "zh": "记忆中心按需整理与对话结论一键存入记忆",
+            "en": "Memory Tidy review and one-click pin to memory"
+          },
+          "description": {
+            "zh": "在记忆中心点击「整理记忆」即可审阅合并重复项、解决偏好冲突与停用过期条目；助手回复底部新增「存入记忆」按钮，支持划词优先预填。",
+            "en": "Review duplicate, conflicting, or stale memories in Memory Center before applying changes, and save key assistant takeaways directly from any reply."
+          },
+          "action": {
+            "kind": "open-memory",
+            "label": {
+              "zh": "打开记忆中心",
+              "en": "Open Memory Center"
+            }
+          }
+        },
+        {
+          "id": "v1.3.0-reference-packs",
+          "kind": "feature",
+          "title": {
+            "zh": "工作区常驻只读参考资料库",
+            "en": "Read-only Workspace Reference Packs"
+          },
+          "description": {
+            "zh": "可为任意项目挂载外部模板库、数据口径手册或历史范本目录作为只读参考源，无需拷贝大文件，且严格禁止修改原件。",
+            "en": "Attach external template folders, metric glossaries, or reference libraries to any workspace in strict read-only mode without copying files."
+          },
+          "action": { "kind": "none" }
+        },
+        {
+          "id": "v1.3.0-prompt-templates-red-dot",
+          "kind": "improvement",
+          "title": {
+            "zh": "提示词模板宽屏重构与左下角更新红点提醒",
+            "en": "Rebuilt 720px prompt templates studio and red update alert dots"
+          },
+          "description": {
+            "zh": "彻底修复模板弹窗右侧被截断的问题，新增分类筛选、星标置顶、变量高亮实时预览与 JSON 导入导出；新版本就绪时左下角及设置页同步亮起醒目红点。",
+            "en": "Eliminated modal clipping with a wide responsive layout, category filters, pinned favorites, live variable preview, and JSON import/export, plus clearer red alert dots when updates are ready."
+          },
+          "action": { "kind": "none" }
+        }
+      ]
+    },
+    {
+      "version": "v1.2.1",
+      "date": "2026-12-11",
+      "title": {
+        "zh": "修复插话粘贴长文丢失",
+        "en": "Fix long-paste text loss on keyboard submit and steering"
+      },
+      "summary": {
+        "zh": "修复粘贴大段文字折叠成标签后按回车发送或中途插话导致长文丢失的问题。",
+        "en": "Preserve collapsed long-paste snippets reliably when submitting or steering via keyboard."
+      },
+      "highlights": [
+        {
+          "id": "v1.2.1-paste-fix",
+          "kind": "fix",
+          "title": {
+            "zh": "长文本折叠后回车与插话不再丢内容",
+            "en": "Collapsed long pastes survive Enter and Ctrl+Enter steering"
+          },
+          "description": {
+            "zh": "粘贴大段资料再补充说明并按 Enter / Ctrl+Enter 发送时，折叠长文、文件引用与引用片段都会完整送达；发送失败也会保留草稿。",
+            "en": "Pasted blocks stay intact alongside typed notes, file references, and quotes across Enter or Ctrl+Enter steering, and remain preserved if sending fails."
+          },
+          "action": { "kind": "none" }
+        }
+      ]
+    },
+    {
+      "version": "v1.2.0",
+      "date": "2026-12-10",
+      "title": {
+        "zh": "方案、PPT 与数据报告精修工作台",
+        "en": "Document, slide, and data report review studio"
+      },
+      "summary": {
+        "zh": "打通右侧栏统一批注回喂、非 Git 文稿多版本快照、高层进度 Focus 条与表格/HTML 富预览。",
+        "en": "Adds unified right-sidebar annotations, non-Git document snapshots, high-level progress focus summaries, and richer table and HTML previews."
+      },
+      "highlights": [
+        {
+          "id": "v1.2.0-annotations",
+          "kind": "feature",
+          "title": {
+            "zh": "右侧栏统一批注，一键汇总让助手精修",
+            "en": "Unified sidebar annotations sent back to the agent"
+          },
+          "description": {
+            "zh": "看方案文档、HTML 报告、PPT/PDF 或数据表格时可直接边看边标修改意见，一键整理成清单发给助手逐条修订。",
+            "en": "Collect review notes across Markdown docs, HTML reports, slides, PDFs, spreadsheets, or diffs and send them in one structured revision list."
+          },
+          "action": { "kind": "none" }
+        },
+        {
+          "id": "v1.2.0-snapshots",
+          "kind": "feature",
+          "title": {
+            "zh": "非 Git 目录也支持文稿多稿快照与安全还原",
+            "en": "Automatic document snapshots and restore without Git"
+          },
+          "description": {
+            "zh": "即使在普通文件夹里写报告或用 Python 生成 PPT/Excel，也会自动保留每轮改动快照，随时对比或一键回退旧稿。",
+            "en": "Track multi-turn edits made by tools or scripts even outside Git repositories, compare drafts, and restore earlier versions safely."
+          },
+          "action": { "kind": "none" }
+        },
+        {
+          "id": "v1.2.0-rich-preview",
+          "kind": "improvement",
+          "title": {
+            "zh": "高层任务进度 Focus 条与表格/报告预览增强",
+            "en": "Focus progress bar and richer Excel, HTML, and Markdown previews"
+          },
+          "description": {
+            "zh": "长任务执行过程支持折叠降噪看当前阶段，右侧预览新增 Excel/CSV 筛选排序聚合、HTML 视口切换与 Markdown 目录跳转。",
+            "en": "Follow long analysis runs with a clean focus strip, and filter/sort spreadsheets, switch HTML viewports, or jump via Markdown table of contents."
+          },
+          "action": { "kind": "none" }
+        }
+      ]
+    },
+    {
+      "version": "v1.1.0",
+      "date": "2026-12-09",
+      "title": {
+        "zh": "可控执行、Sidechat 旁白与高频入口提效",
+        "en": "Steerable execution, Sidechat, and daily workflow shortcuts"
+      },
+      "summary": {
+        "zh": "开箱开启旁白分支与统计面板、侧栏任务状态筛选通知、轻量辅助模型槽位及多源技能目录配置。",
+        "en": "Enables Sidechat and session stats out of the box, adds sidebar status filters and notifications, unified auxiliary models, and multi-source skills management."
+      },
+      "highlights": [
+        {
+          "id": "v1.1.0-sidechat",
+          "kind": "feature",
+          "title": {
+            "zh": "支持 /side 旁白追问与单会话统计页签",
+            "en": "Ask side questions with /side and inspect session stats"
+          },
+          "description": {
+            "zh": "主任务跑着长流程时，输入 /side 可在右侧开一条不污染主对话上下文的临时追问分支。",
+            "en": "Open a lightweight side branch via /side without cluttering the main conversation context, and view detailed per-turn session statistics."
+          },
+          "action": {
+            "kind": "try-prompt",
+            "prompt": "/side ",
+            "label": {
+              "zh": "试试 /side 旁白",
+              "en": "Try /side"
+            }
+          }
+        },
+        {
+          "id": "v1.1.0-auxiliary-model",
+          "kind": "feature",
+          "title": {
+            "zh": "统一配置轻量辅助模型，省钱提速",
+            "en": "Shared lightweight model for background tasks"
+          },
+          "description": {
+            "zh": "在模型设置中一处指定轻量模型，自动接管会话起名、记忆提取和回合后快捷建议，不再消耗主力重推理模型。",
+            "en": "Route session titles, memory extraction, and post-turn suggestions to a fast, lower-cost model in one place."
+          },
+          "action": {
+            "kind": "open-settings",
+            "sectionId": "models",
+            "label": {
+              "zh": "配置辅助模型",
+              "en": "Configure auxiliary model"
+            }
+          }
+        },
+        {
+          "id": "v1.1.0-multitask-skills",
+          "kind": "improvement",
+          "title": {
+            "zh": "多任务状态筛选、排队重排与多源技能目录",
+            "en": "Status filters, queue reordering, and multi-source skills"
+          },
+          "description": {
+            "zh": "侧栏可一键筛选「待处理 / 运行中 / 未读完成」会话并推送桌面完成通知；可在设置中可视化挂载外部技能目录。",
+            "en": "Filter sessions by action-needed, running, or unread status with desktop alerts, reorder queued prompts, and configure extra skill folders in Settings."
+          },
+          "action": {
+            "kind": "open-settings",
+            "sectionId": "general",
+            "label": {
+              "zh": "管理技能目录",
+              "en": "Manage skill folders"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "version": "v1.0.11",
+      "date": "2026-12-06",
+      "title": {
+        "zh": "回合后智能幽灵建议",
+        "en": "Post-turn predictive prompt suggestions"
+      },
+      "summary": {
+        "zh": "每轮回复结束后自动在输入框预测下一步最可能想问的指令，按 Tab 或回车一键采纳。",
+        "en": "Predicts the most likely next follow-up prompt right inside the input box after each turn—accept with a single Tab."
+      },
+      "highlights": [
+        {
+          "id": "v1.0.11-ghost-suggestions",
+          "kind": "feature",
+          "title": {
+            "zh": "输入框幽灵续写建议",
+            "en": "Inline ghost follow-up suggestions"
+          },
+          "description": {
+            "zh": "助手完成一轮分析或生成后，输入框会自动浮现浅灰色的下一步建议，按 Tab 即可直接填入继续推进。",
+            "en": "When a turn completes, a subtle next-step suggestion appears in the composer so you can press Tab and keep momentum."
+          },
+          "action": { "kind": "none" }
+        }
+      ]
+    }
+  ]
+}

@@ -41,9 +41,10 @@ flowchart LR
     V10["v1.0.11 基线<br/>绿色分发 / 内置代理 / Memory / 检索 / 幽灵建议"] --> V11["v1.1 可控执行与高频入口<br/>Sidechat+Stats / 通知筛选 / 辅助模型槽位 / Steer可视 / Skill多源+输入效率"]
     V11 --> V12["v1.2 方案·PPT·数据精修工作台<br/>统一批注回喂 / 高层进度Focus / Web富预览 / 非Git文稿快照"]
     V11 --> V13["v1.3 韧性·权限·记忆治理<br/>多模型熔断路由 / 命令前缀白名单 / Memory Tidy+知识源"]
-    V12 --> V14["v1.4 桌面壳层与多模态<br/>PWA+reins app / SenseVoice语音+朗读 / 截图轻量标注 / 迁移向导"]
+    V13 --> V131["v1.3.1 更新日志与亮点引导<br/>升级前跨版本预览 / What's New弹窗 / 历史时间线"]
+    V12 --> V14["v1.4 桌面壳层·用量看板·多模态<br/>每日Token用量看板 / PWA+reins app / SenseVoice语音 / 截图轻量标注 / 迁移向导"]
     V12 --> V15["v1.5 可选工程进阶包<br/>Git Worktree并发 / Forge PR面板 / Git联合Rewind"]
-    V13 -.-> V14
+    V131 -.-> V14
 ```
 
 ## 4. 各版本整合清单
@@ -76,13 +77,22 @@ flowchart LR
 3. Memory 中心按需 Tidy（去重、冲突、过期审阅）+ 对话结论一键沉淀 + Workspace 常驻只读参考目录（Context Pack）；
 4. 提示词模板工作台重构（修复窄弹窗截断、分类筛选、星标置顶、变量高亮与填空实时预览、JSON 导入导出）+ 左下角安装更新红点强提醒（宽/窄侧栏与设置页联动）。
 
-### `v1.4` · 桌面级壳层、语音多模态与零摩擦迁移
+### `v1.3.1` · 应用内更新日志与新版亮点引导（Changelog & What's New）
 
-消除浏览器 Tab 迷路与长需求打字摩擦：
+在 `v1.3` 完成后优先推出的轻量快发版，彻底打通自动更新前后的用户感知与试用闭环，详细设计见 [changelog-technical-design.md](changelog-technical-design.md)：
 
-1. PWA Manifest + `reins app`（无地址栏独立窗口模式 + 快捷唤起）；
-2. 本地 SenseVoice 语音输入 + Read Aloud 朗读（模型权重通过 CVM 镜像按需下载）；
-3. 粘贴截图后轻量标注（红框、箭头、马赛克）+ 一键导入 Codex / Claude Code 的 MCP、Skills 与 DeepSeek 官网历史记录。
+1. 单一中英文通俗数据源 `reins-changelog.json`（覆盖 `v1.0.11` 起的完整版本时间线）并随发布槽位拷贝至 `changelog.json`，100% 离线可用且不改动 `latest.json` 与 CVM 同步链路；
+2. 升级前预览（`ReinsUpdateModal`）：暂存新版本就绪时自动汇总 `(currentVersion, targetVersion]` 跨版本亮点；
+3. 升级后首次打开自动弹出「新版亮点（What's New）」并支持一键「去试试 / 去设置」直达，配合设置页与侧栏底栏常驻历史更新日志时间线。
+
+### `v1.4` · 桌面级壳层、每日用量看板、语音多模态与零摩擦迁移
+
+消除浏览器 Tab 迷路、用量黑盒与长需求打字摩擦：
+
+1. **Codex 风格每日 Token 用量可视化看板**（直接复用 `v1.3.0` 已落盘的 90 天按日 `usage-rollup.json`，与单会话 `client-ui-stats` 互补不冲突；如希望更早体验也可提前拆为 `v1.3.2` 独立快发）：提供近 7 / 14 / 30 / 90 天按日堆叠柱状图（Input / Output / Cache Read）、今日用量与缓存命中率指标卡、按模型拆分悬停明细，以及可选历史本地会话冷启动回填；
+2. PWA Manifest + `reins app`（无地址栏独立窗口模式 + 快捷唤起）；
+3. 本地 SenseVoice 语音输入 + Read Aloud 朗读（模型权重通过 CVM 镜像按需下载）；
+4. 粘贴截图后轻量标注（红框、箭头、马赛克）+ 一键导入 Codex / Claude Code 的 MCP、Skills 与 DeepSeek 官网历史记录。
 
 ### `v1.5` · 可选工程进阶包
 

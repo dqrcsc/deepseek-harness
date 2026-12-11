@@ -699,6 +699,8 @@ export interface DaemonStatus {
   readonly updatedAt: string
   /** Actionable failure or port-conflict diagnostic when `state` is `port-conflict` or `failed`. */
   readonly error?: string | undefined
+  /** Non-empty diagnostic when core Web host plugins failed to activate during startup. */
+  readonly startupError?: string | undefined
 }
 
 /**
@@ -717,7 +719,7 @@ export function readDaemonStatus(statusFile: string): DaemonStatus | undefined {
     return undefined
   }
   if (!isJsonRecord(parsed)) return undefined
-  const { state, pid, childPid, host, port, version, baseUrl, startedAt, updatedAt, error } = parsed
+  const { state, pid, childPid, host, port, version, baseUrl, startedAt, updatedAt, error, startupError } = parsed
   if (
     (state !== 'starting' && state !== 'running' && state !== 'stopped' && state !== 'port-conflict' && state !== 'failed')
     || typeof pid !== 'number'
@@ -741,6 +743,7 @@ export function readDaemonStatus(statusFile: string): DaemonStatus | undefined {
     startedAt,
     updatedAt,
     ...(typeof error === 'string' ? { error } : {}),
+    ...(typeof startupError === 'string' && startupError !== '' ? { startupError } : {}),
   }
 }
 
@@ -972,6 +975,102 @@ export function isExecutedAsMain(metaUrl: string, argv1: string | undefined = pr
 export function extractWebLaunchUrl(line: string): string | undefined {
   const match = /^\s*dsh web:\s*(https?:\/\/\S+)\s*$/u.exec(line)
   return match?.[1]
+}
+
+/** Log marker written by the supervisor immediately before each `dsh --profile web` launch. */
+export const SUPERVISOR_LAUNCH_MARKER = 'supervisor: launching Web host ('
+
+const CORE_WEB_HOST_ENTRY_IDS: ReadonlySet<string> = new Set([
+  'workspace',
+  'workspace-controller',
+  'session',
+  'session-controller',
+  'settings-controller',
+  'typert',
+  'typert-loader',
+  'typert-gateway',
+  'client-connection',
+  'web-server',
+  'web-runtime',
+  'web-app',
+  'ui-workspace',
+  'ui-conversation',
+  'ui-chat',
+  'ui-sidebar',
+])
+
+const CORE_WEB_HOST_PACKAGES: ReadonlySet<string> = new Set([
+  '@deepseek-ai/dsh-workspace',
+  '@deepseek-ai/dsh-api-workspace-controller',
+  '@deepseek-ai/dsh-session',
+  '@deepseek-ai/dsh-api-session-controller',
+  '@deepseek-ai/dsh-api-settings-controller',
+  '@deepseek-ai/dsh-typert-registry',
+  '@deepseek-ai/dsh-typert-loader',
+  '@deepseek-ai/dsh-api-gateway',
+  '@deepseek-ai/dsh-client-connection',
+  '@deepseek-ai/dsh-host-webserver',
+  '@deepseek-ai/dsh-web-app',
+  '@deepseek-ai/dsh-client-ui-workspace',
+  '@deepseek-ai/dsh-client-ui-conversation',
+  '@deepseek-ai/dsh-client-ui-chat',
+  '@deepseek-ai/dsh-client-ui-sidebar',
+])
+
+const INACTIVE_ENTRY_LINE_RE = /^\s*([A-Za-z0-9_.-]+)\s+\(([^)]+)\):\s*(.+)$/u
+const FATAL_STARTUP_LINE_RE = /\bstartup failed:/u
+const OFFICIAL_IMPORT_FAILURE_RE = /^failed to import:/u
+
+/**
+ * Inspect lines emitted during one `dsh --profile web` launch and report fatal core Web host startup failures.
+ * Flags fatal `startup failed:` banners, any failure/pending status on core Web UI backbone plugins, and any
+ * `failed to import:` error on an official `@deepseek-ai/dsh-*` package while ignoring third-party plugins and
+ * transient LLM catalog network warnings.
+ * @param lines - Output lines emitted during a single daemon launch.
+ * @returns Concise diagnostic string when core startup failed, or `undefined` when healthy.
+ */
+export function detectCoreStartupFailure(lines: readonly string[]): string | undefined {
+  const findings: string[] = []
+  for (const rawLine of lines) {
+    const line = rawLine.trim()
+    if (line === '') continue
+    if (FATAL_STARTUP_LINE_RE.test(line)) {
+      findings.push(line)
+      continue
+    }
+    const match = INACTIVE_ENTRY_LINE_RE.exec(line)
+    if (match === null) continue
+    const entryId = match[1] ?? ''
+    const packageName = match[2] ?? ''
+    const detail = match[3] ?? ''
+    const isCoreEntry = CORE_WEB_HOST_ENTRY_IDS.has(entryId) || CORE_WEB_HOST_PACKAGES.has(packageName)
+    const isBrokenOfficialImport = packageName.startsWith('@deepseek-ai/dsh-') && OFFICIAL_IMPORT_FAILURE_RE.test(detail)
+    if (isCoreEntry || isBrokenOfficialImport) {
+      findings.push(`${entryId} (${packageName}): ${detail}`)
+    }
+  }
+  if (findings.length === 0) return undefined
+  const preview = findings.slice(0, 3).join('; ')
+  const extra = findings.length > 3 ? ` (+${String(findings.length - 3)} more)` : ''
+  return `Core Web host plugin(s) failed to activate: ${preview}${extra}`
+}
+
+/**
+ * Return the `daemon.log` lines belonging to the most recent `supervisor: launching Web host` attempt.
+ * @param logFile - Path to `run/daemon.log`.
+ * @returns Lines written after the latest launch banner, or an empty array when absent.
+ */
+export function readLatestLaunchLogLines(logFile: string): string[] {
+  if (!existsSync(logFile)) return []
+  const lines = readFileSync(logFile, 'utf8').split(/\r?\n/u)
+  let lastLaunchIndex = -1
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    if (lines[i]?.includes(SUPERVISOR_LAUNCH_MARKER)) {
+      lastLaunchIndex = i
+      break
+    }
+  }
+  return lastLaunchIndex >= 0 ? lines.slice(lastLaunchIndex + 1) : []
 }
 
 /** Size-bounded log writer that rolls `daemon.log` to `daemon.log.1` at `maxBytes`. */

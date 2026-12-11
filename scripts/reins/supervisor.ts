@@ -11,8 +11,10 @@ import {
   DEFAULT_UPDATE_CHECK_INTERVAL_MINUTES,
   REINS_UPDATE_RUN_DIR_ENV,
   RotatingLogWriter,
+  SUPERVISOR_LAUNCH_MARKER,
   atomicWriteText,
   compareVersions,
+  detectCoreStartupFailure,
   ensureReinsDefaultBundles,
   extractWebLaunchUrl,
   isExecutedAsMain,
@@ -285,7 +287,7 @@ export async function runSupervisor(options: SupervisorRunOptions = {}): Promise
 
   const updateStatus = (
     state: DaemonLifecycleState,
-    extra: { readonly childPid?: number; readonly error?: string } = {},
+    extra: { readonly childPid?: number; readonly error?: string; readonly startupError?: string } = {},
   ): void => {
     writeDaemonStatus(paths.statusFile, {
       state,
@@ -298,6 +300,7 @@ export async function runSupervisor(options: SupervisorRunOptions = {}): Promise
       startedAt,
       updatedAt: new Date().toISOString(),
       ...(extra.error !== undefined ? { error: extra.error } : {}),
+      ...(extra.startupError !== undefined ? { startupError: extra.startupError } : {}),
     })
   }
 
@@ -535,7 +538,7 @@ export async function runSupervisor(options: SupervisorRunOptions = {}): Promise
 
     while (!control.stopRequested) {
       const childStartedMs = Date.now()
-      logger.writeLine(`[${new Date().toISOString()}] supervisor: launching Web host (${activeVersion}) on ${baseUrl}`)
+      logger.writeLine(`[${new Date().toISOString()}] ${SUPERVISOR_LAUNCH_MARKER}${activeVersion}) on ${baseUrl}`)
 
       const child = spawn(nodeExe, [...childArgs], {
         cwd: workingDir,
@@ -544,6 +547,50 @@ export async function runSupervisor(options: SupervisorRunOptions = {}): Promise
         windowsHide: true,
       })
       activeChild = child
+
+      const launchLines: string[] = []
+      let launchStartupError: string | undefined
+      let launchUrlAnnounced = false
+      let readySettleTimer: ReturnType<typeof setTimeout> | undefined
+
+      const publishRunningStatus = (launchUrl: string): void => {
+        if (activeChild !== child || isStopRequested()) return
+        launchUrlAnnounced = true
+        atomicWriteText(paths.webUrlFile, `${launchUrl}\n`, 0o600)
+        updateStatus('running', {
+          ...(child.pid !== undefined ? { childPid: child.pid } : {}),
+          ...(launchStartupError !== undefined ? { startupError: launchStartupError } : {}),
+        })
+      }
+
+      const observeLine = (line: string, inspectUrl: boolean): void => {
+        logger.writeLine(line)
+        if (launchLines.length < 400) {
+          launchLines.push(line)
+        }
+        const detected = detectCoreStartupFailure(launchLines)
+        if (detected !== undefined && detected !== launchStartupError) {
+          launchStartupError = detected
+          if (launchUrlAnnounced && activeChild === child && !isStopRequested()) {
+            updateStatus('running', {
+              ...(child.pid !== undefined ? { childPid: child.pid } : {}),
+              startupError: launchStartupError,
+            })
+          }
+        }
+        if (inspectUrl) {
+          const launchUrl = extractWebLaunchUrl(line)
+          if (launchUrl !== undefined) {
+            if (readySettleTimer !== undefined) clearTimeout(readySettleTimer)
+            // Brief settle allows preceding stderr activation warnings to flush before marking the launch healthy.
+            readySettleTimer = setTimeout(() => {
+              readySettleTimer = undefined
+              publishRunningStatus(launchUrl)
+            }, 60)
+            readySettleTimer.unref()
+          }
+        }
+      }
 
       const attachLineLogger = (stream: NodeJS.ReadableStream | null, inspectUrl: boolean): void => {
         if (stream === null) return
@@ -554,25 +601,12 @@ export async function runSupervisor(options: SupervisorRunOptions = {}): Promise
           const lines = combined.split(/\r?\n/u)
           remainder = lines.pop() ?? ''
           for (const line of lines) {
-            logger.writeLine(line)
-            if (inspectUrl) {
-              const launchUrl = extractWebLaunchUrl(line)
-              if (launchUrl !== undefined) {
-                atomicWriteText(paths.webUrlFile, `${launchUrl}\n`, 0o600)
-                updateStatus('running', child.pid !== undefined ? { childPid: child.pid } : {})
-              }
-            }
+            observeLine(line, inspectUrl)
           }
         })
         stream.once('end', () => {
           if (remainder !== '') {
-            logger.writeLine(remainder)
-            if (inspectUrl) {
-              const launchUrl = extractWebLaunchUrl(remainder)
-              if (launchUrl !== undefined) {
-                atomicWriteText(paths.webUrlFile, `${launchUrl}\n`, 0o600)
-              }
-            }
+            observeLine(remainder, inspectUrl)
           }
         })
       }
@@ -588,6 +622,10 @@ export async function runSupervisor(options: SupervisorRunOptions = {}): Promise
           resolvePromise({ code, signal })
         })
       })
+      if (readySettleTimer !== undefined) {
+        clearTimeout(readySettleTimer)
+        readySettleTimer = undefined
+      }
       activeChild = undefined
       rmSync(paths.webUrlFile, { force: true })
 

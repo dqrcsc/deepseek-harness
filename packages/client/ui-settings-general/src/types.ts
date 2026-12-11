@@ -1,4 +1,5 @@
 /** Type-only Electron update declarations shared by the settings UI and Desktop compatibility checks. */
+import type { ReinsChangelogRelease } from './changelog.ts'
 
 /** Classified failure copy selected by the Web locale without exposing raw updater diagnostics. */
 export type DesktopUpdateFailureKind =
@@ -110,6 +111,8 @@ export interface ReinsUpdateStatusResponse {
   readonly error?: string
   /** Live active-task summary on this Host. */
   readonly tasks: ReinsUpdateTasksSnapshot
+  /** Cross-version release highlights in `(currentVersion, targetVersion]` read from the staged slot when `phase === 'ready'`. */
+  readonly pendingReleases?: readonly ReinsChangelogRelease[]
 }
 
 /** JSON payload returned by `POST /api/reins/update/apply`. */

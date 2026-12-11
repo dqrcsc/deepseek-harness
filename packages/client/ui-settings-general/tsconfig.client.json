@@ -3,10 +3,13 @@
   "compilerOptions": {
     "rootDir": "src",
     "outDir": "lib/types",
-    "tsBuildInfoFile": "lib/tsconfig.client.tsbuildinfo"
+    "tsBuildInfoFile": "lib/tsconfig.client.tsbuildinfo",
+    "resolveJsonModule": true
   },
   "include": [
     "src/client",
+    "src/changelog.ts",
+    "src/reins-changelog.json",
     "src/types.ts",
     "src/css-modules.d.ts"
   ],

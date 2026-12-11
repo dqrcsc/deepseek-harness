@@ -9,7 +9,7 @@ import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rea
 import { chmod, copyFile, cp, glob, mkdir, readdir, rm } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
-import { basename, join, resolve, sep } from 'node:path'
+import { basename, join, relative, resolve, sep } from 'node:path'
 import { parseArgs } from 'node:util'
 import { c as createTar } from 'tar'
 import { build as bundle } from 'tsdown'
@@ -18,6 +18,7 @@ import { resolveWindowsNodePtyAddons } from './executable-native-pty.ts'
 import { pnpmInvocation, verifyStagedDependencies } from './executable-packaging.ts'
 import primaryLock from './primary-runtime/lock.json' with { type: 'json' }
 import { downloadNodeRuntime, type PrimaryRuntimeTarget } from './primary-runtime/prepare.ts'
+import { findRelativeImportViolations } from './relative-import-closure.ts'
 import {
   DEFAULT_GITHUB_REPO,
   atomicWriteText,
@@ -280,6 +281,94 @@ async function allocateEphemeralPort(): Promise<number> {
   })
 }
 
+/** Summary returned by {@link verifyStagedClosureImports}. */
+export interface StagedClosureVerificationResult {
+  /** Number of `@deepseek-ai/*` packages containing a `lib/` tree verified in the staged payload. */
+  readonly checkedPackages: number
+  /** Number of JavaScript modules under `lib/` inspected via AST parsing. */
+  readonly checkedScripts: number
+}
+
+/**
+ * Verify that every relative import, re-export, dynamic import, and require inside every staged
+ * `@deepseek-ai/*` package's `lib/` directory resolves to a file physically present in the staged
+ * payload (catching omitted `package.json#files` entries, split tsdown chunks, and over-pruning).
+ * @param appDir - Staged release `app/` directory containing `node_modules/@deepseek-ai/`.
+ * @returns Counts of checked packages and scripts when all relative imports resolve.
+ */
+export function verifyStagedClosureImports(appDir: string): StagedClosureVerificationResult {
+  const scopeDir = join(appDir, 'node_modules', '@deepseek-ai')
+  if (!existsSync(scopeDir)) {
+    throw new Error(`build-reins-release: staged @deepseek-ai scope directory is missing at ${scopeDir}`)
+  }
+
+  let checkedPackages = 0
+  let checkedScripts = 0
+  const violations: string[] = []
+
+  const collectFiles = (pkgDir: string, currentDir: string, out: Set<string>): void => {
+    for (const entry of readdirSync(currentDir, { withFileTypes: true })) {
+      if (entry.name === 'node_modules') continue
+      const fullPath = join(currentDir, entry.name)
+      if (entry.isDirectory()) {
+        collectFiles(pkgDir, fullPath, out)
+      } else if (entry.isFile()) {
+        out.add(relative(pkgDir, fullPath).split(sep).join('/'))
+      }
+    }
+  }
+
+  for (const entry of readdirSync(scopeDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+    if (!entry.isDirectory()) continue
+    const pkgDir = join(scopeDir, entry.name)
+    if (!existsSync(join(pkgDir, 'lib'))) continue
+
+    checkedPackages += 1
+    const existing = new Set<string>()
+    collectFiles(pkgDir, pkgDir, existing)
+
+    const scripts = new Map<string, string>()
+    for (const relPath of [...existing].sort()) {
+      if (!relPath.startsWith('lib/') || !/\.(?:js|mjs|cjs)$/u.test(relPath)) continue
+      checkedScripts += 1
+      scripts.set(relPath, readFileSync(join(pkgDir, relPath), 'utf8'))
+    }
+
+    for (const violation of findRelativeImportViolations(scripts, existing)) {
+      violations.push(
+        `@deepseek-ai/${entry.name}/${violation.file}:${String(violation.line)}`
+        + ` imports ${JSON.stringify(violation.specifier)}, missing staged file ${JSON.stringify(violation.resolved)}`,
+      )
+    }
+  }
+
+  if (violations.length > 0) {
+    throw new Error(
+      `build-reins-release: staged payload has ${String(violations.length)} unresolved relative import(s):\n`
+      + violations.map(line => `  - ${line}`).join('\n'),
+    )
+  }
+
+  return { checkedPackages, checkedScripts }
+}
+
+const SMOKE_FAILURE_LINE_RE = /\b(?:startup failed:|(?:entry|entries) did not activate|failed to import:|ERR_MODULE_NOT_FOUND)\b/u
+
+/**
+ * Reject a clean smoke-test `daemon.log` that reports any unactivated plugin entry or module import failure.
+ * @param daemonLog - Raw contents of the isolated smoke-test `run/daemon.log`.
+ */
+export function assertCleanSmokeDaemonLog(daemonLog: string): void {
+  const offendingLines = daemonLog
+    .split(/\r?\n/u)
+    .filter(line => SMOKE_FAILURE_LINE_RE.test(line))
+  if (offendingLines.length > 0) {
+    throw new Error(
+      `Smoke test daemon.log reported plugin activation or module import failure(s):\n${offendingLines.join('\n')}`,
+    )
+  }
+}
+
 async function runPackagedSlotSmokeTest(slotDir: string, editionVersion: string): Promise<void> {
   const smokeHome = mkdtempSync(join(tmpdir(), 'reins-release-smoke-'))
   const slotCopyDir = join(smokeHome, 'releases', editionVersion)
@@ -348,6 +437,11 @@ async function runPackagedSlotSmokeTest(slotDir: string, editionVersion: string)
     if (!html.toLowerCase().includes('<!doctype html')) {
       throw new Error(`Smoke test HTTP probe to ${launchUrl} did not return the Web shell HTML`)
     }
+    const daemonLogFile = join(smokeHome, 'run', 'daemon.log')
+    if (!existsSync(daemonLogFile)) {
+      throw new Error(`Smoke test: run/daemon.log was not created:\n${readSmokeDiagnostics(startRes.stdout, startRes.stderr)}`)
+    }
+    assertCleanSmokeDaemonLog(readFileSync(daemonLogFile, 'utf8'))
   } finally {
     if (existsSync(slot.nodeExecutable) && existsSync(slot.cliScript)) {
       spawnSync(
@@ -465,6 +559,28 @@ export interface BuildReinsReleaseOptions {
   readonly writeManifest: boolean
 }
 
+/** Relative path to the canonical Reins in-app changelog source file. */
+export const REINS_CHANGELOG_SOURCE_REL = 'packages/client/ui-settings-general/src/reins-changelog.json'
+
+/**
+ * Validate and copy the canonical Reins changelog into a release slot root (`<slotDir>/changelog.json`)
+ * so an older running Host can preview upcoming release notes before restarting.
+ * @param repoRoot - Repository root directory.
+ * @param slotDir - Target release slot directory.
+ * @returns Destination `changelog.json` path.
+ */
+export function stageReleaseChangelog(repoRoot: string, slotDir: string): string {
+  const sourcePath = join(repoRoot, REINS_CHANGELOG_SOURCE_REL)
+  const rawText = readFileSync(sourcePath, 'utf8')
+  const parsed = JSON.parse(rawText) as { readonly schemaVersion?: unknown; readonly releases?: unknown }
+  if (parsed.schemaVersion !== 1 || !Array.isArray(parsed.releases) || parsed.releases.length === 0) {
+    throw new Error(`build-reins-release: invalid changelog payload at ${sourcePath}`)
+  }
+  const destPath = join(slotDir, 'changelog.json')
+  writeFileSync(destPath, rawText, 'utf8')
+  return destPath
+}
+
 /**
  * Build, stage, smoke-verify, and compress a Reins release archive for one target platform.
  * @param options - Target, version, staging paths, and build/smoke toggles.
@@ -482,6 +598,9 @@ export async function buildReinsReleaseTarget(options: BuildReinsReleaseOptions)
   const [closureCmd, closureArgs] = pnpmInvocation(['run', 'verify-runtime-closure'])
   await runCommand('verify-runtime-closure', closureCmd, closureArgs)
 
+  const [constraintsCmd, constraintsArgs] = pnpmInvocation(['run', 'constraints'])
+  await runCommand('constraints', constraintsCmd, constraintsArgs)
+
   if (!options.skipBuild) {
     const [pnpmCmd, pnpmArgs] = pnpmInvocation(['run', 'build:artifacts'])
     await runCommand('build:artifacts', pnpmCmd, pnpmArgs, {
@@ -490,6 +609,9 @@ export async function buildReinsReleaseTarget(options: BuildReinsReleaseOptions)
       DSH_TELEMETRY_DISABLED: '1',
     })
   }
+
+  const [publintCmd, publintArgs] = pnpmInvocation(['run', 'publint'])
+  await runCommand('publint', publintCmd, publintArgs)
 
   const slotFolderName = `slot-${options.target}-${editionVersion}`
   const slotDir = join(workDir, slotFolderName)
@@ -552,6 +674,10 @@ export async function buildReinsReleaseTarget(options: BuildReinsReleaseOptions)
   await deduplicateStagedWorkspacePackages(appDir, appDir)
   await verifyStagedDependencies(appDir)
   await pruneStagedAppPayload(appDir, options.target)
+  const closureStats = verifyStagedClosureImports(appDir)
+  console.log(
+    `build-reins-release: verified relative import closure across ${String(closureStats.checkedPackages)} package(s) and ${String(closureStats.checkedScripts)} script(s).`,
+  )
   await stageCuaNativeHelper(appDir, workDir, options.target)
 
   const rootPkg = JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf8')) as { version: string }
@@ -569,6 +695,7 @@ export async function buildReinsReleaseTarget(options: BuildReinsReleaseOptions)
     ...(normalizedFallbackMirror !== undefined ? { fallbackMirror: normalizedFallbackMirror } : {}),
   }
   writeFileSync(join(slotDir, 'release.json'), `${JSON.stringify(releaseManifest, null, 2)}\n`, 'utf8')
+  stageReleaseChangelog(repoRoot, slotDir)
 
   const targetPlatform: NodeJS.Platform = options.target === 'win32-x64' ? 'win32' : 'darwin'
   validateExtractedSlot(resolveReleaseSlotPaths(workDir, slotFolderName, targetPlatform))

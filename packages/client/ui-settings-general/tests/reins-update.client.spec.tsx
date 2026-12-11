@@ -34,7 +34,7 @@ const globalProps: GlobalStandardProps = {
   useSessionStatus: unusedHook,
   usePanelInfo: selector => selector({ activePanelId: null }),
   useSessionRetainInfo: () => undefined,
-  useResource: (() => ({ status: 'none' as const, value: undefined, failure: undefined, reload: () => {} })) as GlobalStandardProps['useResource'],
+  useResource: () => ({ status: 'none' as const, value: undefined, failure: undefined, reload: () => {} }),
   useWorkspaces: unusedHook,
   ...allowAllAccess,
   useContextMenu: contextMenuHook(),

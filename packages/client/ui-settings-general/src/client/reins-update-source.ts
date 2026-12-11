@@ -7,6 +7,7 @@
  * `ready` / `installing` states to the shared sidebar indicator bridge.
  */
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
+import { parseReinsChangelogReleases } from '../changelog.ts'
 import type {
   DesktopUpdateBridge,
   DesktopUpdatePresentation,
@@ -85,6 +86,7 @@ function parseStatusResponse(value: unknown): ReinsUpdateStatusResponse | undefi
     updatedAt,
     error,
     tasks,
+    pendingReleases,
   } = value
   const parsedTasks = parseTasksSnapshot(tasks)
   if (
@@ -96,6 +98,7 @@ function parseStatusResponse(value: unknown): ReinsUpdateStatusResponse | undefi
   ) {
     return undefined
   }
+  const parsedPending = parseReinsChangelogReleases(pendingReleases)
   return {
     phase,
     currentVersion,
@@ -107,6 +110,7 @@ function parseStatusResponse(value: unknown): ReinsUpdateStatusResponse | undefi
     updatedAt,
     ...(typeof error === 'string' && error !== '' ? { error } : {}),
     tasks: parsedTasks,
+    ...(parsedPending === undefined ? {} : { pendingReleases: parsedPending }),
   }
 }
 

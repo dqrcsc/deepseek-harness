@@ -28,8 +28,9 @@ import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import type {} from '@deepseek-ai/dsh-client-product-analytics/client'
+import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client'
 import type {
-  SettingsOnboardingStep, SettingsRootInjected, SettingsSectionRow,
+  SettingsChangelogAutoCheck, SettingsOnboardingStep, SettingsRootInjected, SettingsSectionRow,
 } from './shell-contract.ts'
 import type { ShortcutCommandId } from '@deepseek-ai/dsh-client-shortcuts/client'
 import { compareGroupOrder } from './group-order.ts'
@@ -37,12 +38,15 @@ import { createSettingsShellStore } from './shell-store.ts'
 import { SettingsRoot } from './SettingsRoot.tsx'
 import { DesktopUpdateBadge } from './DesktopUpdateIndicator.tsx'
 import type { DesktopUpdateBridge } from '../types.ts'
+import { isValidReinsVersion, type ReinsChangelogAction } from '../changelog.ts'
 import { DesktopChannelSource, type DesktopChannelSnapshot } from './desktop-channel-source.ts'
 import { DesktopChannelRow, DesktopChannelToast } from './DesktopChannelRow.tsx'
 import { DesktopUpdateSource } from './desktop-update-source.ts'
 import { ReinsUpdateSource } from './reins-update-source.ts'
 import { ReinsUpdateModal } from './ReinsUpdateModal.tsx'
 import { ReinsUpdateRow } from './ReinsUpdateRow.tsx'
+import { BUNDLED_REINS_RELEASES, ReinsChangelogSource } from './reins-changelog-source.ts'
+import { ReinsChangelogModal, type ReinsChangelogModalInjected } from './ReinsChangelogModal.tsx'
 import { CloseLabel, HeaderContent, TriggerContent } from './chrome.tsx'
 import { GeneralSection, type GeneralSectionInjected } from './GeneralSection.tsx'
 import { SettingsSectionView } from './SettingsSectionView.tsx'
@@ -71,6 +75,9 @@ export type {
 export type { SettingsDocumentActionInjected, SettingsDocumentActionProps } from './SettingsDocumentAction.tsx'
 export type { SettingsDocumentState } from './settings-document-store.ts'
 export { SettingsDocumentStore } from './settings-document-store.ts'
+export type { ReinsChangelogModalInjected, ReinsChangelogModalProps } from './ReinsChangelogModal.tsx'
+export type { ReinsChangelogView, ReinsChangelogModalMode } from './reins-changelog-source.ts'
+export { ReinsChangelogSource, REINS_CHANGELOG_STORAGE_KEY } from './reins-changelog-source.ts'
 export type { SettingsKey } from './locales.ts'
 
 declare module '@deepseek-ai/dsh-client-ui-slots/client' {
@@ -114,6 +121,114 @@ export function apply(ctx: ClientContext): void {
   // Version information follows the core preferences; Desktop binds hidden 5-click channel unlock.
   const inactiveChannel = createSnapshotStore<DesktopChannelSnapshot>({ failed: false })
   let channel: DesktopChannelSource | undefined
+  const changelog = new ReinsChangelogSource()
+  let openSettingsSection: ((sectionId: string) => void) | undefined
+  let latestShellState: SettingsChangelogAutoCheck | undefined
+  let getDaemonStatus: (() => { readonly currentVersion: string; readonly dialogOpen: boolean } | undefined) | undefined
+
+  const resolveCurrentVersion = (): string | undefined => {
+    const daemonVersion = getDaemonStatus?.()?.currentVersion
+    if (daemonVersion !== undefined && isValidReinsVersion(daemonVersion)) return daemonVersion
+    const envVersion = process.env.DSH_CLIENT_VERSION
+    if (envVersion !== undefined && isValidReinsVersion(envVersion)) return envVersion
+    return BUNDLED_REINS_RELEASES[0]?.version
+  }
+
+  const openChangelogHistory = (): void => {
+    changelog.openHistory(resolveCurrentVersion())
+  }
+
+  const runAutoCheckChangelog = (): void => {
+    const state = latestShellState
+    if (state === undefined || !state.sessionsReady) return
+    const currentVersion = resolveCurrentVersion()
+    if (currentVersion === undefined) return
+    const updateDialogOpen = getDaemonStatus?.()?.dialogOpen === true
+    changelog.evaluateAutoOpen({
+      currentVersion,
+      onboardingActive: state.onboardingActive,
+      hasExistingSessions: state.hasExistingSessions,
+      modalBusy: state.settingsOpen || updateDialogOpen,
+    })
+  }
+
+  interface ComposerShellLike {
+    setDraft(text: string): void
+    focus(): void
+  }
+
+  interface ConversationServiceLike {
+    readonly input?: {
+      for(actx: ClientContext): ComposerShellLike
+    }
+  }
+
+  interface SessionsServiceLike {
+    readonly list?: {
+      getSnapshot(): {
+        readonly byId: Record<string, { readonly id: string; readonly retainedBy: { readonly mainView?: number } }>
+      }
+    }
+    scope?(sessionId: string): ClientContext | undefined
+  }
+
+  interface LayoutServiceLike {
+    selectPanel?(panelId: MainPanelId | null): void
+  }
+
+  const resolveActiveComposer = (): ComposerShellLike | undefined => {
+    const lookup = ctx as { get(name: string): unknown }
+    const sessions = lookup.get('sessions') as SessionsServiceLike | undefined
+    const list = sessions?.list?.getSnapshot()
+    if (list === undefined || sessions?.scope === undefined) return undefined
+    const main = Object.values(list.byId).find(item => (item.retainedBy.mainView ?? 0) > 0)
+    if (main === undefined) return undefined
+    const actx = sessions.scope(main.id)
+    if (actx === undefined) return undefined
+    const conversation = (actx as { get(name: string): unknown }).get('conversation') as ConversationServiceLike | undefined
+    return conversation?.input?.for(actx)
+  }
+
+  const canRunChangelogAction = (action: ReinsChangelogAction): boolean => {
+    switch (action.kind) {
+      case 'none':
+        return false
+      case 'open-settings':
+        return openSettingsSection !== undefined
+          && ctx.slots.entries('settings.section').some(entry => entry.options.id === action.sectionId)
+      case 'open-memory': {
+        const layout = (ctx as { get(name: string): unknown }).get('layout') as LayoutServiceLike | undefined
+        return typeof layout?.selectPanel === 'function'
+          && ctx.slots.entries('main').some(entry => entry.options.key === 'memories')
+      }
+      case 'try-prompt':
+        return resolveActiveComposer() !== undefined
+    }
+  }
+
+  const runChangelogAction = (action: ReinsChangelogAction): void => {
+    changelog.markSeenAndClose()
+    switch (action.kind) {
+      case 'none':
+        return
+      case 'open-settings':
+        openSettingsSection?.(action.sectionId)
+        return
+      case 'open-memory': {
+        const layout = (ctx as { get(name: string): unknown }).get('layout') as LayoutServiceLike | undefined
+        layout?.selectPanel?.('memories' as MainPanelId)
+        return
+      }
+      case 'try-prompt': {
+        const composer = resolveActiveComposer()
+        if (composer === undefined) return
+        composer.setDraft(action.prompt)
+        composer.focus()
+        return
+      }
+    }
+  }
+
   ctx.slots.inject('settings.general.group.updates.item', () => ctx.slots.register({
     name: 'settings.general.group.updates.item',
     id: 'current-version',
@@ -124,6 +239,7 @@ export function apply(ctx: ClientContext): void {
       return {
         hooks: { channel: desktopChannel?.store ?? inactiveChannel },
         ...(desktopChannel === undefined ? {} : { unlock: () => desktopChannel.select('nightly') }),
+        openChangelog: openChangelogHistory,
       }
     },
   }, CurrentVersionRow))
@@ -146,6 +262,7 @@ export function apply(ctx: ClientContext): void {
               hooks: { reinsUpdate: reinsUpdate.store },
               checkNow: () => reinsUpdate.checkNow(),
               openDialog: () => { reinsUpdate.openDialog() },
+              openChangelog: openChangelogHistory,
             }),
           }, ReinsUpdateRow)),
           ctx.slots.inject('shell.overlay', () => ctx.slots.register({
@@ -157,6 +274,7 @@ export function apply(ctx: ClientContext): void {
               close: () => { reinsUpdate.closeDialog() },
               refresh: () => reinsUpdate.refresh(),
               apply: () => reinsUpdate.applyUpdate(),
+              getLocale: () => ctx.locale.getSnapshot().active,
             }),
           }, ReinsUpdateModal)),
         )
@@ -164,7 +282,15 @@ export function apply(ctx: ClientContext): void {
     })
     : undefined
   if (reinsUpdate !== undefined) {
+    getDaemonStatus = () => {
+      const snap = reinsUpdate.store.getSnapshot()
+      return snap.status === undefined
+        ? { currentVersion: '', dialogOpen: snap.dialogOpen }
+        : { currentVersion: snap.status.currentVersion, dialogOpen: snap.dialogOpen }
+    }
+    const unsubReinsUpdate = reinsUpdate.store.subscribe(() => { runAutoCheckChangelog() })
     ctx.effect(() => () => {
+      unsubReinsUpdate()
       reinsUpdate.dispose()
       for (const dispose of reinsUpdateDisposers) dispose()
       reinsUpdateDisposers = []
@@ -271,6 +397,11 @@ export function apply(ctx: ClientContext): void {
   const shellInjected = (): SettingsRootInjected => ({
     openDesktopUpdate: () => { desktopUpdate.open() },
     reconnect: () => { connection.reconnect() },
+    openChangelog: openChangelogHistory,
+    onAutoCheckChangelog: (state) => {
+      latestShellState = state
+      runAutoCheckChangelog()
+    },
     hooks: {
       shortcuts: ctx.shortcuts.catalog,
       desktopUpdate: desktopUpdate.store,
@@ -326,6 +457,7 @@ export function apply(ctx: ClientContext): void {
     ctx.slots.inject('sidebar.settings', () => {
       const shellHandle = createSettingsShellStore()
       const shellInstance = shellHandle.create()
+      openSettingsSection = (sectionId: string) => { shellInstance.actions.openSection(sectionId) }
       const shellStore: typeof shellHandle = { ...shellHandle, create: () => shellInstance }
       const disposeCommand = ctx.shortcuts.register({
         id: 'settings.open' as ShortcutCommandId, label: () => t('shortcut.open'), aliases: ['settings', 'preferences'],
@@ -362,7 +494,11 @@ export function apply(ctx: ClientContext): void {
         },
         inject: shellInjected,
       }, SettingsRoot)
-      return () => { disposeCommand(); disposeSlot() }
+      return () => {
+        openSettingsSection = undefined
+        disposeCommand()
+        disposeSlot()
+      }
     }))
 
   ctx.slots.inject('settings.trigger', () =>
@@ -432,4 +568,25 @@ export function apply(ctx: ClientContext): void {
   ctx.slots.inject('shell.overlay', () => ctx.slots.register({
     name: 'shell.overlay', id: 'host-release-change', locale: NS, inject: releasePromptInjected,
   }, HostReleasePrompt))
+
+  const localeObservable = {
+    getSnapshot: () => ctx.locale.getSnapshot().active,
+    subscribe: (listener: () => void) => ctx.locale.subscribe(listener),
+  }
+  const changelogModalInjected = (): ReinsChangelogModalInjected => ({
+    close: () => { changelog.closeAndMarkSeen() },
+    switchToHistory: () => { changelog.switchToHistory() },
+    canRunAction: canRunChangelogAction,
+    runAction: runChangelogAction,
+    hooks: {
+      changelog: changelog.store,
+      locale: localeObservable,
+    },
+  })
+  ctx.slots.inject('shell.overlay', () => ctx.slots.register({
+    name: 'shell.overlay',
+    id: 'reins-changelog-modal',
+    locale: NS,
+    inject: changelogModalInjected,
+  }, ReinsChangelogModal))
 }

@@ -286,6 +286,18 @@ const packageFileExtras: Readonly<Record<string, readonly string[]>> = {
   // The headless entry and its startup row share the JSON projection code
   // through a hashed tsdown chunk; both import it by relative path.
   '@deepseek-ai/dsh-headless': ['lib/json-stream-*.js'],
+  // Reins auxiliary model selection ships its own subpath bundle beside the default-model entry.
+  '@deepseek-ai/dsh-agent-default-model': ['lib/auxiliary.js'],
+  // Multi-model failover routing ships its own subpath bundle beside the retry entry.
+  '@deepseek-ai/dsh-llm-retry': ['lib/failover.js'],
+  // Additional skill source loaders ship as a separate subpath bundle.
+  '@deepseek-ai/dsh-skill-filesystem': ['lib/sources.js'],
+  // Scoped approval rules ship as a separate subpath bundle beside the core approval service.
+  '@deepseek-ai/dsh-user-approval': ['lib/rules.js'],
+  // Workspace reference packs ship beside the workspace registry and share path helpers via a hashed tsdown chunk.
+  '@deepseek-ai/dsh-workspace': ['lib/reference-packs.js', 'lib/paths-*.js'],
+  // Artifact snapshots ship beside workspace-changes and share comparison helpers via a hashed tsdown chunk.
+  '@deepseek-ai/dsh-workspace-changes': ['lib/artifact-snapshots.js', 'lib/compare-*.js'],
 }
 
 function sameStringList(actual: readonly string[] | undefined, expected: readonly string[]): boolean {

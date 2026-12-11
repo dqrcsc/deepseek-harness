@@ -15,6 +15,7 @@ import {
   FALLBACK_MIRROR_DISABLED,
   SUPPORTED_ALIASES,
   atomicWriteText,
+  detectCoreStartupFailure,
   isBrandAliasName,
   isExecutedAsMain,
   isFallbackMirrorDisabled,
@@ -24,6 +25,7 @@ import {
   probePortAvailable,
   readCurrentVersion,
   readDaemonStatus,
+  readLatestLaunchLogLines,
   readReinsConfig,
   readReinsUpdateState,
   resolveBrandIdentity,
@@ -162,6 +164,7 @@ export async function startDaemonAndWait(
     readonly platform?: NodeJS.Platform
     readonly nodeOverride?: string
     readonly supervisorScriptOverride?: string
+    readonly verifyCoreStartup?: boolean
   } = {},
 ): Promise<string> {
   const platform = options.platform ?? process.platform
@@ -209,7 +212,15 @@ export async function startDaemonAndWait(
       }
       if (status.state === 'running' && isProcessAlive(status.pid) && existsSync(paths.webUrlFile)) {
         const launchUrl = readFileSync(paths.webUrlFile, 'utf8').trim()
-        if (launchUrl !== '') return launchUrl
+        if (launchUrl !== '') {
+          if (options.verifyCoreStartup === true) {
+            const startupError = status.startupError ?? detectCoreStartupFailure(readLatestLaunchLogLines(paths.daemonLogFile))
+            if (startupError !== undefined) {
+              throw new Error(`${startupError}; inspect ${paths.daemonLogFile}`)
+            }
+          }
+          return launchUrl
+        }
       }
     }
     await sleep(POLL_INTERVAL_MS)
@@ -480,10 +491,11 @@ function createTransactionHooks(
     stop: async () => {
       await stopDaemonGracefully(paths, platform)
     },
-    startAndVerify: async (timeoutMs: number) => {
+    startAndVerify: async (timeoutMs: number, verifyOptions) => {
       await startDaemonAndWait(paths, {
         timeoutMs,
         platform,
+        verifyCoreStartup: verifyOptions?.verifyCoreStartup ?? true,
         ...(ctx.supervisorNodeOverride !== undefined ? { nodeOverride: ctx.supervisorNodeOverride } : {}),
         ...(ctx.supervisorScriptOverride !== undefined ? { supervisorScriptOverride: ctx.supervisorScriptOverride } : {}),
       })
@@ -800,6 +812,11 @@ async function handleStatusCommand(
   if (live !== undefined) {
     out(`  守护 PID : ${String(live.pid)}${live.childPid !== undefined ? ` (Web Host PID ${String(live.childPid)})` : ''}`)
     out(`  运行时长 : ${formatDuration(live.startedAt)}`)
+    const startupError = live.startupError ?? detectCoreStartupFailure(readLatestLaunchLogLines(paths.daemonLogFile))
+    if (startupError !== undefined) {
+      out(`  健康警告 : ${startupError}`)
+      out(`  恢复建议 : 可执行 "${brand.command} rollback" 回退上一版本，或执行 "${brand.command} upgrade" 升级到修复版本。`)
+    }
   } else if (persisted?.error !== undefined && (persisted.state === 'port-conflict' || persisted.state === 'failed')) {
     out(`  最近诊断 : ${persisted.error}`)
   }
@@ -1049,6 +1066,14 @@ async function handleDoctorCommand(
       out(`  [FAIL] 运行时完整性: 槽位 ${activeVersion} 缺少关键文件 (${slot.slotDir})`)
       failures += 1
     }
+  }
+
+  const liveDoctorStatus = getLiveDaemonStatus(paths)
+  const doctorStartupError = liveDoctorStatus?.startupError
+    ?? detectCoreStartupFailure(readLatestLaunchLogLines(paths.daemonLogFile))
+  if (doctorStartupError !== undefined) {
+    out(`  [FAIL] 核心插件健康: ${doctorStartupError}`)
+    failures += 1
   }
 
   try {

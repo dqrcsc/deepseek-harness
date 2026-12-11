@@ -11,6 +11,7 @@ const UNLOCK_CLICKS_REQUIRED = 5
 export interface CurrentVersionRowInjected {
   hooks: { channel: DesktopChannelSource['store'] }
   unlock?: () => Promise<void>
+  openChangelog?: () => void
 }
 
 /** Props for CurrentVersionRow in Web (inactive channel store, no unlock) and Desktop (live channel store + unlock). */
@@ -24,7 +25,7 @@ export type CurrentVersionRowProps =
  * @param props - runtime share, localized copy, and channel observation with optional Desktop unlock controls.
  * @returns the current release label and confirmation modal, or nothing when build metadata is absent.
  */
-export function CurrentVersionRow({ t, useChannel, unlock }: CurrentVersionRowProps) {
+export function CurrentVersionRow({ t, useChannel, unlock, openChangelog }: CurrentVersionRowProps) {
   const snapshot = useChannel(value => value)
   const [clicks, setClicks] = useState(0)
   const [confirming, setConfirming] = useState(false)
@@ -53,7 +54,20 @@ export function CurrentVersionRow({ t, useChannel, unlock }: CurrentVersionRowPr
           }
         } : undefined}
       >
-        {t('general.currentVersion', { version })}
+        <span className={css.versionText}>{t('general.currentVersion', { version })}</span>
+        {openChangelog !== undefined && (
+          <Button
+            variant="outline"
+            size="sm"
+            data-reins-version-changelog=""
+            onClick={(event) => {
+              event.stopPropagation()
+              openChangelog()
+            }}
+          >
+            {t('reins.changelog.button')}
+          </Button>
+        )}
       </div>
       {canUnlock && (
         <Modal

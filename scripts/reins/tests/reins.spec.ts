@@ -11,14 +11,22 @@ import { delimiter, dirname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { c as createTar } from 'tar'
 import { afterEach, describe, expect, it } from 'vitest'
-import { injectInstallerDefaultFallback } from '../../build-reins-release.ts'
+import {
+  REINS_CHANGELOG_SOURCE_REL,
+  assertCleanSmokeDaemonLog,
+  injectInstallerDefaultFallback,
+  stageReleaseChangelog,
+  verifyStagedClosureImports,
+} from '../../build-reins-release.ts'
 import { runReinsCli } from '../cli.ts'
 import {
   FALLBACK_MIRROR_DISABLED,
   REINS_DEFAULT_OPTIONAL_BUNDLES,
   REINS_UPDATE_RUN_DIR_ENV,
   RotatingLogWriter,
+  SUPERVISOR_LAUNCH_MARKER,
   compareVersions,
+  detectCoreStartupFailure,
   ensureReinsDefaultBundles,
   extractWebLaunchUrl,
   isExecutedAsMain,
@@ -1406,5 +1414,192 @@ describe('Reins dual-slot upgrader, automatic rollback, CLI personas, and POSIX 
     expect(existsSync(join(paths.releasesDir, 'v1.0.10'))).toBe(false)
     expect(existsSync(join(paths.releasesDir, 'v1.0.11'))).toBe(false)
     expect(existsSync(join(paths.releasesDir, 'v1.0.7'))).toBe(false)
+  })
+
+  it('stages validated changelog.json identically into the packaged release slot', () => {
+    const slotDir = createTempDir('reins-changelog-slot-')
+    const repoRoot = resolve(dirname(new URL(import.meta.url).pathname), '..', '..', '..')
+    const destPath = stageReleaseChangelog(repoRoot, slotDir)
+    expect(destPath).toBe(join(slotDir, 'changelog.json'))
+    expect(existsSync(destPath)).toBe(true)
+    const sourceText = readFileSync(join(repoRoot, REINS_CHANGELOG_SOURCE_REL), 'utf8')
+    const stagedText = readFileSync(destPath, 'utf8')
+    expect(stagedText).toBe(sourceText)
+    const parsed = JSON.parse(stagedText) as { schemaVersion: number; releases: unknown[] }
+    expect(parsed.schemaVersion).toBe(1)
+    expect(parsed.releases.length).toBeGreaterThan(0)
+  })
+
+  it('verifyStagedClosureImports rejects missing tsdown chunks and ignores comments', () => {
+    const appDir = createTempDir('reins-closure-imports-')
+    const workspaceLib = join(appDir, 'node_modules', '@deepseek-ai', 'dsh-workspace', 'lib')
+    const commentLib = join(appDir, 'node_modules', '@deepseek-ai', 'dsh-read-aloud', 'lib')
+    mkdirSync(workspaceLib, { recursive: true })
+    mkdirSync(commentLib, { recursive: true })
+
+    writeFileSync(join(workspaceLib, 'index.js'), 'import { resolvePath } from "./paths-HLGeYjvi.js"\nexport { resolvePath }\n', 'utf8')
+    writeFileSync(join(commentLib, 'index.js'), '/** Example:\n * import { x } from "./types.js"\n */\nexport const ok = true\n', 'utf8')
+
+    expect(() => verifyStagedClosureImports(appDir)).toThrow(/paths-HLGeYjvi\.js/u)
+
+    writeFileSync(join(workspaceLib, 'paths-HLGeYjvi.js'), 'export const resolvePath = (p) => p\n', 'utf8')
+    const verified = verifyStagedClosureImports(appDir)
+    expect(verified.checkedPackages).toBe(2)
+    expect(verified.checkedScripts).toBe(3)
+  })
+
+  it('assertCleanSmokeDaemonLog rejects plugin activation and module import failures', () => {
+    expect(() => {
+      assertCleanSmokeDaemonLog([
+        '[2026-12-11T06:08:35.352Z] supervisor: launching Web host (v1.3.1) on http://127.0.0.1:3180/',
+        'dsh web: http://127.0.0.1:3180/?token=abc',
+        '[llm-deepseek-api-key] model listing from https://api.deepseek.com/models failed (LlmError: could not reach); using the bundled catalog',
+      ].join('\n'))
+    }).not.toThrow()
+
+    expect(() => {
+      assertCleanSmokeDaemonLog([
+        '[2026-12-11T06:08:35.352Z] supervisor: launching Web host (v1.3.0) on http://127.0.0.1:3180/',
+        'dsh: warning: 7 entries did not activate',
+        'workspace (@deepseek-ai/dsh-workspace): failed to import: Error [ERR_MODULE_NOT_FOUND]: Cannot find module paths-HLGeYjvi.js',
+        'dsh web: http://127.0.0.1:3180/?token=abc',
+      ].join('\n'))
+    }).toThrow(/did not activate/u)
+  })
+
+  it('detectCoreStartupFailure catches core Web host and official import failures without false positives', () => {
+    expect(detectCoreStartupFailure([
+      'dsh web: http://127.0.0.1:3180/?token=abc',
+      '[llm-deepseek-api-key] model listing from https://api.deepseek.com/models failed (LlmError: could not reach); keeping the previous catalog',
+      'community-plugin (acme-third-party-plugin): pending (waiting for service: customAuth)',
+      'optional-official (@deepseek-ai/dsh-optional-helper): pending (waiting for service: optionalPeer)',
+    ])).toBeUndefined()
+
+    const coreFailure = detectCoreStartupFailure([
+      'dsh: warning: 7 entries did not activate',
+      'workspace (@deepseek-ai/dsh-workspace): failed to import: Error [ERR_MODULE_NOT_FOUND]: Cannot find module paths-HLGeYjvi.js',
+      'session-controller (@deepseek-ai/dsh-api-session-controller): pending (waiting for service: workspaceRegistry)',
+    ])
+    expect(coreFailure).toContain('@deepseek-ai/dsh-workspace')
+    expect(coreFailure).toContain('session-controller')
+
+    const officialImportFailure = detectCoreStartupFailure([
+      'workspace-changes (@deepseek-ai/dsh-workspace-changes): failed to import: Error [ERR_MODULE_NOT_FOUND]: Cannot find module compare-DAvxc4Kn.js',
+    ])
+    expect(officialImportFailure).toContain('@deepseek-ai/dsh-workspace-changes')
+  })
+
+  it('automatically rolls back internal-finish-upgrade when the new release emits core plugin import failures', async () => {
+    const rootDir = createTempDir('reins-core-rollback-')
+    const paths = resolveReinsPaths(rootDir, {}, 'darwin')
+    seedSyntheticSlot(paths.releasesDir, 'v1.2.1', 'darwin-arm64', 'darwin')
+    seedSyntheticSlot(paths.releasesDir, 'v1.3.0', 'darwin-arm64', 'darwin')
+    writeCurrentVersion(paths.currentFile, 'v1.2.1')
+
+    const stubSupervisor = join(rootDir, 'version-aware-supervisor.mjs')
+    writeFileSync(
+      stubSupervisor,
+      [
+        'import { appendFileSync, mkdirSync, writeFileSync } from "node:fs"',
+        'import { dirname } from "node:path"',
+        'const versionIdx = process.argv.indexOf("--version")',
+        'const version = versionIdx >= 0 ? process.argv[versionIdx + 1] : "unknown"',
+        `const statusFile = ${JSON.stringify(paths.statusFile)}`,
+        `const webUrlFile = ${JSON.stringify(paths.webUrlFile)}`,
+        `const daemonLogFile = ${JSON.stringify(paths.daemonLogFile)}`,
+        'mkdirSync(dirname(statusFile), { recursive: true })',
+        'const now = new Date().toISOString()',
+        `appendFileSync(daemonLogFile, \`[\${now}] ${SUPERVISOR_LAUNCH_MARKER}\${version}) on http://127.0.0.1:3180/\\n\`)`,
+        'if (version === "v1.3.0") {',
+        '  appendFileSync(daemonLogFile, "dsh: warning: 7 entries did not activate\\n")',
+        '  appendFileSync(daemonLogFile, "workspace (@deepseek-ai/dsh-workspace): failed to import: Error [ERR_MODULE_NOT_FOUND]: Cannot find module paths-HLGeYjvi.js\\n")',
+        '  writeFileSync(webUrlFile, "http://127.0.0.1:3180/?token=broken\\n")',
+        '  writeFileSync(statusFile, JSON.stringify({ state: "running", pid: process.pid, host: "127.0.0.1", port: 3180, version, baseUrl: "http://127.0.0.1:3180/", startedAt: now, updatedAt: now, startupError: "Core Web host plugin(s) failed to activate: workspace (@deepseek-ai/dsh-workspace): failed to import: Error [ERR_MODULE_NOT_FOUND]" }))',
+        '} else {',
+        '  // Previous slot v1.2.1 had a non-fatal optional warning yet must still succeed during rollback recovery.',
+        '  appendFileSync(daemonLogFile, "workspace-changes (@deepseek-ai/dsh-workspace-changes): failed to import: Error [ERR_MODULE_NOT_FOUND]: compare-DAvxc4Kn.js\\n")',
+        '  writeFileSync(webUrlFile, "http://127.0.0.1:3180/?token=ok\\n")',
+        '  writeFileSync(statusFile, JSON.stringify({ state: "running", pid: process.pid, host: "127.0.0.1", port: 3180, version, baseUrl: "http://127.0.0.1:3180/", startedAt: now, updatedAt: now }))',
+        '}',
+        'const keepAlive = setInterval(() => {}, 1000)',
+        'process.on("SIGTERM", () => { clearInterval(keepAlive); process.exit(0) })',
+        '',
+      ].join('\n'),
+      'utf8',
+    )
+
+    let stderr = ''
+    const code = await runReinsCli(
+      ['--root', rootDir, 'internal-finish-upgrade', '--from', 'v1.2.1', '--to', 'v1.3.0'],
+      {
+        env: { PATH: '' },
+        platform: 'darwin',
+        supervisorNodeOverride: process.execPath,
+        supervisorScriptOverride: stubSupervisor,
+        stdout: () => {},
+        stderr: (text) => { stderr += text },
+      },
+    )
+
+    expect(code).toBe(1)
+    expect(stderr).toContain('automatically rolled back to v1.2.1')
+    expect(readCurrentVersion(paths.currentFile)).toBe('v1.2.1')
+    expect(existsSync(join(paths.releasesDir, 'v1.3.0'))).toBe(false)
+    expect(existsSync(join(paths.releasesDir, 'v1.2.1'))).toBe(true)
+    const updateState = readReinsUpdateState(paths.updateStateFile)
+    expect(updateState?.phase).toBe('error')
+    expect(updateState?.currentVersion).toBe('v1.2.1')
+
+    await runReinsCli(['--root', rootDir, 'stop'], { env: { PATH: '' }, platform: 'darwin', stdout: () => {}, stderr: () => {} })
+  })
+
+  it('records startupError in status.json when supervisor observes core plugin import failure before web launch URL', async () => {
+    const rootDir = createTempDir('reins-supervisor-startup-err-')
+    const paths = resolveReinsPaths(rootDir, {}, 'darwin')
+    seedSyntheticSlot(paths.releasesDir, 'v1.3.0', 'darwin-arm64', 'darwin')
+    writeCurrentVersion(paths.currentFile, 'v1.3.0')
+    const port = await allocateTestPort()
+    writeReinsConfig(paths.configFile, {
+      port,
+      host: '127.0.0.1',
+      enabledAliases: [],
+      repo: 'dqrcsc/deepseek-harness',
+    })
+
+    const brokenDshStub = join(rootDir, 'broken-dsh-stub.mjs')
+    writeFileSync(
+      brokenDshStub,
+      [
+        'console.error("dsh: warning: 7 entries did not activate")',
+        'console.error("workspace (@deepseek-ai/dsh-workspace): failed to import: Error [ERR_MODULE_NOT_FOUND]: paths-HLGeYjvi.js")',
+        `console.log("dsh web: http://127.0.0.1:${String(port)}/?token=broken")`,
+        'const t = setInterval(() => {}, 1000)',
+        'process.on("SIGTERM", () => { clearInterval(t); process.exit(0) })',
+        '',
+      ].join('\n'),
+      'utf8',
+    )
+
+    const supervisorPromise = runSupervisor({
+      rootDir,
+      version: 'v1.3.0',
+      nodeExecutableOverride: process.execPath,
+      childArgsOverride: [brokenDshStub],
+      autoUpdateOverride: false,
+    })
+
+    const deadline = Date.now() + 5_000
+    let observedStatus = readDaemonStatus(paths.statusFile)
+    while (Date.now() < deadline && observedStatus?.state !== 'running') {
+      await new Promise(resolveSleep => setTimeout(resolveSleep, 40))
+      observedStatus = readDaemonStatus(paths.statusFile)
+    }
+
+    expect(observedStatus?.state).toBe('running')
+    expect(observedStatus?.startupError).toContain('@deepseek-ai/dsh-workspace')
+
+    writeFileSync(paths.stopSignalFile, 'stop\n', 'utf8')
+    const exitCode = await supervisorPromise
+    expect(exitCode).toBe(0)
   })
 })

@@ -128,7 +128,7 @@ function SettingsPanel({ rows, renderSlot, renderFactorySlot, activeId, updateAl
 export function SettingsRoot(props: SettingsRootComponentProps) {
   const {
     wide, reconnect, useConnectionState, useSections, useOnboardingSteps, useSessions, renderSlot, renderFactorySlot, t,
-    useDesktopUpdate, openDesktopUpdate, useStore, actions, useShortcuts, useDocumentPortal,
+    useDesktopUpdate, openDesktopUpdate, openChangelog, onAutoCheckChangelog, useStore, actions, useShortcuts, useDocumentPortal,
   } = props
   const Portal = useDocumentPortal()
   const { open, activeId } = useStore(state => state)
@@ -148,6 +148,9 @@ export function SettingsRoot(props: SettingsRootComponentProps) {
   const connectionState = useConnectionState(state => state)
   const previousConnectionState = useRef(connectionState)
   const onboardingSteps = useOnboardingSteps(s => s)
+  const sessionsReady = useSessions(state => state.phase === 'ready')
+  const hasExistingSessions = useSessions(state =>
+    Object.values(state.byId).some(session => !session.blank))
   const onboardingActive = useSessions((state) => {
     const main = Object.values(state.byId)
       .find(session => (session.retainedBy.mainView ?? 0) > 0)
@@ -158,6 +161,16 @@ export function SettingsRoot(props: SettingsRootComponentProps) {
     : onboardingActive
       ? onboardingSteps.find(step => !completedOnboarding.has(step.id))
       : undefined
+
+  useEffect(() => {
+    if (onAutoCheckChangelog === undefined) return
+    onAutoCheckChangelog({
+      sessionsReady,
+      onboardingActive: onboardingActive || onboardingStep !== undefined,
+      hasExistingSessions,
+      settingsOpen: open,
+    })
+  }, [onAutoCheckChangelog, sessionsReady, onboardingActive, onboardingStep, hasExistingSessions, open])
 
   useEffect(() => {
     if (onboardingActive) return
@@ -270,6 +283,23 @@ export function SettingsRoot(props: SettingsRootComponentProps) {
         />
         <DesktopUpdateIndicator wide={wide} hidden={connectionIndicator !== undefined && desktopUpdate.presentation?.phase !== 'installing'}
           t={t} view={desktopUpdate} onOpen={openDesktopUpdate} />
+        {wide
+          && openChangelog !== undefined
+          && connectionIndicator === undefined
+          && !updateAlert
+          && desktopUpdate.presentation?.phase !== 'installing'
+          && (
+            <Tooltip label={t('reins.changelog.historyTitle')}>
+              <button
+                type="button"
+                className={css.changelogButton}
+                data-settings-changelog-trigger=""
+                onClick={openChangelog}
+              >
+                {t('reins.changelog.button')}
+              </button>
+            </Tooltip>
+          )}
       </div>
       {open && (
         <Portal>
