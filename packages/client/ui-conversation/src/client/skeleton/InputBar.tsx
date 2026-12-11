@@ -39,7 +39,6 @@ import {
 import { resolveSubmitMode } from '../input/submission-policy.ts'
 import { ABSENT_GHOST_SUGGESTION } from '../input/input-suggestion.ts'
 import {
-  composePastedSnippetsText,
   createPastedTextSnippet,
   formatSnippetBytes,
   shouldCollapsePastedText,
@@ -52,6 +51,8 @@ import { observeControlRow } from './control-row-layout.ts'
 import css from './InputBar.module.css'
 
 export type InputBarProps = ComposerBarProps<keyof typeof inputBarChildren>
+
+const EMPTY_PASTED_SNIPPETS: readonly PastedTextSnippet[] = []
 
 export const InputBar = memo(function InputBar({
   useSession, useInput, inputActions, keyboard, addFiles, removeAttachment, resolveDraftAttachments,
@@ -122,13 +123,29 @@ export const InputBar = memo(function InputBar({
     () => input === undefined || resolveDraftAttachments === undefined ? [] : resolveDraftAttachments(input.attachmentIds),
     [resolveDraftAttachments, input?.attachmentIds],
   )
-  const [pastedSnippets, setPastedSnippets] = useState<readonly PastedTextSnippet[]>([])
+  const pastedSnippetsStore = keyboard?.pastedSnippets
+  const subscribePastedSnippets = useCallback(
+    (listener: () => void) => pastedSnippetsStore?.subscribe(listener) ?? (() => {}),
+    [pastedSnippetsStore],
+  )
+  const getPastedSnippets = useCallback(
+    () => pastedSnippetsStore?.getSnapshot() ?? EMPTY_PASTED_SNIPPETS,
+    [pastedSnippetsStore],
+  )
+  const pastedSnippets = useSyncExternalStore(
+    subscribePastedSnippets,
+    getPastedSnippets,
+    getPastedSnippets,
+  )
   const [editingSnippet, setEditingSnippet] = useState<PastedTextSnippet | null>(null)
-  const snippetCounter = useRef(0)
   useEffect(() => {
-    setPastedSnippets([])
     setEditingSnippet(null)
   }, [sessionId])
+  useEffect(() => {
+    if (editingSnippet !== null && !pastedSnippets.some(item => item.id === editingSnippet.id)) {
+      setEditingSnippet(null)
+    }
+  }, [editingSnippet, pastedSnippets])
   const empty = draft.trim() === '' && attachments.length === 0 && pastedSnippets.length === 0
   const uploads = useFileUploads(snapshot => snapshot)
   // Send waits for every picked file and every uploading image: uploading and
@@ -321,29 +338,19 @@ export const InputBar = memo(function InputBar({
   }
 
   const onLongPaste = useCallback((text: string): boolean => {
-    if (!shouldCollapsePastedText(text)) return false
-    snippetCounter.current += 1
-    const snippet = createPastedTextSnippet(text, `paste-${String(snippetCounter.current)}`)
-    setPastedSnippets(prev => [...prev, snippet])
-    return true
-  }, [])
-  const flushPastedSnippets = useCallback((): void => {
-    if (pastedSnippets.length === 0 || inputActions === undefined) return
-    const merged = composePastedSnippetsText(pastedSnippets, draft)
-    inputActions.setDraft(merged)
-    setPastedSnippets([])
-    setEditingSnippet(null)
-  }, [draft, inputActions, pastedSnippets])
+    if (!shouldCollapsePastedText(text) || keyboard?.addPastedSnippet === undefined) return false
+    return keyboard.addPastedSnippet(text)
+  }, [keyboard])
 
   // The keymap handlers read live bar state through this ref so the editor
   // registration survives re-renders without re-arming per keystroke.
   const gate = useRef({
     locked, machineBusy, canSteerQueue, running, steeringAvailable: effectiveSteeringAvailable, busyEnter,
-    intakeFiles, uploadsPending, uploadsHeldText, showToast, canAcceptDrop, onLongPaste, beforeSubmit: flushPastedSnippets,
+    intakeFiles, uploadsPending, uploadsHeldText, showToast, canAcceptDrop, onLongPaste,
   })
   gate.current = {
     locked, machineBusy, canSteerQueue, running, steeringAvailable: effectiveSteeringAvailable, busyEnter,
-    intakeFiles, uploadsPending, uploadsHeldText, showToast, canAcceptDrop, onLongPaste, beforeSubmit: flushPastedSnippets,
+    intakeFiles, uploadsPending, uploadsHeldText, showToast, canAcceptDrop, onLongPaste,
   }
 
   useEffect(() => {
@@ -459,7 +466,6 @@ export const InputBar = memo(function InputBar({
     if (keyboard === undefined) return // absent machine: the button is disabled
     /* v8 ignore next -- defensive: the primary button is disabled for empty, disabled, and pending-upload states. */
     if (!empty && !disabled && !machineBusy && !uploadsPending) {
-      flushPastedSnippets()
       keyboard.submit(primarySubmitMode, 'click')
     }
   }
@@ -557,8 +563,9 @@ export const InputBar = memo(function InputBar({
                   type="button"
                   className={css.pastedChipRemove}
                   aria-label={t('pasted.remove')}
+                  disabled={locked || machineBusy}
                   onClick={() => {
-                    setPastedSnippets(prev => prev.filter(item => item.id !== snippet.id))
+                    keyboard?.removePastedSnippet?.(snippet.id)
                   }}
                 >
                   ×
@@ -581,6 +588,7 @@ export const InputBar = memo(function InputBar({
               <textarea
                 className={css.pastedTextarea}
                 value={editingSnippet.text}
+                disabled={locked || machineBusy}
                 onChange={(e) => {
                   setEditingSnippet(createPastedTextSnippet(e.target.value, editingSnippet.id))
                 }}
@@ -589,9 +597,10 @@ export const InputBar = memo(function InputBar({
                 <Button
                   size="sm"
                   variant="ghost"
+                  disabled={locked || machineBusy}
                   onClick={() => {
                     keyboard?.paste(editingSnippet.text)
-                    setPastedSnippets(prev => prev.filter(item => item.id !== editingSnippet.id))
+                    keyboard?.removePastedSnippet?.(editingSnippet.id)
                     setEditingSnippet(null)
                   }}
                 >
@@ -600,8 +609,9 @@ export const InputBar = memo(function InputBar({
                 <Button
                   size="sm"
                   variant="primary"
+                  disabled={locked || machineBusy}
                   onClick={() => {
-                    setPastedSnippets(prev => prev.map(item => (item.id === editingSnippet.id ? editingSnippet : item)))
+                    keyboard?.updatePastedSnippet?.(editingSnippet.id, editingSnippet.text)
                     setEditingSnippet(null)
                   }}
                 >

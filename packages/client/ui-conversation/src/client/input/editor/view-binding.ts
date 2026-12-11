@@ -41,7 +41,6 @@ interface DraftViewGate {
   showToast: (text: string) => void
   canAcceptDrop: boolean
   onLongPaste?: (text: string) => boolean
-  beforeSubmit?: () => void
 }
 
 /**
@@ -158,7 +157,6 @@ export function installDraftKeymap(
         g.showToast(g.uploadsHeldText)
         return
       }
-      g.beforeSubmit?.()
       keyboard.submit(resolveSubmitMode(
         g.busyEnter,
         g.running,

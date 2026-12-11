@@ -13,10 +13,20 @@ import type { DraftQuote, Occurrence } from '../contract/draft-editor.ts'
 import type {
   CommandClaim, DraftAttachmentId, InputEffect, InputEvent, InputState, SubmitAttempt,
 } from '../contract/input.ts'
+import { composePastedSnippetsText, type PastedTextSnippet } from './pasted-snippets.ts'
 
 /** Exhaustiveness backstop for the closed InputEvent union. */
 function unreachable(value: never): never {
   throw new Error(`unreachable input event: ${JSON.stringify(value)}`)
+}
+
+/** Merge collapsed long-paste snippets into a command's argument string while keeping the token intact. */
+function commandArgsWithSnippets(
+  baseArgs: string,
+  pastedSnippets?: readonly PastedTextSnippet[],
+): string {
+  if (pastedSnippets === undefined || pastedSnippets.length === 0) return baseArgs
+  return composePastedSnippetsText(pastedSnippets, baseArgs)
 }
 
 /** Strip a claimed command token from its submit-time draft. */
@@ -103,7 +113,7 @@ export class SubmitMachine {
     return []
   }
 
-  /** Occupy the frozen slot with the draft, references, quotes, and attachments the user sent. */
+  /** Occupy the frozen slot with the draft, references, quotes, attachments, and pasted snippets the user sent. */
   private beginAttempt(
     mode: InputSubmitMode,
     draft: string,
@@ -111,6 +121,7 @@ export class SubmitMachine {
     quotes: readonly DraftQuote[],
     attachmentIds: readonly DraftAttachmentId[],
     submission?: MessageSubmission,
+    pastedSnippets?: readonly PastedTextSnippet[],
   ): SubmitAttempt {
     const controller = new AbortController()
     this.seq += 1
@@ -121,6 +132,7 @@ export class SubmitMachine {
       occurrences,
       quotes,
       attachmentIds,
+      ...pastedSnippets !== undefined && pastedSnippets.length > 0 ? { pastedSnippets } : {},
       mode,
       ...submission === undefined ? {} : { submission },
     }
@@ -137,15 +149,21 @@ export class SubmitMachine {
 
   private onEnter(ev: Extract<InputEvent, { type: 'enter' }>): readonly InputEffect[] {
     if (this.phase === 'adjudicating' || this.phase === 'submitting' || this.phase === 'sending') return []
-    const { mode, draft, occurrences, quotes, attachmentIds, submission } = ev
+    const { mode, draft, occurrences, quotes, attachmentIds, pastedSnippets, submission } = ev
     if (this.phase === 'claimed' && this.claim !== undefined) {
-      const attempt = this.beginAttempt(mode, draft, occurrences, quotes, attachmentIds, submission)
+      const attempt = this.beginAttempt(mode, draft, occurrences, quotes, attachmentIds, submission, pastedSnippets)
       this.phase = 'submitting'
-      return [{ type: 'begin-submit', attempt, claim: this.claim, args: argsAfter(draft, this.claim.token) }]
+      return [{
+        type: 'begin-submit',
+        attempt,
+        claim: this.claim,
+        args: commandArgsWithSnippets(argsAfter(draft, this.claim.token), pastedSnippets),
+      }]
     }
     const trimmed = draft.trim()
-    if (trimmed === '' && attachmentIds.length === 0 && ev.allowEmpty !== true) return []
-    const attempt = this.beginAttempt(mode, draft, occurrences, quotes, attachmentIds, submission)
+    const hasPastedSnippets = pastedSnippets !== undefined && pastedSnippets.some(item => item.text.trim() !== '')
+    if (trimmed === '' && attachmentIds.length === 0 && !hasPastedSnippets && ev.allowEmpty !== true) return []
+    const attempt = this.beginAttempt(mode, draft, occurrences, quotes, attachmentIds, submission, pastedSnippets)
     if (trimmed.startsWith('/')) {
       this.phase = 'adjudicating'
       return [{ type: 'adjudicate', attempt, draft }]
@@ -166,7 +184,7 @@ export class SubmitMachine {
         type: 'begin-submit',
         attempt,
         claim: outcome.claim,
-        args: argsAfter(attempt.draftSnapshot, outcome.claim.token),
+        args: commandArgsWithSnippets(argsAfter(attempt.draftSnapshot, outcome.claim.token), attempt.pastedSnippets),
       }]
     }
     if (outcome === undefined) return this.send(attempt)

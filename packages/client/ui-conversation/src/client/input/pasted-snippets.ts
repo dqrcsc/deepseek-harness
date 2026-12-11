@@ -25,6 +25,7 @@ export interface PastedTextSnippet {
  * @returns true when the text crosses the line or character folding threshold.
  */
 export function shouldCollapsePastedText(text: string): boolean {
+  if (text.trim() === '') return false
   if (text.length >= LONG_PASTE_CHAR_THRESHOLD) return true
   let lines = 1
   for (let i = 0; i < text.length; i += 1) {

@@ -5,6 +5,7 @@ import type { QuoteSummary } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { InputState } from './input.ts'
 import type { InputSubmitMode } from './composer-submission.ts'
 import type { GhostEnterOutcome, GhostSuggestionSnapshot } from '../input/input-suggestion.ts'
+import type { PastedTextSnippet } from '../input/pasted-snippets.ts'
 
 /** Pick-time draft span guarded by the input revision. */
 export interface TokenSpan {
@@ -138,6 +139,27 @@ export interface ComposerKeyboard {
   dismissSuggestion?(): boolean
   /** Reset any armed double-Enter state without dismissing the suggestion. */
   disarmSuggestion?(): void
+  /** Reactive collapsed long-paste snippets attached to this Session's active draft. */
+  readonly pastedSnippets?: ObservableSnapshot<readonly PastedTextSnippet[]>
+  /**
+   * Append one collapsed long plain-text paste to the active draft.
+   * @param text - pasted plain text.
+   * @returns whether the snippet was accepted.
+   */
+  addPastedSnippet?(text: string): boolean
+  /**
+   * Replace the text of one collapsed pasted snippet by id; blank text removes it.
+   * @param id - target snippet identity.
+   * @param text - updated plain text.
+   * @returns whether the snippet list changed.
+   */
+  updatePastedSnippet?(id: string, text: string): boolean
+  /**
+   * Remove one collapsed pasted snippet by id.
+   * @param id - target snippet identity.
+   * @returns whether a snippet was removed.
+   */
+  removePastedSnippet?(id: string): boolean
 }
 
 /** Half-open [start, end) range/selection in detect-projection coordinates. */

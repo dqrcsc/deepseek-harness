@@ -40,6 +40,11 @@ import {
   type GhostEnterOutcome,
   type GhostSuggestionSnapshot,
 } from './input-suggestion.ts'
+import {
+  composePastedSnippetsText,
+  createPastedTextSnippet,
+  type PastedTextSnippet,
+} from './pasted-snippets.ts'
 
 /** Popup face the shell needs (dismissal only; typed structurally to avoid a value import). */
 export interface PopupDismissFace {
@@ -278,6 +283,10 @@ export class SessionInputShell implements SessionInput {
   readonly ghostSuggestion: ObservableSnapshot<GhostSuggestionSnapshot>
   private readonly suggestionController: SessionInputSuggestionController
   private acceptingSuggestion = false
+  private readonly pastedSnippetsStore = createSnapshotStore<readonly PastedTextSnippet[]>([])
+  private pastedSnippetSeq = 0
+  /** Reactive collapsed long-paste snippets attached to this Session's active draft. */
+  readonly pastedSnippets: ObservableSnapshot<readonly PastedTextSnippet[]> = this.pastedSnippetsStore
 
   constructor(private readonly deps: SessionInputDeps) {
     this.draftEditor = new DraftEditorRuntime({
@@ -534,18 +543,68 @@ export class SessionInputShell implements SessionInput {
   }
 
   /**
+   * Append one collapsed long plain-text paste to the active draft unless disposed, frozen, or blank.
+   * @param text - pasted plain text.
+   * @returns whether the snippet was accepted.
+   */
+  addPastedSnippet(text: string): boolean {
+    if (this.disposed || frozen(this.snapshot.phase) || text.trim() === '') return false
+    this.pastedSnippetSeq += 1
+    const snippet = createPastedTextSnippet(text, `paste-${String(this.pastedSnippetSeq)}`)
+    this.pastedSnippetsStore.set([...this.pastedSnippetsStore.getSnapshot(), snippet])
+    this.suggestionController.noteUserEdit()
+    return true
+  }
+
+  /**
+   * Replace the text of one collapsed pasted snippet by id; blank text removes the snippet.
+   * @param id - target snippet identity.
+   * @param text - updated plain text.
+   * @returns whether the snippet list changed.
+   */
+  updatePastedSnippet(id: string, text: string): boolean {
+    if (this.disposed || frozen(this.snapshot.phase)) return false
+    if (text.trim() === '') return this.removePastedSnippet(id)
+    const current = this.pastedSnippetsStore.getSnapshot()
+    const index = current.findIndex(item => item.id === id)
+    if (index < 0) return false
+    const next = [...current]
+    next[index] = createPastedTextSnippet(text, id)
+    this.pastedSnippetsStore.set(next)
+    return true
+  }
+
+  /**
+   * Remove one collapsed pasted snippet by id unless disposed or frozen.
+   * @param id - target snippet identity.
+   * @returns whether a snippet was removed.
+   */
+  removePastedSnippet(id: string): boolean {
+    if (this.disposed || frozen(this.snapshot.phase)) return false
+    const current = this.pastedSnippetsStore.getSnapshot()
+    const next = current.filter(item => item.id !== id)
+    if (next.length === current.length) return false
+    this.pastedSnippetsStore.set(next)
+    return true
+  }
+
+  /**
    * Enter adjudication + submit transaction + default sink with the draft, its
-   * reference chips, and its attachments as the user sent them. Effects fan
-   * out from the machine; this method only feeds the event. Lock entry
-   * (adjudicating/submitting/sending) force-closes the transient layers: the
-   * popup dismisses and the menu tracks frozen.
+   * reference chips, its attachments, and its collapsed long-paste snippets as
+   * the user sent them. Effects fan out from the machine; this method only feeds
+   * the event. Lock entry (adjudicating/submitting/sending) force-closes the
+   * transient layers: the popup dismisses and the menu tracks frozen.
    * @param allowEmpty - explicitly admit empty continuation input through the default sink.
    */
   submit(mode: InputSubmitMode = 'queue', source?: 'click' | 'enter', allowEmpty = false): void {
     if (this.disposed) return
     const timestamp = Date.now()
+    const pastedSnippets = this.pastedSnippetsStore.getSnapshot()
     let state: MessageSubmissionState | undefined
-    if (this.snapshot.phase === 'plain' && (this.snapshot.draft.trim() !== '' || this.attachmentIds.length > 0)) {
+    if (
+      this.snapshot.phase === 'plain'
+      && (this.snapshot.draft.trim() !== '' || this.attachmentIds.length > 0 || pastedSnippets.length > 0)
+    ) {
       try { state = this.deps.submissionState?.() } catch (_error) { /* Optional Session observations cannot interrupt submission. */ }
     }
     const submission: MessageSubmission = Object.freeze({
@@ -568,6 +627,7 @@ export class SessionInputShell implements SessionInput {
       occurrences: [...this.projection.occurrences],
       quotes: [...this.projection.quotes],
       attachmentIds: [...this.attachmentIds],
+      ...pastedSnippets.length > 0 ? { pastedSnippets: [...pastedSnippets] } : {},
       submission,
     })
     if (frozen(this.snapshot.phase)) {
@@ -855,6 +915,7 @@ export class SessionInputShell implements SessionInput {
     return state.phase === 'plain'
       && this.projection.clipboardText === ''
       && this.attachmentIds.length === 0
+      && this.pastedSnippetsStore.getSnapshot().length === 0
   }
 
   /**
@@ -997,11 +1058,14 @@ export class SessionInputShell implements SessionInput {
     })
     const send = (text: string): void => {
       if (this.dead(attempt)) return
-      if (text === '' && draft !== '' && attachmentIds.length === 0) {
+      const fullText = attempt.pastedSnippets !== undefined && attempt.pastedSnippets.length > 0
+        ? composePastedSnippetsText(attempt.pastedSnippets, text)
+        : text
+      if (fullText === '' && draft !== '' && attachmentIds.length === 0) {
         this.settleSink(attempt, Promise.resolve({ kind: 'success' }))
         return
       }
-      this.settleSink(attempt, this.deps.defaultSink(text, attachmentIds, mode, attempt.signal, () => { this.acceptSink(attempt) }))
+      this.settleSink(attempt, this.deps.defaultSink(fullText, attachmentIds, mode, attempt.signal, () => { this.acceptSink(attempt) }))
     }
     if (!(prompt instanceof Promise)) { send(prompt); return }
     void prompt.then(send, (error: unknown) => { this.failSink(attempt, error) })
@@ -1034,10 +1098,25 @@ export class SessionInputShell implements SessionInput {
     this.applySinkOutcome(attempt, { kind: 'success' })
   }
 
+  private releasePastedSnippets(sent: readonly PastedTextSnippet[] | undefined): void {
+    if (sent === undefined || sent.length === 0) return
+    const sentIds = new Set(sent.map(item => item.id))
+    const current = this.pastedSnippetsStore.getSnapshot()
+    const remaining = current.filter(item => !sentIds.has(item.id))
+    if (remaining.length !== current.length) this.pastedSnippetsStore.set(remaining)
+  }
+
+  private recordedAttemptText(attempt: SubmitAttempt): string {
+    return attempt.pastedSnippets !== undefined && attempt.pastedSnippets.length > 0
+      ? composePastedSnippetsText(attempt.pastedSnippets, attempt.draftSnapshot)
+      : attempt.draftSnapshot
+  }
+
   private applySinkOutcome(attempt: SubmitAttempt, outcome: SubmitOutcome): void {
     const accepted = outcome.kind === 'success'
     if (accepted) {
-      this.deps.promptHistory?.record(attempt.draftSnapshot)
+      this.deps.promptHistory?.record(this.recordedAttemptText(attempt))
+      this.releasePastedSnippets(attempt.pastedSnippets)
     }
     if (accepted && attempt.attachmentIds.length > 0) {
       const sent = new Set(attempt.attachmentIds)
@@ -1094,7 +1173,8 @@ export class SessionInputShell implements SessionInput {
         (outcome) => {
           if (outcome === undefined || this.dead(attempt)) return
           if (outcome.kind === 'success') {
-            this.deps.promptHistory?.record(attempt.draftSnapshot)
+            this.deps.promptHistory?.record(this.recordedAttemptText(attempt))
+            this.releasePastedSnippets(attempt.pastedSnippets)
           }
           if (outcome.kind === 'success' && attachmentIds.length > 0) {
             const submitted = new Set(attachmentIds)

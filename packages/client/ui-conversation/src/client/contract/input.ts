@@ -14,6 +14,7 @@ import type { Branded } from '@deepseek-ai/dsh-brand'
 import type { QuoteSummary } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { ArbitrateKey, ArbitrateOutcome, DraftQuote, Occurrence, ReferenceInsert, TokenSpan } from './draft-editor.ts'
 import type { InputSubmitMode, MessageSubmission } from './composer-submission.ts'
+import type { PastedTextSnippet } from '../input/pasted-snippets.ts'
 
 /** Attachment payload passed to a claimed command submission. */
 export type SubmitAttachment =
@@ -357,6 +358,8 @@ export interface SubmitAttempt {
   readonly quotes: readonly DraftQuote[]
   /** Attachments of the sent draft, captured with it, in order. */
   readonly attachmentIds: readonly DraftAttachmentId[]
+  /** Collapsed long-paste snippets captured with the sent draft, in paste order. */
+  readonly pastedSnippets?: readonly PastedTextSnippet[]
   /** Default-message delivery intent retained while slash adjudication is pending. */
   readonly mode: InputSubmitMode
   /** Original message occurrence, retained across command arbitration. */
@@ -383,6 +386,7 @@ export type InputEvent =
     readonly occurrences: readonly Occurrence[]
     readonly quotes: readonly DraftQuote[]
     readonly attachmentIds: readonly DraftAttachmentId[]
+    readonly pastedSnippets?: readonly PastedTextSnippet[]
     readonly submission?: MessageSubmission
   }
   | { readonly type: 'adjudicated'; readonly attempt: SubmitAttempt; readonly outcome: PickOutcome }
