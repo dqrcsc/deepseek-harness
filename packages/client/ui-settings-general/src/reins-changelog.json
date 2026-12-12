@@ -2,6 +2,72 @@
   "schemaVersion": 1,
   "releases": [
     {
+      "version": "v1.3.2",
+      "date": "2026-12-12",
+      "title": {
+        "zh": "每日 Token 用量看板与账本可靠性升级",
+        "en": "Daily token usage dashboard and ledger reliability upgrade"
+      },
+      "summary": {
+        "zh": "左侧栏新增宽屏每日 Token 用量看板，支持按本地自然日查看 7/14/30/90 天堆叠趋势、缓存命中率与模型分布，并修复用量持久化竞态与时区切天问题。",
+        "en": "Adds a full-width Token Usage panel in the sidebar with 7/14/30/90-day local-date stacked charts, cache hit rates, and model breakdowns, while hardening usage ledger persistence."
+      },
+      "highlights": [
+        {
+          "id": "v1.3.2-daily-usage-dashboard",
+          "kind": "feature",
+          "title": {
+            "zh": "左侧栏独立宽屏「Token 用量」看板",
+            "en": "Full-width Token Usage dashboard in the left sidebar"
+          },
+          "description": {
+            "zh": "直观查看今日消耗与近 7 日均值对比、每日堆叠柱状图（未缓存输入 / 缓存命中 / 缓存写入 / 输出）、点击单日下钻各模型明细、主对话与后台辅助占比，以及一键导出 CSV/JSON。",
+            "en": "Track today's usage against your 7-day average, explore stacked daily bars across uncached input, cache hits, cache writes, and output, inspect per-day model details, and export CSV or JSON."
+          },
+          "action": {
+            "kind": "open-usage",
+            "label": {
+              "zh": "查看每日用量",
+              "en": "Open Token Usage"
+            }
+          }
+        },
+        {
+          "id": "v1.3.2-ledger-accuracy-and-backfill",
+          "kind": "fix",
+          "title": {
+            "zh": "升级小时桶本地时区账本、全量采集与历史会话冷启动回填",
+            "en": "Hourly local-timezone ledger, full LLM tracking, and historical backfill"
+          },
+          "description": {
+            "zh": "修复重启后先聊天覆盖历史用量账本的竞态问题；改按本地自然日准确切天，全量覆盖主对话、子代理与后台辅助任务，并自动回填升级前的历史会话（自动跳过分支继承前缀不翻倍）。",
+            "en": "Fixes a startup race that could overwrite prior usage history, switches to local-date aggregation across main, subagent, and auxiliary model calls, and backfills pre-upgrade sessions without double-counting forked branches."
+          },
+          "action": { "kind": "none" }
+        },
+        {
+          "id": "v1.3.2-models-usage-alignment",
+          "kind": "improvement",
+          "title": {
+            "zh": "模型设置页用量口径对齐并支持一键直达看板",
+            "en": "Unified total-token accounting in Model Settings with quick jump"
+          },
+          "description": {
+            "zh": "「设置 → 模型」底部汇总表统一按包含缓存读写的真实总 Token 排序并展示缓存命中率，附带「查看每日用量」直达入口。",
+            "en": "Model Settings now ranks routes by true total tokens including prompt cache hits, displays cache hit rates, and links directly to the daily Token Usage panel."
+          },
+          "action": {
+            "kind": "open-settings",
+            "sectionId": "models",
+            "label": {
+              "zh": "打开模型设置",
+              "en": "Open Model Settings"
+            }
+          }
+        }
+      ]
+    },
+    {
       "version": "v1.3.1",
       "date": "2026-12-11",
       "title": {

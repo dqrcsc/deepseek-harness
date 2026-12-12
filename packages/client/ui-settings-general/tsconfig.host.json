@@ -9,6 +9,7 @@
     "src/index.ts",
     "src/reins-update-host.ts",
     "src/changelog.ts",
+    "src/usage.ts",
     "src/types.ts"
   ],
   "references": [

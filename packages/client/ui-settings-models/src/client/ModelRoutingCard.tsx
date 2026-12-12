@@ -29,6 +29,10 @@ interface ClientUsageRow {
   readonly inputTokens: number
   readonly outputTokens: number
   readonly cacheReadTokens: number
+  readonly cacheWriteTokens?: number
+  readonly totalInputTokens?: number
+  readonly totalTokens?: number
+  readonly cacheHitRate?: number | null
   readonly failovers: number
 }
 
@@ -58,6 +62,8 @@ export interface ModelRoutingCardInjected {
     | { readonly ok: true; readonly value: { readonly groups: readonly ModelProviderGroup[] } }
     | { readonly ok: false }
   >
+  /** Optional callback closing Settings and opening the full-width daily Token Usage panel. */
+  onOpenUsage?: () => void
   /** Localized Models settings dictionary lookup. */
   t: (key: keyof typeof en, params?: Record<string, string>) => string
 }
@@ -95,12 +101,29 @@ function formatCompactTokens(value: number): string {
   return String(value)
 }
 
+function rowTotalInputTokens(row: ClientUsageRow): number {
+  return row.totalInputTokens ?? (row.inputTokens + row.cacheReadTokens + (row.cacheWriteTokens ?? 0))
+}
+
+function rowTotalTokens(row: ClientUsageRow): number {
+  return row.totalTokens ?? (rowTotalInputTokens(row) + row.outputTokens)
+}
+
+function formatCacheHitPercent(row: ClientUsageRow): string | null {
+  const totalInput = rowTotalInputTokens(row)
+  const ratio = row.cacheHitRate !== undefined
+    ? row.cacheHitRate
+    : (totalInput > 0 ? Math.min(1, row.cacheReadTokens / totalInput) : null)
+  if (ratio === null || !Number.isFinite(ratio)) return null
+  return `${String(Math.round(Math.max(0, Math.min(1, ratio)) * 100))}%`
+}
+
 /**
  * Render the Models settings footer card for Plan Mode routing, failover chain, and usage summary.
  * @param props - composed slot props.
  * @returns the routing card, or `null` when the host does not expose `/api/models.routing`.
  */
-export function ModelRoutingCard({ fetchCatalog, t }: ModelRoutingCardProps) {
+export function ModelRoutingCard({ fetchCatalog, onOpenUsage, t }: ModelRoutingCardProps) {
   const [unavailable, setUnavailable] = useState(false)
   const [config, setConfig] = useState<ClientRoutingSettings | null>(null)
   const [cooldownCount, setCooldownCount] = useState(0)
@@ -404,21 +427,33 @@ export function ModelRoutingCard({ fetchCatalog, t }: ModelRoutingCardProps) {
       <div className={css.section}>
         <div className={css.usageHeader}>
           <span className={css.label}>{t('routing.usage.title')}</span>
-          <div className={css.windowTabs}>
-            <button
-              type="button"
-              className={usageWindow === 7 ? `${css.windowTab} ${css.windowTabActive}` : css.windowTab}
-              onClick={() => { setUsageWindow(7) }}
-            >
-              {t('routing.usage.days7')}
-            </button>
-            <button
-              type="button"
-              className={usageWindow === 30 ? `${css.windowTab} ${css.windowTabActive}` : css.windowTab}
-              onClick={() => { setUsageWindow(30) }}
-            >
-              {t('routing.usage.days30')}
-            </button>
+          <div className={css.usageHeaderActions}>
+            <div className={css.windowTabs}>
+              <button
+                type="button"
+                className={usageWindow === 7 ? `${css.windowTab} ${css.windowTabActive}` : css.windowTab}
+                onClick={() => { setUsageWindow(7) }}
+              >
+                {t('routing.usage.days7')}
+              </button>
+              <button
+                type="button"
+                className={usageWindow === 30 ? `${css.windowTab} ${css.windowTabActive}` : css.windowTab}
+                onClick={() => { setUsageWindow(30) }}
+              >
+                {t('routing.usage.days30')}
+              </button>
+            </div>
+            {onOpenUsage !== undefined && (
+              <button
+                type="button"
+                className={css.windowTab}
+                data-model-routing-open-usage=""
+                onClick={onOpenUsage}
+              >
+                {t('routing.usage.openDashboard')}
+              </button>
+            )}
           </div>
         </div>
 
@@ -431,23 +466,31 @@ export function ModelRoutingCard({ fetchCatalog, t }: ModelRoutingCardProps) {
                 <tr>
                   <th>{t('routing.usage.model')}</th>
                   <th className={css.numCell}>{t('routing.usage.requests')}</th>
+                  <th className={css.numCell}>{t('routing.usage.total')}</th>
                   <th className={css.numCell}>{t('routing.usage.tokens')}</th>
                   <th className={css.numCell}>{t('routing.usage.cache')}</th>
                   <th className={css.numCell}>{t('routing.usage.failovers')}</th>
                 </tr>
               </thead>
               <tbody>
-                {usageRows.map(row => (
-                  <tr key={`${row.provider}:${row.model}`}>
-                    <td>{`${row.provider} / ${row.model}`}</td>
-                    <td className={css.numCell}>{row.requests}</td>
-                    <td className={css.numCell}>
-                      {`${formatCompactTokens(row.inputTokens)} / ${formatCompactTokens(row.outputTokens)}`}
-                    </td>
-                    <td className={css.numCell}>{formatCompactTokens(row.cacheReadTokens)}</td>
-                    <td className={css.numCell}>{row.failovers}</td>
-                  </tr>
-                ))}
+                {usageRows.map((row) => {
+                  const hitPct = formatCacheHitPercent(row)
+                  return (
+                    <tr key={`${row.provider}:${row.model}`}>
+                      <td>{`${row.provider} / ${row.model}`}</td>
+                      <td className={css.numCell}>{row.requests}</td>
+                      <td className={css.numCell}>{formatCompactTokens(rowTotalTokens(row))}</td>
+                      <td className={css.numCell}>
+                        {`${formatCompactTokens(row.inputTokens)} / ${formatCompactTokens(row.outputTokens)}`}
+                      </td>
+                      <td className={css.numCell}>
+                        <span>{formatCompactTokens(row.cacheReadTokens)}</span>
+                        {hitPct !== null && <span className={css.subNum}>{` (${hitPct})`}</span>}
+                      </td>
+                      <td className={css.numCell}>{row.failovers}</td>
+                    </tr>
+                  )
+                })}
               </tbody>
             </table>
           </div>

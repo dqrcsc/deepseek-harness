@@ -12,6 +12,7 @@ import { dirname, join, resolve } from 'node:path'
 import { Context, Service } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import type { Agent, ModelSelection, RequestErrorAction } from '@deepseek-ai/dsh-agent'
+import type { GenerateOptions, StreamChunk, TokenUsage } from '@deepseek-ai/dsh-llm'
 import { appendPluginRecord, type Session } from '@deepseek-ai/dsh-session'
 
 /** Ignorable session plugin record logged whenever a request fails over to a backup model. */
@@ -76,41 +77,115 @@ export interface ActiveModelCooldown {
   readonly until: number
 }
 
+/** Disjoint token accounting totals shared across daily, model, and purpose summaries. */
+export interface UsageCounters {
+  /** Completed model requests counted in the bucket. */
+  readonly requests: number
+  /** Uncached input tokens (excludes cache read and cache write). */
+  readonly inputTokens: number
+  /** Output tokens (includes reasoning tokens when reported by the provider). */
+  readonly outputTokens: number
+  /** Prompt-cache read tokens. */
+  readonly cacheReadTokens: number
+  /** Prompt-cache write tokens. */
+  readonly cacheWriteTokens: number
+  /** Reasoning token subset reported inside output tokens; never added to totals twice. */
+  readonly reasoningTokens: number
+  /** Full prompt input tokens (`inputTokens + cacheReadTokens + cacheWriteTokens`). */
+  readonly totalInputTokens: number
+  /** Full call tokens (`totalInputTokens + outputTokens`). */
+  readonly totalTokens: number
+  /** Fraction of prompt served from cache (`cacheReadTokens / totalInputTokens`), or `null` when no input. */
+  readonly cacheHitRate: number | null
+  /** Number of failover switches away from the route(s) in this bucket. */
+  readonly failovers: number
+}
+
 /** Aggregated cross-session usage and failover counters for one `provider/model` pair. */
-export interface ModelUsageRow {
+export interface ModelUsageRow extends UsageCounters {
   /** Provider id. */
   readonly provider: string
   /** Model id. */
   readonly model: string
-  /** Completed assistant responses counted in the window. */
-  readonly requests: number
-  /** Total input tokens across counted responses. */
-  readonly inputTokens: number
-  /** Total output tokens across counted responses. */
-  readonly outputTokens: number
-  /** Total prompt-cache read tokens across counted responses. */
-  readonly cacheReadTokens: number
-  /** Total prompt-cache write tokens across counted responses. */
-  readonly cacheWriteTokens: number
-  /** Number of failover switches away from this route. */
-  readonly failovers: number
 }
 
 /** Aggregated cross-session usage summary over a trailing day window. */
 export interface ModelUsageSummary {
-  /** Trailing day window size (`7` or `30`). */
+  /** Trailing day window size (`1..90`). */
   readonly days: number
-  /** Per-model usage rows sorted by total tokens descending. */
+  /** Per-model usage rows sorted by `totalTokens` descending. */
   readonly rows: readonly ModelUsageRow[]
   /** Aggregate totals across all rows. */
-  readonly totals: {
-    readonly requests: number
-    readonly inputTokens: number
-    readonly outputTokens: number
-    readonly cacheReadTokens: number
-    readonly cacheWriteTokens: number
-    readonly failovers: number
+  readonly totals: UsageCounters
+}
+
+/** High-level scope filter for daily usage reports. */
+export type UsageScopeFilter = 'all' | 'conversation' | 'auxiliary'
+
+/** One local calendar day's usage totals and per-model breakdown. */
+export interface DailyUsagePoint extends UsageCounters {
+  /** Local calendar date (`YYYY-MM-DD`) under the requested timezone offset. */
+  readonly date: string
+  /** Per-model usage on this date, sorted by `totalTokens` descending. */
+  readonly models: readonly ModelUsageRow[]
+}
+
+/** Aggregated usage totals for one LLM call purpose. */
+export interface UsagePurposeRow extends UsageCounters {
+  /** Purpose identifier (`"conversation"` or an auxiliary purpose such as `"memory-extract"`). */
+  readonly purpose: string
+  /** High-level group classification. */
+  readonly group: 'conversation' | 'auxiliary'
+}
+
+/** Query parameters accepted by {@link ModelRoutingService.getDailyUsageReport}. */
+export interface DailyUsageQueryOptions {
+  /** Trailing window length in local calendar days (clamped to `1..90`, defaults to `30`). */
+  readonly days?: number
+  /** Timezone offset in minutes using `Date.prototype.getTimezoneOffset()` sign (defaults to host offset). */
+  readonly tzOffset?: number
+  /** Optional scope filter (`"all"`, `"conversation"`, or `"auxiliary"`). */
+  readonly scope?: UsageScopeFilter
+  /** Optional epoch timestamp override for deterministic tests. */
+  readonly now?: number
+}
+
+/** Full cross-session daily token usage report served by `/api/models.usageDaily`. */
+export interface DailyUsageReport {
+  /** Requested trailing local-day window (`1..90`). */
+  readonly days: number
+  /** Applied scope filter. */
+  readonly scope: UsageScopeFilter
+  /** Applied timezone offset in minutes (`Date.prototype.getTimezoneOffset()` sign). */
+  readonly tzOffset: number
+  /** Local calendar date string (`YYYY-MM-DD`) for today under `tzOffset`. */
+  readonly todayKey: string
+  /** One-time historical session backfill progress. */
+  readonly backfillStatus: 'idle' | 'running' | 'completed'
+  /** Today's totals and comparison against the preceding 7-day daily average. */
+  readonly today: UsageCounters & {
+    /** Relative change `(today.totalTokens - trailing7dAvgTokens) / trailing7dAvgTokens`, or `null` without baseline. */
+    readonly vs7dAvgRatio: number | null
+    /** Average daily total tokens across the preceding 7 local calendar days. */
+    readonly trailing7dAvgTokens: number
   }
+  /** Aggregated totals across the selected window. */
+  readonly totals: UsageCounters
+  /** Activity and streak metrics. */
+  readonly activity: {
+    /** Local days in the selected window with at least one request. */
+    readonly activeDays: number
+    /** Consecutive active local days ending on today (or yesterday when today has no activity yet). */
+    readonly currentStreakDays: number
+    /** Highest-token day in the selected window, or `null` when total tokens are zero. */
+    readonly peakDay: { readonly date: string; readonly totalTokens: number } | null
+  }
+  /** Continuous chronological daily series (`days` entries, oldest to newest). */
+  readonly series: readonly DailyUsagePoint[]
+  /** Per-model totals in the selected window, sorted by `totalTokens` descending. */
+  readonly byModel: readonly ModelUsageRow[]
+  /** Per-purpose totals in the selected window, sorted by `totalTokens` descending. */
+  readonly byPurpose: readonly UsagePurposeRow[]
 }
 
 /** Plugin configuration for {@link ModelRoutingService}. */
@@ -144,19 +219,46 @@ const MIN_COOLDOWN_MS = 5_000
 const MAX_COOLDOWN_MS = 3_600_000
 const MAX_ROLLUP_DAYS = 90
 const ROLLUP_FLUSH_DELAY_MS = 1_500
+const MS_PER_DAY = 86_400_000
+const MS_PER_MINUTE = 60_000
+const MIN_TZ_OFFSET_MINUTES = -840
+const MAX_TZ_OFFSET_MINUTES = 840
+const CONVERSATION_PURPOSE = 'conversation'
+const UTC_HOUR_KEY_RE = /^\d{4}-\d{2}-\d{2}T\d{2}$/u
+const UTC_DAY_KEY_RE = /^\d{4}-\d{2}-\d{2}$/u
 
-interface DailyUsageBucket {
+interface UsageBucket {
   requests: number
   inputTokens: number
   outputTokens: number
   cacheReadTokens: number
   cacheWriteTokens: number
+  reasoningTokens: number
   failovers: number
 }
 
-interface PersistedRollupFile {
-  readonly version: number
-  readonly days: Record<string, Record<string, DailyUsageBucket>>
+interface PersistedRollupFileV1 {
+  readonly version?: number
+  readonly days?: Record<string, Record<string, Partial<UsageBucket>>>
+}
+
+interface PersistedRollupFileV2 {
+  readonly version: 2
+  readonly ledgerStartedAt: number
+  readonly backfillCompleted: boolean
+  readonly backfilledSessionIds: readonly string[]
+  readonly hours: Record<string, Record<string, UsageBucket>>
+}
+
+interface SessionPersistenceHandleLike {
+  readonly inheritedEventCount: number
+  read(offset?: number, length?: number): Promise<{ readonly events: readonly unknown[] }>
+  close(): Promise<void>
+}
+
+interface SessionPersistenceLike {
+  list(): Promise<readonly { readonly header: { readonly id: string; readonly createdAt?: number } }[]>
+  open(id: string, access: 'read'): Promise<SessionPersistenceHandleLike>
 }
 
 interface PlanRouteTracker {
@@ -211,8 +313,109 @@ function parseRouteKey(key: string): ModelRouteRef | undefined {
   return { provider: key.slice(0, sep), model: key.slice(sep + 1) }
 }
 
-function utcDateKey(epochMs: number): string {
-  return new Date(epochMs).toISOString().slice(0, 10)
+function normalizePurpose(purpose: unknown): string {
+  if (typeof purpose !== 'string') return CONVERSATION_PURPOSE
+  const trimmed = purpose.trim()
+  return trimmed.length > 0 ? trimmed : CONVERSATION_PURPOSE
+}
+
+function purposeGroup(purpose: string): 'conversation' | 'auxiliary' {
+  return purpose === CONVERSATION_PURPOSE ? 'conversation' : 'auxiliary'
+}
+
+function matchesScope(purpose: string, scope: UsageScopeFilter): boolean {
+  if (scope === 'all') return true
+  return purposeGroup(purpose) === scope
+}
+
+function bucketKey(provider: string, model: string, purpose: string): string {
+  return `${provider}\0${model}\0${normalizePurpose(purpose)}`
+}
+
+function parseBucketKey(key: string): { readonly provider: string; readonly model: string; readonly purpose: string } | undefined {
+  const first = key.indexOf('\0')
+  if (first <= 0) return undefined
+  const second = key.indexOf('\0', first + 1)
+  if (second === -1) {
+    const model = key.slice(first + 1)
+    if (model.length === 0) return undefined
+    return { provider: key.slice(0, first), model, purpose: CONVERSATION_PURPOSE }
+  }
+  const model = key.slice(first + 1, second)
+  const purpose = key.slice(second + 1)
+  if (model.length === 0 || purpose.length === 0) return undefined
+  return { provider: key.slice(0, first), model, purpose }
+}
+
+function finiteNonNegative(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : 0
+}
+
+function emptyBucket(): UsageBucket {
+  return {
+    requests: 0,
+    inputTokens: 0,
+    outputTokens: 0,
+    cacheReadTokens: 0,
+    cacheWriteTokens: 0,
+    reasoningTokens: 0,
+    failovers: 0,
+  }
+}
+
+function addIntoBucket(target: UsageBucket, delta: Partial<UsageBucket>): void {
+  target.requests += finiteNonNegative(delta.requests)
+  target.inputTokens += finiteNonNegative(delta.inputTokens)
+  target.outputTokens += finiteNonNegative(delta.outputTokens)
+  target.cacheReadTokens += finiteNonNegative(delta.cacheReadTokens)
+  target.cacheWriteTokens += finiteNonNegative(delta.cacheWriteTokens)
+  target.reasoningTokens += finiteNonNegative(delta.reasoningTokens)
+  target.failovers += finiteNonNegative(delta.failovers)
+}
+
+function finalizeCounters(bucket: UsageBucket): UsageCounters {
+  const totalInputTokens = bucket.inputTokens + bucket.cacheReadTokens + bucket.cacheWriteTokens
+  const totalTokens = totalInputTokens + bucket.outputTokens
+  const cacheHitRate = totalInputTokens > 0 ? Math.min(1, bucket.cacheReadTokens / totalInputTokens) : null
+  return {
+    requests: bucket.requests,
+    inputTokens: bucket.inputTokens,
+    outputTokens: bucket.outputTokens,
+    cacheReadTokens: bucket.cacheReadTokens,
+    cacheWriteTokens: bucket.cacheWriteTokens,
+    reasoningTokens: bucket.reasoningTokens,
+    totalInputTokens,
+    totalTokens,
+    cacheHitRate,
+    failovers: bucket.failovers,
+  }
+}
+
+function utcHourKey(epochMs: number): string {
+  return new Date(epochMs).toISOString().slice(0, 13)
+}
+
+function hourKeyToEpochMs(hourKey: string): number {
+  return Date.parse(`${hourKey}:00:00.000Z`)
+}
+
+function clampTzOffset(raw: number | undefined): number {
+  if (raw === undefined || !Number.isFinite(raw)) return new Date().getTimezoneOffset()
+  return Math.max(MIN_TZ_OFFSET_MINUTES, Math.min(MAX_TZ_OFFSET_MINUTES, Math.trunc(raw)))
+}
+
+function normalizeScope(raw: unknown): UsageScopeFilter {
+  if (raw === 'conversation' || raw === 'auxiliary') return raw
+  return 'all'
+}
+
+function localDateKey(epochMs: number, tzOffsetMinutes: number): string {
+  return new Date(epochMs - tzOffsetMinutes * MS_PER_MINUTE).toISOString().slice(0, 10)
+}
+
+function shiftDateKey(dateKey: string, deltaDays: number): string {
+  const midnightMs = Date.parse(`${dateKey}T00:00:00.000Z`)
+  return new Date(midnightMs + deltaDays * MS_PER_DAY).toISOString().slice(0, 10)
 }
 
 function sanitizeRouteRef(raw: unknown): ModelRouteRef | undefined {
@@ -318,11 +521,16 @@ export class ModelRoutingService extends Service {
   private readonly rollupFile: string | undefined
   private settings: ModelRoutingSettings = { ...DEFAULT_MODEL_ROUTING_SETTINGS }
   private readonly cooldowns = new Map<string, ActiveModelCooldown>()
-  private readonly rollup = new Map<string, Map<string, DailyUsageBucket>>()
+  private readonly rollup = new Map<string, Map<string, UsageBucket>>()
   private readonly sessionsWithImages = new WeakSet<Session>()
   private readonly planTrackers = new WeakMap<Session, PlanRouteTracker>()
   private readonly sessionAgents = new WeakMap<Session, Agent>()
   private readonly stepTriedRoutes = new WeakMap<Session, { readonly stepKey: string; readonly tried: Set<string> }>()
+  private ledgerStartedAt: number = Date.now()
+  private backfillCompleted = false
+  private backfillStatus: 'idle' | 'running' | 'completed' = 'idle'
+  private readonly backfilledSessionIds = new Set<string>()
+  private backfillPromise: Promise<void> | undefined
   private loaded = false
   private loadPromise: Promise<void> | undefined
   private writeQueue: Promise<void> = Promise.resolve()
@@ -344,6 +552,9 @@ export class ModelRoutingService extends Service {
   }
 
   protected [Service.init](): void {
+    // Eagerly hydrate persisted settings and usage rollup before the first model call arrives.
+    void this.ensureLoaded()
+    this.ctx.on('llm/stream', (options, next) => this.observeLlmStream(options, next()))
     this.ctx.on('session/event', (session, event) => {
       this.observeSessionEvent(session, event)
     })
@@ -383,6 +594,17 @@ export class ModelRoutingService extends Service {
     }
   }
 
+  private mergeIntoRollup(hourKey: string, key: string, delta: Partial<UsageBucket>): void {
+    let hourMap = this.rollup.get(hourKey)
+    if (hourMap === undefined) {
+      hourMap = new Map()
+      this.rollup.set(hourKey, hourMap)
+    }
+    const bucket = hourMap.get(key) ?? emptyBucket()
+    addIntoBucket(bucket, delta)
+    hourMap.set(key, bucket)
+  }
+
   private async loadFromDisk(): Promise<void> {
     if (this.configFile !== undefined) {
       try {
@@ -398,27 +620,59 @@ export class ModelRoutingService extends Service {
     if (this.rollupFile !== undefined) {
       try {
         const text = await readFile(this.rollupFile, 'utf8')
-        const parsed = JSON.parse(text) as Partial<PersistedRollupFile>
-        if (parsed.days !== undefined && typeof parsed.days === 'object') {
-          for (const [day, routes] of Object.entries(parsed.days)) {
-            if (typeof routes !== 'object' || !/^\d{4}-\d{2}-\d{2}$/.test(day)) continue
-            const dayMap = new Map<string, DailyUsageBucket>()
-            for (const [key, bucket] of Object.entries(routes)) {
-              if (parseRouteKey(key) === undefined || typeof bucket !== 'object') continue
-              dayMap.set(key, {
-                requests: typeof bucket.requests === 'number' && Number.isFinite(bucket.requests) ? bucket.requests : 0,
-                inputTokens: typeof bucket.inputTokens === 'number' && Number.isFinite(bucket.inputTokens) ? bucket.inputTokens : 0,
-                outputTokens: typeof bucket.outputTokens === 'number' && Number.isFinite(bucket.outputTokens) ? bucket.outputTokens : 0,
-                cacheReadTokens: typeof bucket.cacheReadTokens === 'number' && Number.isFinite(bucket.cacheReadTokens)
-                  ? bucket.cacheReadTokens
-                  : 0,
-                cacheWriteTokens: typeof bucket.cacheWriteTokens === 'number' && Number.isFinite(bucket.cacheWriteTokens)
-                  ? bucket.cacheWriteTokens
-                  : 0,
-                failovers: typeof bucket.failovers === 'number' && Number.isFinite(bucket.failovers) ? bucket.failovers : 0,
-              })
+        const raw: unknown = JSON.parse(text)
+        if (raw !== null && typeof raw === 'object') {
+          const parsedV2 = raw as Partial<PersistedRollupFileV2>
+          if (parsedV2.version === 2 && parsedV2.hours !== undefined && typeof parsedV2.hours === 'object') {
+            if (typeof parsedV2.ledgerStartedAt === 'number' && Number.isFinite(parsedV2.ledgerStartedAt) && parsedV2.ledgerStartedAt > 0) {
+              this.ledgerStartedAt = Math.min(this.ledgerStartedAt, parsedV2.ledgerStartedAt)
             }
-            if (dayMap.size > 0) this.rollup.set(day, dayMap)
+            if (parsedV2.backfillCompleted === true) {
+              this.backfillCompleted = true
+              this.backfillStatus = 'completed'
+            }
+            if (Array.isArray(parsedV2.backfilledSessionIds)) {
+              for (const sessionId of parsedV2.backfilledSessionIds) {
+                if (typeof sessionId === 'string' && sessionId.length > 0) {
+                  this.backfilledSessionIds.add(sessionId)
+                }
+              }
+            }
+            for (const [hour, rawEntries] of Object.entries(parsedV2.hours as Record<string, unknown>)) {
+              if (!UTC_HOUR_KEY_RE.test(hour) || rawEntries === null || typeof rawEntries !== 'object' || Array.isArray(rawEntries)) continue
+              for (const [key, rawBucket] of Object.entries(rawEntries as Record<string, unknown>)) {
+                const parsedKey = parseBucketKey(key)
+                if (parsedKey === undefined || rawBucket === null || typeof rawBucket !== 'object' || Array.isArray(rawBucket)) continue
+                const normalizedKey = bucketKey(parsedKey.provider, parsedKey.model, parsedKey.purpose)
+                this.mergeIntoRollup(hour, normalizedKey, rawBucket)
+              }
+            }
+          } else {
+            const parsedV1 = raw as PersistedRollupFileV1
+            if (parsedV1.days !== undefined && typeof parsedV1.days === 'object') {
+              let earliestV1Day: string | undefined
+              let migrated = false
+              for (const [day, rawRoutes] of Object.entries(parsedV1.days as Record<string, unknown>)) {
+                if (!UTC_DAY_KEY_RE.test(day) || rawRoutes === null || typeof rawRoutes !== 'object' || Array.isArray(rawRoutes)) continue
+                if (earliestV1Day === undefined || day < earliestV1Day) earliestV1Day = day
+                const hourKey = `${day}T00`
+                for (const [key, rawBucket] of Object.entries(rawRoutes as Record<string, unknown>)) {
+                  const ref = parseRouteKey(key)
+                  if (ref === undefined || rawBucket === null || typeof rawBucket !== 'object' || Array.isArray(rawBucket)) continue
+                  this.mergeIntoRollup(hourKey, bucketKey(ref.provider, ref.model, CONVERSATION_PURPOSE), rawBucket)
+                  migrated = true
+                }
+              }
+              if (earliestV1Day !== undefined) {
+                const earliestMs = Date.parse(`${earliestV1Day}T00:00:00.000Z`)
+                if (Number.isFinite(earliestMs)) {
+                  this.ledgerStartedAt = Math.min(this.ledgerStartedAt, earliestMs)
+                }
+              }
+              if (migrated) {
+                this.scheduleRollupFlush()
+              }
+            }
           }
         }
       } catch (error: unknown) {
@@ -499,66 +753,284 @@ export class ModelRoutingService extends Service {
   }
 
   /**
+   * Perform one-time idempotent backfill of persisted pre-upgrade sessions into the 90-day hourly ledger.
+   * Skips fork-inherited prefixes (`seq < inheritedEventCount`) and events at or after `ledgerStartedAt`
+   * so historical backfill never double-counts forked sessions or live `llm/stream` traffic.
+   * @param now - optional epoch timestamp override for deterministic tests.
+   */
+  async ensureBackfilled(now: number = Date.now()): Promise<void> {
+    await this.ensureLoaded()
+    if (this.backfillCompleted || this.disposed) return
+    if (this.backfillPromise !== undefined) return this.backfillPromise
+
+    const persistence = getOptionalService(this.ctx, 'sessionPersistence') as SessionPersistenceLike | undefined
+    if (persistence === undefined || typeof persistence.list !== 'function' || typeof persistence.open !== 'function') {
+      return
+    }
+
+    this.backfillStatus = 'running'
+    this.backfillPromise = (async () => {
+      const minTime = now - MAX_ROLLUP_DAYS * MS_PER_DAY
+      const maxTime = this.ledgerStartedAt
+      let snapshots: readonly { readonly header: { readonly id: string; readonly createdAt?: number } }[]
+      try {
+        snapshots = await persistence.list()
+      } catch (error: unknown) {
+        // Unreadable persistence directory leaves backfill retryable without failing usage queries.
+        void error
+        this.backfillStatus = 'idle'
+        return
+      }
+
+      let importedAny = false
+      for (const snapshot of snapshots) {
+        if (this.disposed) return
+        const sessionId = snapshot.header.id
+        if (this.backfilledSessionIds.has(sessionId)) continue
+
+        let handle: SessionPersistenceHandleLike | undefined
+        try {
+          handle = await persistence.open(sessionId, 'read')
+          const startOffset = Math.max(0, finiteNonNegative(handle.inheritedEventCount))
+          const { events } = await handle.read(startOffset)
+          for (const rawEvent of events) {
+            if (rawEvent === null || typeof rawEvent !== 'object') continue
+            const ev = rawEvent as {
+              readonly type?: unknown
+              readonly time?: unknown
+              readonly data?: {
+                readonly message?: { readonly source?: { readonly provider?: unknown; readonly model?: unknown } }
+                readonly usage?: unknown
+              }
+            }
+            if (ev.type !== 'assistant/message') continue
+            if (typeof ev.time !== 'number' || !Number.isFinite(ev.time)) continue
+            if (ev.time < minTime || ev.time >= maxTime) continue
+            const provider = ev.data?.message?.source?.provider
+            const model = ev.data?.message?.source?.model
+            const rawUsage = ev.data?.usage
+            if (typeof provider !== 'string' || typeof model !== 'string' || provider.length === 0 || model.length === 0) {
+              continue
+            }
+            if (rawUsage === undefined || rawUsage === null || typeof rawUsage !== 'object' || Array.isArray(rawUsage)) continue
+            const usage = rawUsage as Partial<TokenUsage>
+            this.recordUsage(provider, model, CONVERSATION_PURPOSE, {
+              requests: 1,
+              inputTokens: finiteNonNegative(usage.inputTokens),
+              outputTokens: finiteNonNegative(usage.outputTokens),
+              cacheReadTokens: finiteNonNegative(usage.cacheReadTokens),
+              cacheWriteTokens: finiteNonNegative(usage.cacheWriteTokens),
+              reasoningTokens: finiteNonNegative(usage.reasoningTokens),
+            }, ev.time, false)
+            importedAny = true
+          }
+          this.backfilledSessionIds.add(sessionId)
+        } catch (error: unknown) {
+          // One unreadable or concurrently deleted session never blocks remaining backfill entries.
+          void error
+        } finally {
+          if (handle !== undefined) {
+            await handle.close().catch((closeError: unknown) => {
+              // Handle close error during backfill is non-fatal.
+              void closeError
+            })
+          }
+        }
+      }
+
+      this.backfillCompleted = true
+      this.backfillStatus = 'completed'
+      if (importedAny || this.backfilledSessionIds.size > 0 || this.rollupFile !== undefined) {
+        this.pruneOldRollupHours(now)
+        this.scheduleRollupFlush()
+      }
+    })()
+
+    try {
+      await this.backfillPromise
+    } finally {
+      this.backfillPromise = undefined
+    }
+  }
+
+  /**
    * Aggregate cross-session usage and failover metrics over the trailing `days` window.
    * @param days - trailing window length (clamped to `1..90`, defaults to `7`).
    * @param now - optional epoch timestamp override.
-   * @returns per-model rows and totals.
+   * @returns per-model rows and totals using canonical disjoint token accounting.
    */
   async getUsageSummary(days: number = 7, now: number = Date.now()): Promise<ModelUsageSummary> {
-    await this.ensureLoaded()
-    const windowDays = Math.min(MAX_ROLLUP_DAYS, Math.max(1, Math.floor(days)))
-    const cutoff = utcDateKey(now - (windowDays - 1) * 86_400_000)
-    const aggregated = new Map<string, DailyUsageBucket>()
+    const report = await this.getDailyUsageReport({ days, scope: 'all', now })
+    return {
+      days: report.days,
+      rows: report.byModel,
+      totals: report.totals,
+    }
+  }
 
-    for (const [day, routes] of this.rollup.entries()) {
-      if (day < cutoff) continue
-      for (const [key, bucket] of routes.entries()) {
-        const acc = aggregated.get(key) ?? {
-          requests: 0,
-          inputTokens: 0,
-          outputTokens: 0,
-          cacheReadTokens: 0,
-          cacheWriteTokens: 0,
-          failovers: 0,
+  /**
+   * Build a local-timezone daily token usage report over the trailing `days` window.
+   * @param options - window length, timezone offset, scope filter, and optional clock override.
+   * @returns continuous daily series, today KPIs, activity streak, and per-model/per-purpose breakdowns.
+   */
+  async getDailyUsageReport(options: DailyUsageQueryOptions = {}): Promise<DailyUsageReport> {
+    const now = options.now ?? Date.now()
+    await this.ensureBackfilled(now)
+
+    const windowDays = Math.min(MAX_ROLLUP_DAYS, Math.max(1, Math.floor(options.days ?? 30)))
+    const tzOffset = clampTzOffset(options.tzOffset)
+    const scope = normalizeScope(options.scope)
+    const todayKey = localDateKey(now, tzOffset)
+    const startKey = shiftDateKey(todayKey, -(windowDays - 1))
+    const prev7StartKey = shiftDateKey(todayKey, -7)
+    const yesterdayKey = shiftDateKey(todayKey, -1)
+
+    const dayTotals = new Map<string, UsageBucket>()
+    const dayModels = new Map<string, Map<string, UsageBucket>>()
+    const windowModels = new Map<string, UsageBucket>()
+    const windowPurposes = new Map<string, UsageBucket>()
+    const windowTotals = emptyBucket()
+    const activeLocalDays = new Set<string>()
+    let prev7dTotalTokens = 0
+
+    for (const [hourKey, entries] of this.rollup.entries()) {
+      const hourEpoch = hourKeyToEpochMs(hourKey)
+      if (!Number.isFinite(hourEpoch)) continue
+      const dateKey = localDateKey(hourEpoch, tzOffset)
+      for (const [rawKey, bucket] of entries.entries()) {
+        const parsed = parseBucketKey(rawKey)
+        if (parsed === undefined || !matchesScope(parsed.purpose, scope)) continue
+
+        if (bucket.requests > 0) {
+          activeLocalDays.add(dateKey)
         }
-        acc.requests += bucket.requests
-        acc.inputTokens += bucket.inputTokens
-        acc.outputTokens += bucket.outputTokens
-        acc.cacheReadTokens += bucket.cacheReadTokens
-        acc.cacheWriteTokens += bucket.cacheWriteTokens
-        acc.failovers += bucket.failovers
-        aggregated.set(key, acc)
+
+        if (dateKey >= prev7StartKey && dateKey <= yesterdayKey) {
+          prev7dTotalTokens += bucket.inputTokens + bucket.cacheReadTokens + bucket.cacheWriteTokens + bucket.outputTokens
+        }
+
+        if (dateKey < startKey || dateKey > todayKey) continue
+
+        let dayAcc = dayTotals.get(dateKey)
+        if (dayAcc === undefined) {
+          dayAcc = emptyBucket()
+          dayTotals.set(dateKey, dayAcc)
+        }
+        addIntoBucket(dayAcc, bucket)
+
+        const modelKey = routeKey(parsed.provider, parsed.model)
+        let modelsForDay = dayModels.get(dateKey)
+        if (modelsForDay === undefined) {
+          modelsForDay = new Map()
+          dayModels.set(dateKey, modelsForDay)
+        }
+        let dayModelAcc = modelsForDay.get(modelKey)
+        if (dayModelAcc === undefined) {
+          dayModelAcc = emptyBucket()
+          modelsForDay.set(modelKey, dayModelAcc)
+        }
+        addIntoBucket(dayModelAcc, bucket)
+
+        let winModelAcc = windowModels.get(modelKey)
+        if (winModelAcc === undefined) {
+          winModelAcc = emptyBucket()
+          windowModels.set(modelKey, winModelAcc)
+        }
+        addIntoBucket(winModelAcc, bucket)
+
+        let winPurposeAcc = windowPurposes.get(parsed.purpose)
+        if (winPurposeAcc === undefined) {
+          winPurposeAcc = emptyBucket()
+          windowPurposes.set(parsed.purpose, winPurposeAcc)
+        }
+        addIntoBucket(winPurposeAcc, bucket)
+
+        addIntoBucket(windowTotals, bucket)
       }
     }
 
-    const rows: ModelUsageRow[] = []
-    const totals = {
-      requests: 0,
-      inputTokens: 0,
-      outputTokens: 0,
-      cacheReadTokens: 0,
-      cacheWriteTokens: 0,
-      failovers: 0,
+    const toSortedModelRows = (map: ReadonlyMap<string, UsageBucket> | undefined): ModelUsageRow[] => {
+      if (map === undefined) return []
+      const rows: ModelUsageRow[] = []
+      for (const [key, bucket] of map.entries()) {
+        const ref = parseRouteKey(key)
+        if (ref === undefined) continue
+        rows.push({
+          provider: ref.provider,
+          model: ref.model,
+          ...finalizeCounters(bucket),
+        })
+      }
+      rows.sort((a, b) => b.totalTokens - a.totalTokens || b.requests - a.requests || a.model.localeCompare(b.model))
+      return rows
     }
 
-    for (const [key, bucket] of aggregated.entries()) {
-      const ref = parseRouteKey(key)
-      if (ref === undefined) continue
-      rows.push({
-        provider: ref.provider,
-        model: ref.model,
-        ...bucket,
+    const series: DailyUsagePoint[] = []
+    let activeDays = 0
+    let peakDay: { readonly date: string; readonly totalTokens: number } | null = null
+
+    for (let offset = -(windowDays - 1); offset <= 0; offset += 1) {
+      const date = shiftDateKey(todayKey, offset)
+      const bucket = dayTotals.get(date) ?? emptyBucket()
+      const counters = finalizeCounters(bucket)
+      if (counters.requests > 0) activeDays += 1
+      if (counters.totalTokens > 0 && (peakDay === null || counters.totalTokens > peakDay.totalTokens)) {
+        peakDay = { date, totalTokens: counters.totalTokens }
+      }
+      series.push({
+        date,
+        ...counters,
+        models: toSortedModelRows(dayModels.get(date)),
       })
-      totals.requests += bucket.requests
-      totals.inputTokens += bucket.inputTokens
-      totals.outputTokens += bucket.outputTokens
-      totals.cacheReadTokens += bucket.cacheReadTokens
-      totals.cacheWriteTokens += bucket.cacheWriteTokens
-      totals.failovers += bucket.failovers
     }
 
-    rows.sort((a, b) => (b.inputTokens + b.outputTokens) - (a.inputTokens + a.outputTokens))
-    return { days: windowDays, rows, totals }
+    const byModel = toSortedModelRows(windowModels)
+    const byPurpose: UsagePurposeRow[] = []
+    for (const [purpose, bucket] of windowPurposes.entries()) {
+      byPurpose.push({
+        purpose,
+        group: purposeGroup(purpose),
+        ...finalizeCounters(bucket),
+      })
+    }
+    byPurpose.sort((a, b) => b.totalTokens - a.totalTokens || b.requests - a.requests || a.purpose.localeCompare(b.purpose))
+
+    let currentStreakDays = 0
+    let cursor = activeLocalDays.has(todayKey)
+      ? todayKey
+      : (activeLocalDays.has(yesterdayKey) ? yesterdayKey : undefined)
+    while (cursor !== undefined && activeLocalDays.has(cursor) && currentStreakDays < MAX_ROLLUP_DAYS) {
+      currentStreakDays += 1
+      cursor = shiftDateKey(cursor, -1)
+    }
+
+    const todayCounters = finalizeCounters(dayTotals.get(todayKey) ?? emptyBucket())
+    const trailing7dAvgTokens = Math.round(prev7dTotalTokens / 7)
+    const vs7dAvgRatio = trailing7dAvgTokens > 0
+      ? (todayCounters.totalTokens - trailing7dAvgTokens) / trailing7dAvgTokens
+      : null
+
+    return {
+      days: windowDays,
+      scope,
+      tzOffset,
+      todayKey,
+      backfillStatus: this.backfillStatus,
+      today: {
+        ...todayCounters,
+        vs7dAvgRatio,
+        trailing7dAvgTokens,
+      },
+      totals: finalizeCounters(windowTotals),
+      activity: {
+        activeDays,
+        currentStreakDays,
+        peakDay,
+      },
+      series,
+      byModel,
+      byPurpose,
+    }
   }
 
   /**
@@ -635,43 +1107,69 @@ export class ModelRoutingService extends Service {
     return llm.listProviders().some(item => item.id === provider)
   }
 
+  private async * observeLlmStream(
+    options: GenerateOptions,
+    source: AsyncIterable<StreamChunk>,
+  ): AsyncIterable<StreamChunk> {
+    let lastUsage: TokenUsage | undefined
+    let terminalError = false
+    try {
+      for await (const chunk of source) {
+        if (chunk.type === 'usage') {
+          lastUsage = chunk.usage
+        } else if (chunk.type === 'finish' && chunk.reason.kind === 'error') {
+          terminalError = true
+        }
+        yield chunk
+      }
+    } finally {
+      if (lastUsage !== undefined && options.provider.length > 0 && options.model.length > 0) {
+        const inputTokens = finiteNonNegative(lastUsage.inputTokens)
+        const outputTokens = finiteNonNegative(lastUsage.outputTokens)
+        const cacheReadTokens = finiteNonNegative(lastUsage.cacheReadTokens)
+        const cacheWriteTokens = finiteNonNegative(lastUsage.cacheWriteTokens)
+        const reasoningTokens = finiteNonNegative(lastUsage.reasoningTokens)
+        const hasTokens = inputTokens + outputTokens + cacheReadTokens + cacheWriteTokens > 0
+        if (!terminalError || hasTokens) {
+          this.recordUsage(
+            options.provider,
+            options.model,
+            normalizePurpose(options.purpose),
+            {
+              requests: 1,
+              inputTokens,
+              outputTokens,
+              cacheReadTokens,
+              cacheWriteTokens,
+              reasoningTokens,
+            },
+            Date.now(),
+          )
+        }
+      }
+    }
+  }
+
   private recordUsage(
     provider: string,
     model: string,
-    delta: Partial<DailyUsageBucket>,
+    purpose: string,
+    delta: Partial<UsageBucket>,
     epochMs = Date.now(),
+    scheduleFlush = true,
   ): void {
-    const day = utcDateKey(epochMs)
-    let dayMap = this.rollup.get(day)
-    if (dayMap === undefined) {
-      dayMap = new Map()
-      this.rollup.set(day, dayMap)
+    const hour = utcHourKey(epochMs)
+    this.mergeIntoRollup(hour, bucketKey(provider, model, purpose), delta)
+    if (scheduleFlush) {
+      this.pruneOldRollupHours(epochMs)
+      this.scheduleRollupFlush()
     }
-    const key = routeKey(provider, model)
-    const bucket = dayMap.get(key) ?? {
-      requests: 0,
-      inputTokens: 0,
-      outputTokens: 0,
-      cacheReadTokens: 0,
-      cacheWriteTokens: 0,
-      failovers: 0,
-    }
-    bucket.requests += delta.requests ?? 0
-    bucket.inputTokens += delta.inputTokens ?? 0
-    bucket.outputTokens += delta.outputTokens ?? 0
-    bucket.cacheReadTokens += delta.cacheReadTokens ?? 0
-    bucket.cacheWriteTokens += delta.cacheWriteTokens ?? 0
-    bucket.failovers += delta.failovers ?? 0
-    dayMap.set(key, bucket)
-
-    this.pruneOldRollupDays(epochMs)
-    this.scheduleRollupFlush()
   }
 
-  private pruneOldRollupDays(now: number): void {
-    const cutoff = utcDateKey(now - MAX_ROLLUP_DAYS * 86_400_000)
-    for (const day of this.rollup.keys()) {
-      if (day < cutoff) this.rollup.delete(day)
+  private pruneOldRollupHours(now: number): void {
+    const cutoff = utcHourKey(now - (MAX_ROLLUP_DAYS + 1) * MS_PER_DAY)
+    for (const hour of this.rollup.keys()) {
+      if (hour < cutoff) this.rollup.delete(hour)
     }
   }
 
@@ -689,14 +1187,22 @@ export class ModelRoutingService extends Service {
   }
 
   private async flushRollup(): Promise<void> {
-    if (this.rollupFile === undefined || !this.rollupDirty) return
+    if (this.rollupFile === undefined) return
+    await this.ensureLoaded()
+    if (!this.rollupDirty) return
     this.rollupDirty = false
     const target = this.rollupFile
-    const daysObj: Record<string, Record<string, DailyUsageBucket>> = {}
-    for (const [day, routes] of this.rollup.entries()) {
-      daysObj[day] = Object.fromEntries(routes.entries())
+    const hoursObj: Record<string, Record<string, UsageBucket>> = {}
+    for (const [hour, entries] of this.rollup.entries()) {
+      hoursObj[hour] = Object.fromEntries(entries.entries())
     }
-    const payload: PersistedRollupFile = { version: 1, days: daysObj }
+    const payload: PersistedRollupFileV2 = {
+      version: 2,
+      ledgerStartedAt: this.ledgerStartedAt,
+      backfillCompleted: this.backfillCompleted,
+      backfilledSessionIds: [...this.backfilledSessionIds],
+      hours: hoursObj,
+    }
     this.writeQueue = this.writeQueue.then(() => atomicWriteJson(target, payload), () => atomicWriteJson(target, payload))
     await this.writeQueue
   }
@@ -714,29 +1220,6 @@ export class ModelRoutingService extends Service {
         const result = event.data as { readonly content?: unknown }
         if (contentHasImage(result.content)) {
           this.sessionsWithImages.add(session)
-        }
-        return
-      }
-      case 'assistant/message': {
-        const data = event.data as {
-          readonly message?: { readonly source?: { readonly provider?: string; readonly model?: string } }
-          readonly usage?: {
-            readonly inputTokens?: number
-            readonly outputTokens?: number
-            readonly cacheReadTokens?: number
-            readonly cacheWriteTokens?: number
-          }
-        }
-        const provider = data.message?.source?.provider
-        const model = data.message?.source?.model
-        if (typeof provider === 'string' && typeof model === 'string' && provider.length > 0 && model.length > 0) {
-          this.recordUsage(provider, model, {
-            requests: 1,
-            inputTokens: typeof data.usage?.inputTokens === 'number' ? data.usage.inputTokens : 0,
-            outputTokens: typeof data.usage?.outputTokens === 'number' ? data.usage.outputTokens : 0,
-            cacheReadTokens: typeof data.usage?.cacheReadTokens === 'number' ? data.usage.cacheReadTokens : 0,
-            cacheWriteTokens: typeof data.usage?.cacheWriteTokens === 'number' ? data.usage.cacheWriteTokens : 0,
-          }, event.time)
         }
         return
       }
@@ -831,7 +1314,7 @@ export class ModelRoutingService extends Service {
     if (chosen === undefined) return next()
 
     triedEntry.tried.add(routeKey(chosen.provider, chosen.model))
-    this.recordUsage(fromProvider, fromModel, { failovers: 1 }, now)
+    this.recordUsage(fromProvider, fromModel, CONVERSATION_PURPOSE, { failovers: 1 }, now)
 
     try {
       appendPluginRecord(session, 'plugin:model-routing/failover', {
@@ -908,6 +1391,25 @@ export class ModelRoutingService extends Service {
           return jsonResponse(summary)
         },
       }), 'model-routing: usage summary route')
+
+      scope.effect(() => connection.fetch.register({
+        path: '/api/models.usageDaily',
+        methods: ['GET'],
+        requestBody: 'buffered',
+        fetch: async (request) => {
+          const url = new URL(request.url)
+          const rawDays = Number(url.searchParams.get('days') ?? '30')
+          const rawTz = url.searchParams.get('tzOffset')
+          const parsedTz = rawTz === null ? undefined : Number(rawTz)
+          const scopeParam = normalizeScope(url.searchParams.get('scope'))
+          const report = await this.getDailyUsageReport({
+            days: Number.isFinite(rawDays) ? rawDays : 30,
+            ...(parsedTz !== undefined && Number.isFinite(parsedTz) ? { tzOffset: parsedTz } : {}),
+            scope: scopeParam,
+          })
+          return jsonResponse(report)
+        },
+      }), 'model-routing: daily usage route')
     })
   }
 }

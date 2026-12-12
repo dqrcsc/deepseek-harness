@@ -10,6 +10,7 @@
     "src/client",
     "src/changelog.ts",
     "src/reins-changelog.json",
+    "src/usage.ts",
     "src/types.ts",
     "src/css-modules.d.ts"
   ],

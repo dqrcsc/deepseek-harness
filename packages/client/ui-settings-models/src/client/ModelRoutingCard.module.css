@@ -223,6 +223,18 @@
   flex-wrap: wrap;
 }
 
+.usageHeaderActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.subNum {
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 11px;
+}
+
 .windowTabs {
   display: inline-flex;
   gap: 4px;

@@ -41,15 +41,16 @@ flowchart LR
     V10["v1.0.11 基线<br/>绿色分发 / 内置代理 / Memory / 检索 / 幽灵建议"] --> V11["v1.1 可控执行与高频入口<br/>Sidechat+Stats / 通知筛选 / 辅助模型槽位 / Steer可视 / Skill多源+输入效率"]
     V11 --> V12["v1.2 方案·PPT·数据精修工作台<br/>统一批注回喂 / 高层进度Focus / Web富预览 / 非Git文稿快照"]
     V11 --> V13["v1.3 韧性·权限·记忆治理<br/>多模型熔断路由 / 命令前缀白名单 / Memory Tidy+知识源"]
-    V13 --> V131["v1.3.1 更新日志与亮点引导<br/>升级前跨版本预览 / What's New弹窗 / 历史时间线"]
-    V12 --> V14["v1.4 桌面壳层·用量看板·多模态<br/>每日Token用量看板 / PWA+reins app / SenseVoice语音 / 截图轻量标注 / 迁移向导"]
+    V13 --> V131["v1.3.1 更新日志与发版加固<br/>升级前预览 / What's New / 闭包门禁+自动回滚"]
+    V131 --> V132["v1.3.2 每日 Token 用量看板<br/>左侧栏宽屏柱状图 / 小时桶本地时区 / 历史回填"]
+    V12 --> V14["v1.4 桌面壳层·语音多模态·迁移<br/>PWA+reins app / SenseVoice语音 / 截图轻量标注 / 迁移向导"]
     V12 --> V15["v1.5 可选工程进阶包<br/>Git Worktree并发 / Forge PR面板 / Git联合Rewind"]
-    V131 -.-> V14
+    V132 -.-> V14
 ```
 
 ## 4. 各版本整合清单
 
-### `v1.1` · 可控执行与高频入口
+### `v1.1`（已发布）· 可控执行与高频入口
 
 每天每轮立即可感知的低侵入提效包，详细设计见 [v1.1-technical-design.md](v1.1-technical-design.md)：
 
@@ -59,7 +60,7 @@ flowchart LR
 4. `QueueDock` 精修：`next-step` 纠偏态可视化、队列顺序重排、阻塞态防误发提示；
 5. 输入与技能资产提效：长文本粘贴折叠芯片、Prompt 模板收藏夹、可视化配置 `~/.codex/skills` / `~/.claude/skills` 等多源目录与同名覆盖诊断。
 
-### `v1.2` · 方案、PPT 与数据报告精修工作台
+### `v1.2`（已发布，含 `v1.2.1` 热修）· 方案、PPT 与数据报告精修工作台
 
 专为数据分析、探查、PPT 编写与方案设计打造的代差级交付闭环，详细设计见 [v1.2-technical-design.md](v1.2-technical-design.md)：
 
@@ -68,7 +69,7 @@ flowchart LR
 3. 高层任务进度条与折叠态 Focus 摘要，为长数据探查和方案生成降噪；
 4. Web 端 Excel/CSV 筛选排序聚合、HTML 报告变更刷新与视口切换、Markdown TOC 与 Mermaid 导出。
 
-### `v1.3` · 多模型韧性、精细权限与记忆治理
+### `v1.3`（已发布）· 多模型韧性、精细权限与记忆治理
 
 巩固 Reins 模型中立、内置代理与跨项目记忆的差异化护城河，详细设计见 [v1.3-technical-design.md](v1.3-technical-design.md)：
 
@@ -77,22 +78,30 @@ flowchart LR
 3. Memory 中心按需 Tidy（去重、冲突、过期审阅）+ 对话结论一键沉淀 + Workspace 常驻只读参考目录（Context Pack）；
 4. 提示词模板工作台重构（修复窄弹窗截断、分类筛选、星标置顶、变量高亮与填空实时预览、JSON 导入导出）+ 左下角安装更新红点强提醒（宽/窄侧栏与设置页联动）。
 
-### `v1.3.1` · 应用内更新日志与新版亮点引导（Changelog & What's New）
+### `v1.3.1`（已发布）· 应用内更新日志、发版闭包门禁与自动回滚
 
-在 `v1.3` 完成后优先推出的轻量快发版，彻底打通自动更新前后的用户感知与试用闭环，详细设计见 [changelog-technical-design.md](changelog-technical-design.md)：
+在 `v1.3` 完成后优先推出的轻量快发版，打通自动更新前后的用户感知闭环并加固发布稳定性，详细设计见 [changelog-technical-design.md](changelog-technical-design.md)：
 
 1. 单一中英文通俗数据源 `reins-changelog.json`（覆盖 `v1.0.11` 起的完整版本时间线）并随发布槽位拷贝至 `changelog.json`，100% 离线可用且不改动 `latest.json` 与 CVM 同步链路；
 2. 升级前预览（`ReinsUpdateModal`）：暂存新版本就绪时自动汇总 `(currentVersion, targetVersion]` 跨版本亮点；
-3. 升级后首次打开自动弹出「新版亮点（What's New）」并支持一键「去试试 / 去设置」直达，配合设置页与侧栏底栏常驻历史更新日志时间线。
+3. 升级后首次打开自动弹出「新版亮点（What's New）」并支持一键「去试试 / 去设置」直达，配合设置页与侧栏底栏常驻历史更新日志时间线；
+4. 合并修复 `v1.3.0` 分片 chunk 漏打导致的启动插件报错，新增 AST 相对导入闭包门禁与升级后核心 Web 插件健康检测自动回滚机制。
 
-### `v1.4` · 桌面级壳层、每日用量看板、语音多模态与零摩擦迁移
+### `v1.3.2`（规划中）· 每日 Token 用量看板与账本可靠性修复
 
-消除浏览器 Tab 迷路、用量黑盒与长需求打字摩擦：
+紧接 `v1.3.1` 推出的独立快发版，补齐 Codex 风格的每日 Token 消耗可视化，并根治 `v1.3.0` 用量账本的持久化与口径隐患，详细设计见 [v1.3.2-token-usage-design.md](v1.3.2-token-usage-design.md)：
 
-1. **Codex 风格每日 Token 用量可视化看板**（直接复用 `v1.3.0` 已落盘的 90 天按日 `usage-rollup.json`，与单会话 `client-ui-stats` 互补不冲突；如希望更早体验也可提前拆为 `v1.3.2` 独立快发）：提供近 7 / 14 / 30 / 90 天按日堆叠柱状图（Input / Output / Cache Read）、今日用量与缓存命中率指标卡、按模型拆分悬停明细，以及可选历史本地会话冷启动回填；
-2. PWA Manifest + `reins app`（无地址栏独立窗口模式 + 快捷唤起）；
-3. 本地 SenseVoice 语音输入 + Read Aloud 朗读（模型权重通过 CVM 镜像按需下载）；
-4. 粘贴截图后轻量标注（红框、箭头、马赛克）+ 一键导入 Codex / Claude Code 的 MCP、Skills 与 DeepSeek 官网历史记录。
+1. 左侧栏独立宽屏主页面「用量（Usage）」（与「记忆」「定时任务」「插件」并列，暂不做费用估算）：提供近 `7 / 14 / 30 / 90` 天本地自然日堆叠柱状图（未缓存输入 / 缓存命中 / 缓存写入 / 输出）、今日用量与缓存命中率 KPI 卡、点击单日下钻、主对话与辅助任务占比、按模型明细表及 CSV/JSON 导出；
+2. 账本可靠性与防出入改造：修复重启先聊天覆写历史 `usage-rollup.json` 的竞态 Bug，切换至 `ctx.on('llm/stream')` 全量只读采集、UTC 小时桶落盘按本地时区精确聚合，并严格对齐 DSH 非重叠 Token 口径；
+3. 本地历史会话冷启动幂等回填：通过官方 `sessionPersistence` 读取升级前历史会话（严格跳过 Fork/Sidechat 继承前缀 `inheritedEventCount`），实现历史不翻倍、升级后无缝衔接。
+
+### `v1.4` · 桌面级壳层、语音多模态与零摩擦迁移
+
+消除浏览器 Tab 迷路与长需求打字摩擦：
+
+1. PWA Manifest + `reins app`（无地址栏独立窗口模式 + 快捷唤起）；
+2. 本地 SenseVoice 语音输入 + Read Aloud 朗读（模型权重通过 CVM 镜像按需下载）；
+3. 粘贴截图后轻量标注（红框、箭头、马赛克）+ 一键导入 Codex / Claude Code 的 MCP、Skills 与 DeepSeek 官网历史记录。
 
 ### `v1.5` · 可选工程进阶包
 

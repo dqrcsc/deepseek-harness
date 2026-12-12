@@ -140,12 +140,20 @@ export function apply(ctx: ClientContext, config: SyncedConfig<ModelsConfig>): v
     setField: (field, route) => { auxiliaryController.setField(field, route) },
     t,
   })
-  const modelRoutingInjected = (): ModelRoutingCardInjected => ({
-    fetchCatalog: async () => (typeof ctx.remote.session.modelCatalog === 'function'
-      ? ctx.remote.session.modelCatalog()
-      : { ok: false as const }),
-    t,
-  })
+  const modelRoutingInjected = (): ModelRoutingCardInjected => {
+    const usageNavigation = (ctx as { get(name: string): unknown }).get('usageNavigation') as {
+      readonly openUsage?: () => void
+    } | undefined
+    return {
+      fetchCatalog: async () => (typeof ctx.remote.session.modelCatalog === 'function'
+        ? ctx.remote.session.modelCatalog()
+        : { ok: false as const }),
+      ...(typeof usageNavigation?.openUsage === 'function'
+        ? { onOpenUsage: () => { usageNavigation.openUsage?.() } }
+        : {}),
+      t,
+    }
+  }
 
   // Pushed invalidations converge every open surface without polling. The
   // configForms injection makes ui-settings activate first, and remote

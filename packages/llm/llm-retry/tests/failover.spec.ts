@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
@@ -238,5 +238,243 @@ describe('ModelRoutingService failover, Plan Mode routing, and usage rollup (WP1
     agent2.model.select({ provider: 'backup-text', model: 'm-manual' })
     ctx.modelRouting.applyPlanModeTransition(agent2, false)
     expect(agent2.model.current()).toMatchObject({ provider: 'backup-text', model: 'm-manual' })
+  })
+
+  it('preserves prior persisted usage across restart even when a model call runs before querying', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'dsh-usage-merge-'))
+    onTestFinished(async () => { await rm(dir, { recursive: true, force: true }) })
+
+    const now = Date.now()
+    const yesterdayHour = new Date(now - 24 * 60 * 60 * 1000).toISOString().slice(0, 13)
+    await writeFile(join(dir, 'usage-rollup.json'), JSON.stringify({
+      version: 2,
+      ledgerStartedAt: now - 48 * 60 * 60 * 1000,
+      backfillCompleted: true,
+      backfilledSessionIds: [],
+      hours: {
+        [yesterdayHour]: {
+          'primary\u0000m-primary\u0000conversation': {
+            requests: 3,
+            inputTokens: 1_000,
+            outputTokens: 500,
+            cacheReadTokens: 4_000,
+            cacheWriteTokens: 0,
+            reasoningTokens: 200,
+            failovers: 0,
+          },
+        },
+      },
+    }), 'utf8')
+
+    const adapter = new MultiRouteAdapter()
+    adapter.setRoute('primary', 'm-primary', () => okChunks('fresh turn', 150, 50, 300))
+
+    const ctx = await mountFailoverHarness(adapter, dir)
+    // Run an immediate live LLM call without calling getUsageSummary/getSettings first.
+    for await (const chunk of ctx.llm.stream({
+      provider: 'primary',
+      model: 'm-primary',
+      messages: [createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'hi' }] })],
+    })) {
+      void chunk
+    }
+
+    const report = await ctx.modelRouting.getDailyUsageReport({ days: 7, tzOffset: 0 })
+    expect(report.totals.requests).toBe(4)
+    expect(report.totals.inputTokens).toBe(1_150)
+    expect(report.totals.cacheReadTokens).toBe(4_300)
+    expect(report.totals.outputTokens).toBe(550)
+    expect(report.totals.totalInputTokens).toBe(5_450)
+    expect(report.totals.totalTokens).toBe(6_000)
+
+    await ctx.fiber.dispose()
+    const persisted = JSON.parse(await readFile(join(dir, 'usage-rollup.json'), 'utf8')) as {
+      readonly version: number
+      readonly hours: Record<string, Record<string, { readonly requests: number }>>
+    }
+    expect(persisted.version).toBe(2)
+    expect(persisted.hours[yesterdayHour]?.['primary\u0000m-primary\u0000conversation']?.requests).toBe(3)
+  })
+
+  it('deduplicates multi-chunk stream usage, skips zero-token error placeholders, and splits auxiliary purposes', async () => {
+    const adapter = new MultiRouteAdapter()
+    adapter.setRoute('primary', 'm-primary', () => [
+      { type: 'usage', usage: { inputTokens: 100, outputTokens: 10, cacheReadTokens: 400 } },
+      { type: 'text-delta', index: 0, text: 'hello' },
+      { type: 'usage', usage: { inputTokens: 100, outputTokens: 80, cacheReadTokens: 400, reasoningTokens: 30 } },
+      { type: 'finish', reason: { kind: 'stop' } },
+    ])
+    adapter.setRoute('backup-text', 'm-aux', () => [
+      { type: 'usage', usage: { inputTokens: 40, outputTokens: 20, cacheReadTokens: 0 } },
+      { type: 'finish', reason: { kind: 'stop' } },
+    ])
+    adapter.setRoute('planner', 'm-broken', () => [
+      { type: 'usage', usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 } },
+      { type: 'finish', reason: { kind: 'error', failure: { message: 'boom', code: 'SERVER_ERROR' } } },
+    ])
+
+    const ctx = await mountFailoverHarness(adapter)
+    const msg = createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'test' }] })
+
+    for await (const chunk of ctx.llm.stream({ provider: 'primary', model: 'm-primary', messages: [msg] })) {
+      void chunk
+    }
+    for await (const chunk of ctx.llm.stream({ provider: 'backup-text', model: 'm-aux', purpose: 'memory-extract', messages: [msg] })) {
+      void chunk
+    }
+    for await (const chunk of ctx.llm.stream({ provider: 'planner', model: 'm-broken', messages: [msg] })) {
+      void chunk
+    }
+
+    const all = await ctx.modelRouting.getDailyUsageReport({ days: 7, scope: 'all' })
+    expect(all.totals.requests).toBe(2)
+    expect(all.totals.inputTokens).toBe(140)
+    expect(all.totals.cacheReadTokens).toBe(400)
+    expect(all.totals.outputTokens).toBe(100)
+    expect(all.totals.reasoningTokens).toBe(30)
+    expect(all.totals.totalTokens).toBe(640)
+    expect(all.byPurpose.map(row => `${row.purpose}:${row.group}:${String(row.totalTokens)}`)).toEqual([
+      'conversation:conversation:580',
+      'memory-extract:auxiliary:60',
+    ])
+
+    const auxOnly = await ctx.modelRouting.getDailyUsageReport({ days: 7, scope: 'auxiliary' })
+    expect(auxOnly.totals.requests).toBe(1)
+    expect(auxOnly.totals.totalTokens).toBe(60)
+    expect(auxOnly.byModel).toHaveLength(1)
+    expect(auxOnly.byModel[0]?.model).toBe('m-aux')
+  })
+
+  it('buckets UTC hours into local calendar days by tzOffset and calculates streak and 7d comparison accurately', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'dsh-usage-tz-'))
+    onTestFinished(async () => { await rm(dir, { recursive: true, force: true }) })
+
+    // 2026-12-11T17:00Z is 2026-12-12 01:00 in Beijing (tzOffset = -480) and 2026-12-11 12:00 in New York (tzOffset = 300).
+    await writeFile(join(dir, 'usage-rollup.json'), JSON.stringify({
+      version: 2,
+      ledgerStartedAt: Date.parse('2026-12-01T00:00:00Z'),
+      backfillCompleted: true,
+      backfilledSessionIds: [],
+      hours: {
+        '2026-12-10T08': {
+          'primary\u0000m-primary\u0000conversation': {
+            requests: 1, inputTokens: 700, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, failovers: 0,
+          },
+        },
+        '2026-12-11T08': {
+          'primary\u0000m-primary\u0000conversation': {
+            requests: 1, inputTokens: 700, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, failovers: 0,
+          },
+        },
+        '2026-12-11T17': {
+          'primary\u0000m-primary\u0000conversation': {
+            requests: 2, inputTokens: 200, outputTokens: 100, cacheReadTokens: 100, cacheWriteTokens: 0, reasoningTokens: 0, failovers: 0,
+          },
+        },
+      },
+    }), 'utf8')
+
+    const ctx = await mountFailoverHarness(new MultiRouteAdapter(), dir)
+    const now = Date.parse('2026-12-12T02:00:00Z')
+
+    const beijing = await ctx.modelRouting.getDailyUsageReport({ days: 7, tzOffset: -480, now })
+    expect(beijing.todayKey).toBe('2026-12-12')
+    expect(beijing.today.totalTokens).toBe(400)
+    // Prior 7 days total = 1400 -> avg = 200 -> (400 - 200) / 200 = +1.0 (+100%)
+    expect(beijing.today.trailing7dAvgTokens).toBe(200)
+    expect(beijing.today.vs7dAvgRatio).toBeCloseTo(1, 5)
+    expect(beijing.activity.currentStreakDays).toBe(3)
+
+    const newYork = await ctx.modelRouting.getDailyUsageReport({ days: 7, tzOffset: 300, now })
+    expect(newYork.todayKey).toBe('2026-12-11')
+    expect(newYork.today.totalTokens).toBe(1_100)
+    expect(newYork.activity.currentStreakDays).toBe(2)
+  })
+
+  it('migrates v1 rollup files and backfills pre-upgrade sessions once while skipping fork-inherited prefixes', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'dsh-usage-backfill-'))
+    onTestFinished(async () => { await rm(dir, { recursive: true, force: true }) })
+
+    // Legacy v1 file starting on 2026-12-11; backfill must only pick events strictly before 2026-12-11T00:00:00Z.
+    await writeFile(join(dir, 'usage-rollup.json'), JSON.stringify({
+      version: 1,
+      days: {
+        '2026-12-11': {
+          'primary\u0000m-primary': {
+            requests: 1, inputTokens: 100, outputTokens: 50, cacheReadTokens: 250, cacheWriteTokens: 0, failovers: 0,
+          },
+        },
+      },
+    }), 'utf8')
+
+    const ctx = await mountFailoverHarness(new MultiRouteAdapter(), dir)
+    let openCalls = 0
+    const rootEvents = [
+      {
+        type: 'assistant/message',
+        seq: 0,
+        time: Date.parse('2026-12-10T05:00:00Z'),
+        data: {
+          message: { source: { provider: 'primary', model: 'm-primary' } },
+          usage: { inputTokens: 200, outputTokens: 100, cacheReadTokens: 300 },
+        },
+      },
+      // At/after v1 cutoff -> must not be double-counted on top of migrated v1 data.
+      {
+        type: 'assistant/message',
+        seq: 1,
+        time: Date.parse('2026-12-11T05:00:00Z'),
+        data: {
+          message: { source: { provider: 'primary', model: 'm-primary' } },
+          usage: { inputTokens: 999, outputTokens: 999 },
+        },
+      },
+    ]
+    const forkedEvents = [
+      // Inherited prefix (seq 0..1) duplicates rootEvents -> must be skipped via inheritedEventCount: 2.
+      ...rootEvents,
+      {
+        type: 'assistant/message',
+        seq: 2,
+        time: Date.parse('2026-12-10T06:00:00Z'),
+        data: {
+          message: { source: { provider: 'backup-text', model: 'm-fork' } },
+          usage: { inputTokens: 50, outputTokens: 25, cacheReadTokens: 25 },
+        },
+      },
+    ]
+
+    ;(ctx.reflect as { provide(name: string, value: unknown): () => void }).provide('sessionPersistence', {
+      list: async () => [
+        { header: { id: 'sess-root' } },
+        { header: { id: 'sess-fork' } },
+      ],
+      open: async (id: string) => {
+        openCalls += 1
+        const inheritedEventCount = id === 'sess-fork' ? 2 : 0
+        const source = id === 'sess-fork' ? forkedEvents : rootEvents
+        return {
+          inheritedEventCount,
+          read: async (offset = 0) => ({ events: source.slice(offset) }),
+          close: async () => {},
+        }
+      },
+    })
+
+    const now = Date.parse('2026-12-12T02:00:00Z')
+    const first = await ctx.modelRouting.getDailyUsageReport({ days: 7, tzOffset: 0, now })
+    expect(first.backfillStatus).toBe('completed')
+    // v1 migrated (400) + root seq 0 (600) + fork seq 2 (100) = 1100 total tokens, 3 requests.
+    expect(first.totals.requests).toBe(3)
+    expect(first.totals.totalTokens).toBe(1_100)
+    expect(first.byModel.map(row => `${row.model}:${String(row.totalTokens)}`)).toEqual([
+      'm-primary:1000',
+      'm-fork:100',
+    ])
+
+    // Second query must be idempotent and never re-open sessions.
+    const second = await ctx.modelRouting.getDailyUsageReport({ days: 7, tzOffset: 0, now })
+    expect(second.totals.totalTokens).toBe(1_100)
+    expect(openCalls).toBe(2)
   })
 })

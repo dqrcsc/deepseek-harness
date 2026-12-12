@@ -33,6 +33,10 @@ export type ReinsChangelogAction =
     readonly kind: 'open-memory'
     readonly label: ReinsChangelogLocalizedText
   }
+  | {
+    readonly kind: 'open-usage'
+    readonly label: ReinsChangelogLocalizedText
+  }
 
 /** One user-facing highlight inside a release entry. */
 export interface ReinsChangelogHighlight {
@@ -170,6 +174,11 @@ function parseAction(raw: unknown): ReinsChangelogAction {
       const label = parseLocalizedText(raw.label)
       if (label === undefined) return { kind: 'none' }
       return { kind: 'open-memory', label }
+    }
+    case 'open-usage': {
+      const label = parseLocalizedText(raw.label)
+      if (label === undefined) return { kind: 'none' }
+      return { kind: 'open-usage', label }
     }
     default:
       // Forward compatibility: unknown action kinds from newer releases degrade safely.

@@ -47,6 +47,9 @@ import { ReinsUpdateModal } from './ReinsUpdateModal.tsx'
 import { ReinsUpdateRow } from './ReinsUpdateRow.tsx'
 import { BUNDLED_REINS_RELEASES, ReinsChangelogSource } from './reins-changelog-source.ts'
 import { ReinsChangelogModal, type ReinsChangelogModalInjected } from './ReinsChangelogModal.tsx'
+import { UsageDashboardSource } from './usage-source.ts'
+import { UsageDashboardPage, type UsageDashboardInjected } from './UsageDashboardPage.tsx'
+import { UsagePanelIcon } from './UsagePanelIcon.tsx'
 import { CloseLabel, HeaderContent, TriggerContent } from './chrome.tsx'
 import { GeneralSection, type GeneralSectionInjected } from './GeneralSection.tsx'
 import { SettingsSectionView } from './SettingsSectionView.tsx'
@@ -78,7 +81,26 @@ export { SettingsDocumentStore } from './settings-document-store.ts'
 export type { ReinsChangelogModalInjected, ReinsChangelogModalProps } from './ReinsChangelogModal.tsx'
 export type { ReinsChangelogView, ReinsChangelogModalMode } from './reins-changelog-source.ts'
 export { ReinsChangelogSource, REINS_CHANGELOG_STORAGE_KEY } from './reins-changelog-source.ts'
+export type { UsageDashboardInjected, UsageDashboardPageProps } from './UsageDashboardPage.tsx'
+export type { UsageDashboardStatus, UsageDashboardView } from './usage-source.ts'
+export { UsageDashboardSource } from './usage-source.ts'
 export type { SettingsKey } from './locales.ts'
+
+/** Sidebar and `main`-slot panel identifier for the Reins daily token usage dashboard. */
+export const USAGE_PANEL_ID = 'usage' as MainPanelId
+
+/** Navigation helper registered on the browser context for jumping to the Usage panel. */
+export interface UsageNavigationService {
+  /** Close Settings (if open) and activate the full-width Token Usage main panel. */
+  readonly openUsage: () => void
+}
+
+declare module '@deepseek-ai/cordis' {
+  interface Context {
+    /** Navigation helper opening the full-width Token Usage dashboard. */
+    usageNavigation?: UsageNavigationService
+  }
+}
 
 declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface LocaleNamespaceMap {
@@ -122,7 +144,9 @@ export function apply(ctx: ClientContext): void {
   const inactiveChannel = createSnapshotStore<DesktopChannelSnapshot>({ failed: false })
   let channel: DesktopChannelSource | undefined
   const changelog = new ReinsChangelogSource()
+  const usageSource = new UsageDashboardSource()
   let openSettingsSection: ((sectionId: string) => void) | undefined
+  let closeSettingsShell: (() => void) | undefined
   let latestShellState: SettingsChangelogAutoCheck | undefined
   let getDaemonStatus: (() => { readonly currentVersion: string; readonly dialogOpen: boolean } | undefined) | undefined
 
@@ -174,6 +198,17 @@ export function apply(ctx: ClientContext): void {
 
   interface LayoutServiceLike {
     selectPanel?(panelId: MainPanelId | null): void
+    readonly panelInfo?: {
+      getSnapshot(): { readonly activePanelId: MainPanelId | null }
+      subscribe(listener: () => void): () => void
+    }
+  }
+
+  const openUsagePanel = (): void => {
+    closeSettingsShell?.()
+    const layout = (ctx as { get(name: string): unknown }).get('layout') as LayoutServiceLike | undefined
+    layout?.selectPanel?.(USAGE_PANEL_ID)
+    usageSource.refreshIfLoaded()
   }
 
   const resolveActiveComposer = (): ComposerShellLike | undefined => {
@@ -201,6 +236,11 @@ export function apply(ctx: ClientContext): void {
         return typeof layout?.selectPanel === 'function'
           && ctx.slots.entries('main').some(entry => entry.options.key === 'memories')
       }
+      case 'open-usage': {
+        const layout = (ctx as { get(name: string): unknown }).get('layout') as LayoutServiceLike | undefined
+        return typeof layout?.selectPanel === 'function'
+          && ctx.slots.entries('main').some(entry => entry.options.key === USAGE_PANEL_ID)
+      }
       case 'try-prompt':
         return resolveActiveComposer() !== undefined
     }
@@ -217,6 +257,10 @@ export function apply(ctx: ClientContext): void {
       case 'open-memory': {
         const layout = (ctx as { get(name: string): unknown }).get('layout') as LayoutServiceLike | undefined
         layout?.selectPanel?.('memories' as MainPanelId)
+        return
+      }
+      case 'open-usage': {
+        openUsagePanel()
         return
       }
       case 'try-prompt': {
@@ -458,6 +502,7 @@ export function apply(ctx: ClientContext): void {
       const shellHandle = createSettingsShellStore()
       const shellInstance = shellHandle.create()
       openSettingsSection = (sectionId: string) => { shellInstance.actions.openSection(sectionId) }
+      closeSettingsShell = () => { shellInstance.actions.close() }
       const shellStore: typeof shellHandle = { ...shellHandle, create: () => shellInstance }
       const disposeCommand = ctx.shortcuts.register({
         id: 'settings.open' as ShortcutCommandId, label: () => t('shortcut.open'), aliases: ['settings', 'preferences'],
@@ -496,6 +541,7 @@ export function apply(ctx: ClientContext): void {
       }, SettingsRoot)
       return () => {
         openSettingsSection = undefined
+        closeSettingsShell = undefined
         disposeCommand()
         disposeSlot()
       }
@@ -589,4 +635,42 @@ export function apply(ctx: ClientContext): void {
     locale: NS,
     inject: changelogModalInjected,
   }, ReinsChangelogModal))
+
+  ctx.slots.inject('main', () => ctx.slots.register({
+    name: 'main',
+    key: USAGE_PANEL_ID,
+    locale: NS,
+    inject: (): UsageDashboardInjected => ({
+      hooks: { usage: usageSource.store },
+      onRefresh: () => { void usageSource.load() },
+      onSelectDays: (days) => { usageSource.setDays(days) },
+      onSelectScope: (scope) => { usageSource.setScope(scope) },
+      onSelectDate: (date) => { usageSource.selectDate(date) },
+    }),
+  }, UsageDashboardPage))
+
+  ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
+    name: 'sidebar.panellist',
+    id: USAGE_PANEL_ID,
+    order: 18,
+    locale: NS,
+    label: () => t('reins.usage.panel'),
+  }, UsagePanelIcon))
+
+  ctx.effect(() => {
+    const disposeNav = ctx.reflect.provide('usageNavigation', { openUsage: openUsagePanel })
+    const offReset = ctx.on('connection/reset', () => { usageSource.refreshIfLoaded() })
+    const layout = (ctx as { get(name: string): unknown }).get('layout') as LayoutServiceLike | undefined
+    const offPanel = layout?.panelInfo?.subscribe(() => {
+      if (layout.panelInfo?.getSnapshot().activePanelId === USAGE_PANEL_ID) {
+        usageSource.refreshIfLoaded()
+      }
+    })
+    return () => {
+      offPanel?.()
+      offReset()
+      void disposeNav()
+      usageSource.dispose()
+    }
+  }, 'ui-settings-general: usage dashboard navigation and lifecycle')
 }
