@@ -281,4 +281,37 @@ describe('UsageDashboardPage', () => {
     })
     source.dispose()
   })
+
+  it('binds globalThis.fetch to globalThis so real browsers do not throw Illegal invocation', async () => {
+    const originalFetch = globalThis.fetch
+    let callCount = 0
+    const strictBrowserFetch = function (this: unknown, input: RequestInfo | URL): Promise<Response> {
+      if (this !== globalThis) {
+        throw new TypeError("Failed to execute 'fetch' on 'Window': Illegal invocation")
+      }
+      callCount += 1
+      const urlStr = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      const parsed = new URL(urlStr)
+      const days = Number(parsed.searchParams.get('days') ?? '30')
+      return Promise.resolve(new Response(JSON.stringify(makeReport(days, 'all')), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }))
+    }
+    globalThis.fetch = strictBrowserFetch as typeof fetch
+    const source = new UsageDashboardSource({
+      baseUri: 'http://127.0.0.1:3180/',
+      getTimezoneOffset: () => -480,
+    })
+
+    try {
+      await source.load()
+      expect(callCount).toBe(1)
+      expect(source.store.getSnapshot().status).toBe('ready')
+      expect(source.store.getSnapshot().report?.totals.totalTokens).toBe(20_000)
+    } finally {
+      source.dispose()
+      globalThis.fetch = originalFetch
+    }
+  })
 })

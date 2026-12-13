@@ -76,7 +76,8 @@ export class UsageDashboardSource {
    * @param options - Optional fetch, base URI, and timezone overrides for tests.
    */
   constructor(options: UsageDashboardSourceOptions = {}) {
-    this.fetchImpl = options.fetchImpl ?? (typeof fetch === 'function' ? fetch : undefined)
+    this.fetchImpl = options.fetchImpl
+      ?? (typeof globalThis.fetch === 'function' ? globalThis.fetch.bind(globalThis) : undefined)
     this.baseUri = options.baseUri
     this.getTimezoneOffset = options.getTimezoneOffset ?? (() => new Date().getTimezoneOffset())
     this.store = createSnapshotStore<UsageDashboardView>({
@@ -124,10 +125,12 @@ export class UsageDashboardSource {
       : { refreshing: true, errorMessage: null })
 
     const url = buildUsageUrl(this.baseUri, days, this.getTimezoneOffset(), scope)
+    const fetchFn = this.fetchImpl
     try {
-      const response = await this.fetchImpl(url, {
+      const response = await fetchFn(url, {
         method: 'GET',
         credentials: 'same-origin',
+        cache: 'no-store',
         signal: controller.signal,
       })
       if (this.isStale(seq, controller.signal)) return

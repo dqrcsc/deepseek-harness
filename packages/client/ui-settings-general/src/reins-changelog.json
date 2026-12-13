@@ -2,6 +2,39 @@
   "schemaVersion": 1,
   "releases": [
     {
+      "version": "v1.3.3",
+      "date": "2026-12-13",
+      "title": {
+        "zh": "修复 Token 用量看板浏览器加载失败",
+        "en": "Fix Token Usage dashboard browser loading error"
+      },
+      "summary": {
+        "zh": "修复浏览器中因原生 fetch 上下文未绑定导致的每日 Token 用量无法加载问题，并禁用刷新请求缓存。",
+        "en": "Fixes a browser Illegal invocation error when fetching daily token usage and disables HTTP caching on dashboard refreshes."
+      },
+      "highlights": [
+        {
+          "id": "v1.3.3-usage-fetch-bind-fix",
+          "kind": "fix",
+          "title": {
+            "zh": "修复每日 Token 用量页在浏览器中无法加载的问题",
+            "en": "Fix daily Token Usage loading in Chromium and Safari"
+          },
+          "description": {
+            "zh": "修复前端调用原生 fetch 时未绑定全局对象导致的 Illegal invocation 报错，同时为用量查询加上 no-store 并在异常时展示具体诊断信息，升级后打开即可完整呈现历史回填与每日趋势图。",
+            "en": "Binds globalThis.fetch properly to avoid browser Illegal invocation errors, sets cache: no-store on usage fetches, and surfaces concise error diagnostics when requests fail."
+          },
+          "action": {
+            "kind": "open-usage",
+            "label": {
+              "zh": "查看每日用量",
+              "en": "Open Token Usage"
+            }
+          }
+        }
+      ]
+    },
+    {
       "version": "v1.3.2",
       "date": "2026-12-12",
       "title": {

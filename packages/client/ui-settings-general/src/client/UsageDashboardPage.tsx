@@ -346,6 +346,7 @@ export function UsageDashboardPage({
           {view.status === 'error' && report === null && (
             <div className={css.centerState} role="alert" data-usage-error="">
               <p className={css.stateTitle}>{t('reins.usage.loadError')}</p>
+              {view.errorMessage !== null && <p className={css.stateDesc}>{view.errorMessage}</p>}
               <Button size="sm" variant="outline" onClick={onRefresh}>
                 {t('reins.usage.retry')}
               </Button>
