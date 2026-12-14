@@ -296,8 +296,8 @@ const packageFileExtras: Readonly<Record<string, readonly string[]>> = {
   '@deepseek-ai/dsh-user-approval': ['lib/rules.js'],
   // Workspace reference packs ship beside the workspace registry and share path helpers via a hashed tsdown chunk.
   '@deepseek-ai/dsh-workspace': ['lib/reference-packs.js', 'lib/paths-*.js'],
-  // Artifact snapshots ship beside workspace-changes and share comparison helpers via a hashed tsdown chunk.
-  '@deepseek-ai/dsh-workspace-changes': ['lib/artifact-snapshots.js', 'lib/compare-*.js'],
+  // Artifact snapshots and Office prewarm ship beside workspace-changes and share comparison helpers via a hashed tsdown chunk.
+  '@deepseek-ai/dsh-workspace-changes': ['lib/artifact-snapshots.js', 'lib/office-prewarm.js', 'lib/compare-*.js'],
 }
 
 function sameStringList(actual: readonly string[] | undefined, expected: readonly string[]): boolean {
