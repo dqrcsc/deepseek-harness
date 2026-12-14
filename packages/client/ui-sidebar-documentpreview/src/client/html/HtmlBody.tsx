@@ -3,10 +3,13 @@ import { useEffect, useMemo, useState } from 'react'
 import type { ReactNode } from 'react'
 import clsx from 'clsx'
 import { Button } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import { pathPartsOf } from '@deepseek-ai/dsh-util-workspace-path'
 import type { InjectFace, PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
 import type { DocumentPreviewProps } from '../document/contract.ts'
 import { LoadingIndicator } from '../LoadingIndicator.tsx'
+import { hostFileOf } from '../rpc.ts'
+import { RegionOverlay, type RegionOverlayLabels } from '../annotations/RegionOverlay.tsx'
 import { createHtmlDocument } from './bootstrap.ts'
 import { createBasicHtmlDocument } from './basic-document.ts'
 import { packHtml } from './pack.ts'
@@ -104,7 +107,15 @@ export function HtmlBody({
   const interactivePreview = useInteractivePreview(value => value)
   const { tab } = useTabInfo()
   const [viewport, setViewport] = useState<HtmlViewportPreset>('desktop')
+  const [boxMode, setBoxMode] = useState(false)
   const [interactiveUrl, setInteractiveUrl] = useState<string | undefined>(undefined)
+  const hostFile = useMemo(() => hostFileOf(resourceAddress), [resourceAddress])
+  const targetLabel = useMemo(() => pathPartsOf(hostFile.path).name, [hostFile.path])
+  const regionLabels = useMemo<RegionOverlayLabels>(() => ({
+    placeholder: t('boxPlaceholder'),
+    save: t('boxSave'),
+    cancel: t('boxCancel'),
+  }), [t])
   useEffect(() => {
     if (!interactivePreview) setResources([])
   }, [interactivePreview, setResources])
@@ -138,9 +149,20 @@ export function HtmlBody({
             </Button>
           ))}
         </div>
-        <Button size="sm" variant="outline" onClick={openInNewTab}>
-          {t('openNewTab')}
-        </Button>
+        <div className={css.toolbarActions}>
+          <Button
+            size="sm"
+            variant={boxMode ? 'primary' : 'ghost'}
+            aria-pressed={boxMode}
+            data-html-box-toggle=""
+            onClick={() => { setBoxMode(v => !v) }}
+          >
+            {t('boxAnnotate')}
+          </Button>
+          <Button size="sm" variant="outline" onClick={openInNewTab}>
+            {t('openNewTab')}
+          </Button>
+        </div>
       </div>
       <div className={css.stage}>
         {interactivePreview
@@ -160,6 +182,16 @@ export function HtmlBody({
             />
           )
           : <BasicHtmlFrame data={content.data} frameName={frameName} viewport={viewport} t={t} />}
+        <RegionOverlay
+          sessionId={hostFile.sessionId}
+          targetPath={hostFile.path}
+          targetLabel={targetLabel}
+          targetKind="html"
+          resourceAddress={resourceAddress}
+          viewport={viewport}
+          active={boxMode}
+          labels={regionLabels}
+        />
       </div>
     </div>
   )

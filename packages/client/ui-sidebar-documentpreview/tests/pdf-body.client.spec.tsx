@@ -58,9 +58,11 @@ afterEach(() => {
 class IntersectionObserverStub {
   static instances: IntersectionObserverStub[] = []
   readonly observed = new Set<Element>()
+  readonly options: IntersectionObserverInit | undefined
   disconnected = false
 
-  constructor(private readonly callback: IntersectionObserverCallback) {
+  constructor(private readonly callback: IntersectionObserverCallback, options?: IntersectionObserverInit) {
+    this.options = options
     IntersectionObserverStub.instances.push(this)
   }
 
@@ -68,8 +70,9 @@ class IntersectionObserverStub {
   unobserve(element: Element): void { this.observed.delete(element) }
   disconnect(): void { this.disconnected = true; this.observed.clear() }
   takeRecords(): IntersectionObserverEntry[] { return [] }
-  intersect(element: Element, isIntersecting: boolean): void {
-    this.callback([{ target: element, isIntersecting } as IntersectionObserverEntry], this as unknown as IntersectionObserver)
+  intersect(element: Element, isIntersecting: boolean, intersectionRatio = isIntersecting ? 1 : 0): void {
+    const entry = { target: element, isIntersecting, intersectionRatio } as IntersectionObserverEntry
+    this.callback([entry], this as unknown as IntersectionObserver)
   }
 }
 
@@ -360,7 +363,7 @@ describe('PDF body', () => {
     expect(screen.getByRole('alert').textContent).toContain(en.password)
   })
 
-  it('renders later pages only when they approach the viewport and records the reached page', async () => {
+  it('renders later pages only when they approach the viewport and tracks visible center page separately', async () => {
     IntersectionObserverStub.instances = []
     vi.stubGlobal('IntersectionObserver', IntersectionObserverStub)
     const h = harness()
@@ -368,16 +371,24 @@ describe('PDF body', () => {
     await act(async () => { loads[0]!.deferred.resolve(documentOf(3)) })
     expect(engine.render.mock.calls.map(([, page]) => page)).toEqual([1])
     const second = view.container.querySelector('[data-pdf-page="2"]') as HTMLElement
-    const observer = IntersectionObserverStub.instances.find(instance => instance.observed.has(second))!
-    act(() => { observer.intersect(second, false) })
+    const prerenderObserver = IntersectionObserverStub.instances.find(
+      instance => instance.options?.rootMargin === '100% 0px' && instance.observed.has(second),
+    )!
+    const viewportObserver = IntersectionObserverStub.instances.find(
+      instance => instance.options?.rootMargin === '-25% 0px -25% 0px' && instance.observed.has(second),
+    )!
+    act(() => { prerenderObserver.intersect(second, false) })
     expect(engine.render.mock.calls.map(([, page]) => page)).toEqual([1])
-    await act(async () => { observer.intersect(second, true) })
+    await act(async () => { prerenderObserver.intersect(second, true) })
     expect(engine.render.mock.calls.map(([, page]) => page)).toEqual([1, 2])
+    // Approaching pre-render margin must not prematurely jump the active visible page.
+    expect(h.instance.getSnapshot().byTab[h.tabId]?.page).toBeUndefined()
+    await act(async () => { viewportObserver.intersect(second, true, 0.75) })
     expect(h.instance.getSnapshot().byTab[h.tabId]?.page).toBe(2)
     expect(screen.getByRole('img', { name: 'PDF page 2' })).toBeTruthy()
     view.unmount()
     expect(IntersectionObserverStub.instances.every(instance => instance.disconnected)).toBe(true)
-    act(() => { observer.intersect(second, true) })
+    act(() => { prerenderObserver.intersect(second, true) })
     expect(engine.render.mock.calls.map(([, page]) => page)).toEqual([1, 2])
   })
 

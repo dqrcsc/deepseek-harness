@@ -396,7 +396,7 @@ export function apply(ctx: ClientContext): void {
           hooks: { planAnnotations: annotations?.storeFor(sessionId) ?? emptyPlanAnnotations },
           consumePlanAnnotations: () => {
             if (annotations === undefined) return
-            const planNotes = annotations.list(sessionId).filter(item => item.targetKind === 'plan')
+            const planNotes = annotations.list(sessionId).filter(item => item.targetKind === 'plan' && item.status === 'draft')
             if (planNotes.length === 0) return
             const actx = ctx.sessions.scope(sessionId)
             const conversation = actx?.get('conversation')

@@ -208,7 +208,13 @@ function SplitColumns({ hunks, highlights, onSelectLine }: {
                 const cell = row[side]
                 const spans = cell === undefined ? undefined : highlights[position]?.[side === 'left' ? 'old' : 'new']?.get(cell.no)
                 return (
-                  <div key={at} className={`${css.sideLine} ${cell === undefined ? css.empty : css[cell.kind]}`} data-diff-line={splitRowKind(row)}>
+                  <div
+                    key={at}
+                    className={`${css.sideLine} ${cell === undefined ? css.empty : css[cell.kind]}`}
+                    data-diff-line={splitRowKind(row)}
+                    data-diff-old-line={side === 'left' && cell !== undefined ? cell.no : undefined}
+                    data-diff-new-line={side === 'right' && cell !== undefined ? cell.no : undefined}
+                  >
                     <span
                       className={css.number}
                       onClick={cell !== undefined && onSelectLine !== undefined
@@ -254,7 +260,10 @@ function TextDiff({ diff, split, wrap, onSelectLine, t }: {
             const right = row.right
             return (
               <div key={at} className={css.splitLine} data-diff-line={splitRowKind(row)}>
-                <span className={`${css.cell} ${left === undefined ? css.empty : css[left.kind]}`}>
+                <span
+                  className={`${css.cell} ${left === undefined ? css.empty : css[left.kind]}`}
+                  data-diff-old-line={left?.no}
+                >
                   <span
                     className={css.number}
                     onClick={left !== undefined && onSelectLine !== undefined
@@ -265,7 +274,10 @@ function TextDiff({ diff, split, wrap, onSelectLine, t }: {
                   </span>
                   <DiffText text={left?.text ?? ''} spans={left === undefined ? undefined : highlighted?.old?.get(left.no)} />
                 </span>
-                <span className={`${css.cell} ${right === undefined ? css.empty : css[right.kind]}`}>
+                <span
+                  className={`${css.cell} ${right === undefined ? css.empty : css[right.kind]}`}
+                  data-diff-new-line={right?.no}
+                >
                   <span
                     className={css.number}
                     onClick={right !== undefined && onSelectLine !== undefined
@@ -279,7 +291,13 @@ function TextDiff({ diff, split, wrap, onSelectLine, t }: {
               </div>
             )
           }) : hunkRows(hunk).map((row, at) => (
-            <div key={at} className={`${css.line} ${css[row.kind]}`} data-diff-line={row.kind}>
+            <div
+              key={at}
+              className={`${css.line} ${css[row.kind]}`}
+              data-diff-line={row.kind}
+              data-diff-old-line={row.old}
+              data-diff-new-line={row.new}
+            >
               <span
                 className={css.number}
                 onClick={row.old !== undefined && onSelectLine !== undefined

@@ -33,6 +33,12 @@
       "path": "../../fs/fs"
     },
     {
+      "path": "../../api/workspace-files/tsconfig.host.json"
+    },
+    {
+      "path": "../../document/office-kit"
+    },
+    {
       "path": "../../session/working-directory"
     }
   ]

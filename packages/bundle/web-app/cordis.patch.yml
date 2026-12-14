@@ -332,6 +332,9 @@
       name: '@deepseek-ai/dsh-office-kit'
       config:
         outputDirectory: !!js dshHomePath('office-kit', 'outputs')
+        previewCacheDirectory: !!js dshHomePath('office-kit', 'preview-cache')
+        maxDiskCacheBytes: 262144000
+        maxImageResolution: 144
 
     # Every profile uses the packaged Office skills. Desktop supplies their Python
     # environment through the primary runtime named by DSH_PRIMARY_RUNTIME and
@@ -438,6 +441,13 @@
       name: '@deepseek-ai/dsh-workspace-changes/artifact-snapshots'
       config:
         storageDir: !!js dshHomePath('artifact-snapshots')
+
+    # Debounced background Office PDF prewarming triggered by artifact snapshots
+    # and tool outputs so preview clicks hit warm memory or disk cache.
+    - id: office-prewarm
+      name: '@deepseek-ai/dsh-workspace-changes/office-prewarm'
+      config:
+        debounceMs: 300
 
     # Workspace-scoped read-only reference directory packs (Context Pack) for
     # shared templates, metric dictionaries, and reference libraries.

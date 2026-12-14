@@ -9,8 +9,8 @@ import { AttachmentRail } from '../AttachmentRail.tsx'
 import type { AttachmentRailItem } from '../AttachmentRail.tsx'
 import { DropOverlay } from '../DropOverlay.tsx'
 import { FileCard } from '../FileCard.tsx'
-import { ImageLightbox } from '@deepseek-ai/dsh-client-ui-primitives/client'
-import { attachmentRailLabels, dropOverlayLabels, fileCardLabels, lightboxLabels } from './labels.ts'
+import { ImageLightbox, VisualAnnotatorModal } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import { annotatorLabels, attachmentRailLabels, dropOverlayLabels, fileCardLabels, lightboxLabels } from './labels.ts'
 import { installDocumentDropEvents } from './drop-events.ts'
 import type { InjectFace } from '@deepseek-ai/dsh-client-ui-slots/client'
 import css from './ComposerAttachments.module.css'
@@ -27,22 +27,26 @@ export interface ComposerAttachmentsInjected {
 
 /** The owner share and locale seat the attachment rail reads from its slot props. */
 type ComposerAttachmentsInput = Pick<ComposerAttachmentsProps,
-  | 'attachments' | 'canAcceptDrop' | 'onAddFiles' | 'onRemoveAttachment' | 'uploads' | 'onRetryFile'
+  | 'attachments' | 'canAcceptDrop' | 'onAddFiles' | 'onRemoveAttachment' | 'onReplaceAttachment' | 'uploads' | 'onRetryFile'
   | 'uploadFailureText' | 'dropLimits' | 't' | 'useDocumentPortal'>
 
-/** Draft image previews, pending-file cards, drop target, and original-image preview. */
+/** Draft image previews, pending-file cards, drop target, original-image preview, and lightweight screenshot annotator. */
 export function ComposerAttachments({
-  attachments, canAcceptDrop, onAddFiles, onRemoveAttachment, uploads, onRetryFile, uploadFailureText, dropLimits, t, readFileDrag,
+  attachments, canAcceptDrop, onAddFiles, onRemoveAttachment, onReplaceAttachment, uploads, onRetryFile,
+  uploadFailureText, dropLimits, t, readFileDrag,
   useDocumentPortal,
 }: ComposerAttachmentsInput & InjectFace<ComposerAttachmentsInjected>) {
   const Portal = useDocumentPortal()
   const [preview, setPreview] = useState<ComposerImageAttachment | null>(null)
+  const [annotating, setAnnotating] = useState<ComposerImageAttachment | null>(null)
   const [dragActive, setDragActive] = useState(false)
   const dragDepth = useRef(0)
   const closePreview = useCallback(() => { setPreview(null) }, [])
+  const closeAnnotator = useCallback(() => { setAnnotating(null) }, [])
   useEffect(() => {
     if (preview !== null && !attachments.some(attachment => attachment.id === preview.id)) setPreview(null)
-  }, [attachments, preview])
+    if (annotating !== null && !attachments.some(attachment => attachment.id === annotating.id)) setAnnotating(null)
+  }, [annotating, attachments, preview])
 
   useEffect(() => {
     return installDocumentDropEvents(canAcceptDrop, onAddFiles, dragDepth, setDragActive, readFileDrag)
@@ -145,6 +149,17 @@ export function ComposerAttachments({
                       />
                     </span>
                   )}
+                  {upload?.status !== 'uploading' && upload?.status !== 'error' && canAcceptDrop && (
+                    <button
+                      type="button"
+                      className={css.annotate}
+                      data-attachment-annotate={attachment.id}
+                      aria-label={t('image.annotate')}
+                      onClick={() => { setAnnotating(attachment) }}
+                    >
+                      {t('image.annotate')}
+                    </button>
+                  )}
                   <button
                     type="button"
                     className={css.remove}
@@ -164,7 +179,34 @@ export function ComposerAttachments({
           src={preview.previewUrl}
           alt={preview.file.name || t('image.original')}
           labels={lightboxLabels(t)}
+          primaryAction={canAcceptDrop && uploads[preview.id]?.status !== 'uploading' && uploads[preview.id]?.status !== 'error'
+            ? {
+              label: t('image.annotate'),
+              onClick: () => {
+                const target = preview
+                setPreview(null)
+                setAnnotating(target)
+              },
+            }
+            : undefined}
           onClose={closePreview}
+        />
+      )}
+      {annotating !== null && (
+        <VisualAnnotatorModal
+          open={true}
+          src={annotating.previewUrl}
+          filename={annotating.file.name || 'screenshot.png'}
+          labels={annotatorLabels(t)}
+          onClose={closeAnnotator}
+          onApply={(annotatedFile) => {
+            if (onReplaceAttachment !== undefined) {
+              onReplaceAttachment(annotating.id, annotatedFile)
+            } else {
+              onRemoveAttachment(annotating.id)
+              onAddFiles([annotatedFile])
+            }
+          }}
         />
       )}
     </>

@@ -81,6 +81,32 @@
   to { transform: translateX(220%); }
 }
 
+.annotate {
+  position: absolute;
+  bottom: 4px;
+  left: 4px;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 18px;
+  padding: 0 5px;
+  border: none;
+  border-radius: 999px;
+  background: var(--dsw-alias-button-contrast-fill);
+  color: var(--dsw-alias-label-primary-inverted);
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.2s ease-in-out;
+}
+
+.annotate:focus-visible {
+  opacity: 1;
+}
+
 .remove {
   position: absolute;
   top: 4px;
@@ -106,19 +132,22 @@
 }
 
 @media (hover: hover) {
-  .imageItem:hover .remove {
+  .imageItem:hover .remove,
+  .imageItem:hover .annotate {
     opacity: 1;
   }
 }
 
 @media (hover: none), (pointer: coarse) {
-  .remove {
+  .remove,
+  .annotate {
     opacity: 1;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .remove {
+  .remove,
+  .annotate {
     transition: none;
   }
 

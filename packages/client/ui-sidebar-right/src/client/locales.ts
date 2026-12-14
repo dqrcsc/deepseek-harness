@@ -57,6 +57,16 @@ export const zh = {
   'annotation.cancel': '取消',
   'annotation.save': '加入批注池',
   'annotation.remove': '移除',
+  'annotation.inlinePill': '+ 批注',
+  'annotation.inlineDialog': '添加划词批注',
+  'annotation.inlinePlaceholder': '输入修改意见…（Enter 保存，Shift+Enter 换行）',
+  'annotation.inlineShortcutHint': 'Enter 保存',
+  'annotation.editDialog': '编辑批注',
+  'annotation.saveEdit': '保存修改',
+  'annotation.markResolved': '已解决',
+  'annotation.followUp': '继续追改',
+  'annotation.sentStatus': '待复核',
+  'annotation.locate': '定位',
 } satisfies Record<string, string>
 
 /** Right-Sidebar dictionary key union. */
@@ -113,6 +123,16 @@ export const en = {
   'annotation.cancel': 'Cancel',
   'annotation.save': 'Add to draft',
   'annotation.remove': 'Remove',
+  'annotation.inlinePill': '+ Annotate',
+  'annotation.inlineDialog': 'Add inline annotation',
+  'annotation.inlinePlaceholder': 'Enter feedback… (Enter to save, Shift+Enter for newline)',
+  'annotation.inlineShortcutHint': 'Enter to save',
+  'annotation.editDialog': 'Edit annotation',
+  'annotation.saveEdit': 'Save changes',
+  'annotation.markResolved': 'Resolved',
+  'annotation.followUp': 'Follow up',
+  'annotation.sentStatus': 'Pending review',
+  'annotation.locate': 'Locate',
 } satisfies Record<SidebarRightKey, string>
 
 /** Japanese copy, checked against the English keys. */
@@ -166,6 +186,16 @@ export const ja = {
   'annotation.cancel': 'キャンセル',
   'annotation.save': 'ドラフトに追加',
   'annotation.remove': '削除',
+  'annotation.inlinePill': '+ 注釈',
+  'annotation.inlineDialog': 'インライン注釈を追加',
+  'annotation.inlinePlaceholder': '修正内容を入力…（Enter で保存、Shift+Enter で改行）',
+  'annotation.inlineShortcutHint': 'Enter で保存',
+  'annotation.editDialog': '注釈を編集',
+  'annotation.saveEdit': '変更を保存',
+  'annotation.markResolved': '解決済み',
+  'annotation.followUp': '再修正',
+  'annotation.sentStatus': '確認待ち',
+  'annotation.locate': '移動',
 } satisfies Record<keyof typeof en, string>
 
 /** Spanish dictionary, checked against the English keys. */
@@ -219,6 +249,16 @@ export const es = {
   'annotation.cancel': 'Cancelar',
   'annotation.save': 'Añadir',
   'annotation.remove': 'Eliminar',
+  'annotation.inlinePill': '+ Anotar',
+  'annotation.inlineDialog': 'Añadir anotación en línea',
+  'annotation.inlinePlaceholder': 'Escribe un comentario… (Enter para guardar)',
+  'annotation.inlineShortcutHint': 'Enter para guardar',
+  'annotation.editDialog': 'Editar anotación',
+  'annotation.saveEdit': 'Guardar cambios',
+  'annotation.markResolved': 'Resuelto',
+  'annotation.followUp': 'Seguir editando',
+  'annotation.sentStatus': 'Pendiente de revisión',
+  'annotation.locate': 'Ubicar',
 } satisfies Record<keyof typeof en, string>
 
 /** French dictionary, checked against the English keys. */
@@ -272,6 +312,16 @@ export const fr = {
   'annotation.cancel': 'Annuler',
   'annotation.save': 'Ajouter',
   'annotation.remove': 'Retirer',
+  'annotation.inlinePill': '+ Annoter',
+  'annotation.inlineDialog': 'Ajouter une annotation en ligne',
+  'annotation.inlinePlaceholder': 'Saisissez votre remarque… (Entrée pour enregistrer)',
+  'annotation.inlineShortcutHint': 'Entrée pour enregistrer',
+  'annotation.editDialog': 'Modifier l’annotation',
+  'annotation.saveEdit': 'Enregistrer',
+  'annotation.markResolved': 'Résolu',
+  'annotation.followUp': 'Relancer',
+  'annotation.sentStatus': 'À vérifier',
+  'annotation.locate': 'Localiser',
 } satisfies Record<keyof typeof en, string>
 
 /** German dictionary, checked against the English keys. */
@@ -325,6 +375,16 @@ export const de = {
   'annotation.cancel': 'Abbrechen',
   'annotation.save': 'Hinzufügen',
   'annotation.remove': 'Entfernen',
+  'annotation.inlinePill': '+ Anmerken',
+  'annotation.inlineDialog': 'Inline-Anmerkung hinzufügen',
+  'annotation.inlinePlaceholder': 'Feedback eingeben… (Enter zum Speichern)',
+  'annotation.inlineShortcutHint': 'Enter zum Speichern',
+  'annotation.editDialog': 'Anmerkung bearbeiten',
+  'annotation.saveEdit': 'Änderungen speichern',
+  'annotation.markResolved': 'Erledigt',
+  'annotation.followUp': 'Nachbessern',
+  'annotation.sentStatus': 'Zur Prüfung',
+  'annotation.locate': 'Springen',
 } satisfies Record<keyof typeof en, string>
 
 /** Russian dictionary, checked against the English keys. */
@@ -378,6 +438,16 @@ export const ru = {
   'annotation.cancel': 'Отмена',
   'annotation.save': 'Добавить',
   'annotation.remove': 'Удалить',
+  'annotation.inlinePill': '+ Заметка',
+  'annotation.inlineDialog': 'Добавить встроенную заметку',
+  'annotation.inlinePlaceholder': 'Введите комментарий… (Enter для сохранения)',
+  'annotation.inlineShortcutHint': 'Enter для сохранения',
+  'annotation.editDialog': 'Редактировать заметку',
+  'annotation.saveEdit': 'Сохранить',
+  'annotation.markResolved': 'Решено',
+  'annotation.followUp': 'Доработать',
+  'annotation.sentStatus': 'На проверке',
+  'annotation.locate': 'Перейти',
 } satisfies Record<keyof typeof en, string>
 
 /** Portuguese dictionary, checked against the English keys. */
@@ -431,4 +501,14 @@ export const pt = {
   'annotation.cancel': 'Cancelar',
   'annotation.save': 'Adicionar',
   'annotation.remove': 'Remover',
+  'annotation.inlinePill': '+ Anotar',
+  'annotation.inlineDialog': 'Adicionar anotação inline',
+  'annotation.inlinePlaceholder': 'Digite seu comentário… (Enter para salvar)',
+  'annotation.inlineShortcutHint': 'Enter para salvar',
+  'annotation.editDialog': 'Editar anotação',
+  'annotation.saveEdit': 'Salvar alterações',
+  'annotation.markResolved': 'Resolvido',
+  'annotation.followUp': 'Continuar',
+  'annotation.sentStatus': 'Em revisão',
+  'annotation.locate': 'Localizar',
 } satisfies Record<keyof typeof en, string>

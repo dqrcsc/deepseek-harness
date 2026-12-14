@@ -47,18 +47,23 @@ function annotationKindFor(rendererId: string): AnnotationBarInput['targetKind']
   if (rendererId.endsWith('/pdf')) return 'pdf'
   if (rendererId.endsWith('/excel')) return 'excel'
   if (rendererId.endsWith('/html')) return 'html'
+  if (rendererId.endsWith('/image')) return 'image'
   if (rendererId.endsWith('/code')) return 'code'
   return 'document'
 }
 
 const AnnotationBarSeat = memo(function AnnotationBarSeat({
-  renderFactorySlot, targetPath, targetLabel, targetKind, getSelectionText,
+  renderFactorySlot, targetPath, targetLabel, targetKind, resourceAddress, getSelectionText, containerRef, currentPage, totalPages,
 }: PropsRenderFactories & AnnotationBarInput): ReactNode {
   return renderFactorySlot('sidebar.preview.annotationBar', {
     targetPath,
     targetLabel,
     targetKind,
+    ...(resourceAddress === undefined ? {} : { resourceAddress }),
     ...(getSelectionText === undefined ? {} : { getSelectionText }),
+    ...(containerRef === undefined ? {} : { containerRef }),
+    ...(currentPage === undefined ? {} : { currentPage }),
+    ...(totalPages === undefined ? {} : { totalPages }),
   })
 })
 
@@ -125,6 +130,21 @@ export function TextPreview({
   const scrollportRef = useRef<HTMLElement | null>(null)
   const storedScrollTopRef = useRef(0)
   const [menuOpen, setMenuOpen] = useState(false)
+  const [pdfPage, setPdfPage] = useState<{ readonly page: number; readonly totalPages: number } | undefined>(undefined)
+  useEffect(() => {
+    setPdfPage(undefined)
+    if (typeof window === 'undefined') return
+    const onPageChange = (event: Event): void => {
+      type PdfPageDetail = { readonly resourceAddress?: string; readonly page?: number; readonly totalPages?: number }
+      const detail = (event as CustomEvent<PdfPageDetail | null>).detail
+      if (detail === null || detail.resourceAddress !== tab.contentId) return
+      if (typeof detail.page === 'number' && typeof detail.totalPages === 'number') {
+        setPdfPage({ page: detail.page, totalPages: detail.totalPages })
+      }
+    }
+    window.addEventListener('reins:pdf-page-change', onPageChange)
+    return () => { window.removeEventListener('reins:pdf-page-change', onPageChange) }
+  }, [tab.contentId])
   const absolutePath = meta.value?.absolutePath ?? current?.complete?.absolutePath
   const displayPath = absolutePath ?? file.path
   // Contributions that hand the file to the Host wait for its Host path.
@@ -291,7 +311,10 @@ export function TextPreview({
       targetPath={displayPath}
       targetLabel={name}
       targetKind={annotationTargetKind}
+      resourceAddress={tab.contentId}
       getSelectionText={readPreviewSelection}
+      containerRef={bodyRef}
+      {...(pdfPage === undefined ? {} : { currentPage: pdfPage.page, totalPages: pdfPage.totalPages })}
     />
   )
   const loadNext = (): void => {

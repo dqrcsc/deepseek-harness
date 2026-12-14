@@ -4,7 +4,7 @@
  * side, wrapped or scrolling, and controls to open the file itself.
  */
 import { selectSessionDirectory } from '@deepseek-ai/dsh-api-session-controller/client/directories'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import {
   IconChevronDownOutlineRegular, IconCompareSplitOutlineRegular, IconInspectOutlineRegular,
@@ -110,12 +110,13 @@ export function ReviewTab({
   }, [file, diffState, sessionId, seq, index, loadChangesDiff])
   const phase = usePresentedOpen(value => file === undefined ? undefined : value[changedFileUrl(sessionId, seq, index)])
   const [menuOpen, setMenuOpen] = useState(false)
+  const containerRef = useRef<HTMLDivElement | null>(null)
   const split = state?.split === true
   const wrap = state?.wrap === true
   const native = host !== null && host !== 'error' && host.available && phase !== 'nativeUnavailable'
   const summaryState = summary === undefined || summary === 'loading' ? 'loading' : summary === 'missing' ? 'missing' : 'ready'
   return (
-    <div className={`${diffCss.root} ${css.root}`} data-changes-review data-review-state={summaryState}>
+    <div ref={containerRef} className={`${diffCss.root} ${css.root}`} data-changes-review data-review-state={summaryState}>
       <div className={diffCss.header}>
         {file === undefined
           ? <span className={css.selectorLabel}>{t('review.title', { turn: String(coordinates.turn) })}</span>
@@ -166,6 +167,7 @@ export function ReviewTab({
           const detail: AddAnnotationEventDetail = {
             sessionId,
             targetPath: file.path,
+            resourceAddress: tab.contentId,
             anchor: { kind: 'diff-line', side, line, snippet },
           }
           window.dispatchEvent(new CustomEvent('reins:add-annotation', { detail }))
@@ -175,6 +177,8 @@ export function ReviewTab({
         targetPath: file.path,
         targetLabel: file.display,
         targetKind: 'diff',
+        resourceAddress: tab.contentId,
+        containerRef,
       })}
     </div>
   )

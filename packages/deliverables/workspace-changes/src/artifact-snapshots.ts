@@ -156,6 +156,15 @@ declare module '@deepseek-ai/cordis' {
     /** Persistent content-addressable artifact snapshot service. */
     artifactSnapshots: ArtifactSnapshotsService
   }
+  interface Events {
+    /**
+     * Emitted after a new artifact revision is persisted to the session snapshot index.
+     * @mode emit
+     * @param revision - Newly persisted artifact revision record.
+     * @param workspaceRoot - Absolute workspace root recorded for the session.
+     */
+    'artifact-snapshots/recorded'(revision: ArtifactRevision, workspaceRoot: string): void
+  }
 }
 
 interface FileFingerprint {
@@ -227,10 +236,12 @@ export class ArtifactSnapshotEngine implements ArtifactSnapshotsService {
   /**
    * @param config - validated bounds and storage root.
    * @param warn - diagnostic reporter for recoverable scan or I/O issues.
+   * @param onRecorded - optional observer notified whenever a new revision is persisted.
    */
   constructor(
     private readonly config: ArtifactSnapshotsConfig,
     private readonly warn: (message: string) => void = () => {},
+    private readonly onRecorded?: (revision: ArtifactRevision, workspaceRoot: string) => void,
   ) {
     this.blobsDir = join(config.storageDir, 'blobs')
     this.sessionsDir = join(config.storageDir, 'sessions')
@@ -699,6 +710,7 @@ export class ArtifactSnapshotEngine implements ArtifactSnapshotsService {
       join(this.sessionsDir, safeSessionFileName(sessionId)),
       `${JSON.stringify(nextIndex, null, 2)}\n`,
     )
+    this.onRecorded?.(created, nextIndex.workspaceRoot)
     return created
   }
 
@@ -761,7 +773,11 @@ export function apply(ctx: Context, config: ArtifactSnapshotsConfig): void {
     }
   }
 
-  const engine = new ArtifactSnapshotEngine(config, (message) => { ctx.logger.warn(message) })
+  const engine = new ArtifactSnapshotEngine(
+    config,
+    (message) => { ctx.logger.warn(message) },
+    (revision, workspaceRoot) => { ctx.emit('artifact-snapshots/recorded', revision, workspaceRoot) },
+  )
   const mutations = new WeakMap<object, SessionId>()
   ctx.provide('artifactSnapshots', engine)
 

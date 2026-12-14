@@ -52,7 +52,7 @@ import { createGuidePins } from './tabs/guide/guide-pins.ts'
 import { guideTabInfoFactory, tabInfoFactory } from './tab-info.ts'
 import type { TabId } from '@deepseek-ai/dsh-client-ui-dockkit/client'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
-import type { ReviewAnnotationItem } from '@deepseek-ai/dsh-client-ui-conversation/client'
+import type { FocusAnnotationEventDetail, ReviewAnnotationItem } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import { AnnotationBar, type AnnotationBarInjected } from './annotations/AnnotationBar.tsx'
 import { defaultSeed } from './contract/seed.ts'
 
@@ -211,21 +211,67 @@ export function apply(ctx: ClientContext): void {
           hooks: { annotations: emptyAnnotations },
           available: false,
           eventName: 'reins:add-annotation',
+          focusEventName: 'reins:focus-annotation',
           formatAnchor: () => '',
           addAnnotation: () => {},
+          updateAnnotation: () => {},
           removeAnnotation: () => {},
+          resolveAnnotation: () => {},
+          reopenAnnotation: () => {},
+          focusAnnotation: () => {},
         }
       }
       return {
         hooks: { annotations: service.storeFor(sessionId) },
         available: true,
         eventName: service.eventName,
+        focusEventName: service.focusEventName,
         formatAnchor: (anchor, lang) => service.formatAnchor(anchor, lang),
         addAnnotation: (input) => { service.add(sessionId, input) },
+        updateAnnotation: (id, comment) => { service.update(sessionId, id, comment) },
         removeAnnotation: (id) => { service.remove(sessionId, id) },
+        resolveAnnotation: (id) => { service.resolve(sessionId, id) },
+        reopenAnnotation: (id, comment) => { service.reopenAsDraft(sessionId, id, comment) },
+        focusAnnotation: (id) => { service.focus(sessionId, id) },
       }
     },
   }, AnnotationBar), 'ui-sidebar-right: preview annotation bar factory')
+  if (typeof window !== 'undefined') {
+    ctx.effect(() => {
+      const onFocusAnnotation = (event: Event): void => {
+        const detail = (event as CustomEvent<FocusAnnotationEventDetail | null>).detail
+        if (detail === null || detail.revealed) return
+        const openTabs = controller.tabsIn(detail.sessionId)
+        let activated = false
+        if (detail.resourceAddress !== undefined && detail.resourceAddress.startsWith('dsh-resource://')) {
+          const activeTab = controller.active()
+          if (activeTab?.contentId !== detail.resourceAddress) {
+            controller.openResourceIn(detail.sessionId, detail.resourceAddress)
+            activated = true
+          }
+        } else {
+          const matched = openTabs.find(tab =>
+            tab.contentId === detail.targetPath
+            || tab.contentId.endsWith(`/${detail.targetPath}`)
+            || (detail.targetKind === 'diff' && tab.kind === 'changes-review'),
+          )
+          if (matched !== undefined && controller.active()?.id !== matched.id) {
+            controller.focus(matched.id)
+            activated = true
+          }
+        }
+        if (activated) {
+          requestAnimationFrame(() => {
+            window.dispatchEvent(new CustomEvent<FocusAnnotationEventDetail>('reins:focus-annotation', {
+              detail: { ...detail, revealed: true },
+            }))
+          })
+        }
+      }
+      window.addEventListener('reins:focus-annotation', onFocusAnnotation)
+      return () => { window.removeEventListener('reins:focus-annotation', onFocusAnnotation) }
+    }, 'ui-sidebar-right: focus annotation tab revealer')
+  }
   ctx.effect(() => registerSidebarShortcuts(ctx.shortcuts, controller, t, () => {
     void ctx.shortcuts.closeWindow().catch((error: unknown) => { console.error('Window close failed', error) })
   }), 'ui-sidebar-right: shortcuts')

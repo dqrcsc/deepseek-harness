@@ -2,6 +2,72 @@
   "schemaVersion": 1,
   "releases": [
     {
+      "version": "v1.4.0",
+      "date": "2026-12-14",
+      "title": {
+        "zh": "极速 PPT 预览、类 Codex 原位审阅与画面框选标注",
+        "en": "Instant Office previews, inline annotations, and visual region markup"
+      },
+      "summary": {
+        "zh": "Office / PPT 新增后台静默预热、跨重启磁盘缓存、无闪烁更新与缩略图跳页；文档与 Diff 全面升级划词原位批注与双向高亮定位；新增统一几何框选层，打通 PPT/PDF/HTML/图片「指哪改哪」局部裁图回喂、截图轻量标注及多轮复核闭环。",
+        "en": "Adds background Office prewarming, persistent disk caching, flicker-free refreshes, and slide thumbnails; upgrades documents and diffs with inline selection annotations and two-way highlight focus; introduces a shared visual markup layer for preview region snapshots, screenshot redlines, and multi-round review follow-up."
+      },
+      "highlights": [
+        {
+          "id": "v1.4.0-office-prewarm-swr-nav",
+          "kind": "feature",
+          "title": {
+            "zh": "PPT / Office 后台静默预热、磁盘缓存与无闪烁刷新",
+            "en": "Background Office prewarm, disk LRU cache, and flicker-free refresh"
+          },
+          "description": {
+            "zh": "AI 刚产出或改完 .pptx / .docx 时后台静默完成转换并写入持久化磁盘缓存，点开即秒开；文档再次修改时保留当前页画面无闪烁切换；新增顶部紧凑页码导航与可折叠幻灯片缩略图条，一键直达目标页。",
+            "en": "Silently pre-converts modified Office documents into a content-addressed disk cache for instant opening, keeps the current slide visible while refreshing, and adds a compact page stepper with collapsible slide thumbnails."
+          },
+          "action": { "kind": "none" }
+        },
+        {
+          "id": "v1.4.0-inline-codex-annotations",
+          "kind": "feature",
+          "title": {
+            "zh": "类 Codex 划词原位批注、正文高亮与双向定位",
+            "en": "Inline selection annotations, persistent highlights, and two-way focus"
+          },
+          "description": {
+            "zh": "在 Markdown、Plan、代码、PDF 与 Diff 预览中拖选文字即可原地浮出「+ 批注」快捷输入气泡，无需跳转顶部表单；正文保留高亮与编号徽章，点击任意批注即可自动切回对应标签页、跳页并脉冲聚焦原位。",
+            "en": "Select text in Markdown, Plan, Code, PDF, or Diff previews to add comments inline, keep numbered highlights on the document, and jump back to the exact paragraph, slide, or diff line with a focus pulse."
+          },
+          "action": { "kind": "none" }
+        },
+        {
+          "id": "v1.4.0-region-markup-and-screenshots",
+          "kind": "feature",
+          "title": {
+            "zh": "画面框选「指哪改哪」与粘贴截图轻量标注",
+            "en": "Visual region markup for previews and pasted screenshots"
+          },
+          "description": {
+            "zh": "在 PPT、PDF、图片与 HTML 预览中开启「框选批注」即可直接画框定位局部问题并自动附带坐标与高清标注图；粘贴截图到输入框后点开「标注」即可使用同一套画布绘制红框、箭头、高亮与局部马赛克。",
+            "en": "Draw region callouts directly on PPT, PDF, image, and HTML previews to pinpoint layout issues, and annotate pasted screenshots with rectangles, arrows, highlights, and blur masks using the same canvas."
+          },
+          "action": { "kind": "none" }
+        },
+        {
+          "id": "v1.4.0-review-lifecycle-vision-dock",
+          "kind": "improvement",
+          "title": {
+            "zh": "审阅状态闭环与视觉模型智能附带裁图",
+            "en": "Multi-round review tracking with vision-aware snapshot attachment"
+          },
+          "description": {
+            "zh": "提交批注后自动识别当前模型是否支持图像输入，支持时随结构化批注自动附带局部标注图，纯文本模型自动降级为精确定位说明并提示；已发送批注转入「上一轮待复核」，可逐条定位核对、标为已解决或原地继续追改。",
+            "en": "Automatically attaches cropped markup PNGs when the active model supports image input and gracefully degrades to structured text coordinates otherwise, while tracking sent annotations for post-revision verification and follow-up."
+          },
+          "action": { "kind": "none" }
+        }
+      ]
+    },
+    {
       "version": "v1.3.3",
       "date": "2026-12-13",
       "title": {

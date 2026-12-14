@@ -22,7 +22,14 @@
   gap: 4px;
 }
 
+.toolbarActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .stage {
+  position: relative;
   display: flex;
   justify-content: center;
   flex: 1;

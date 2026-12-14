@@ -1,4 +1,4 @@
-# Reins 升级路线图与防冲突架构公约（`v1.1` – `v1.5`）
+# Reins 升级路线图与防冲突架构公约（`v1.1` – `v1.6`）
 
 本路线图基于 Reins 当前基线 `reins-v1.0.11`（上游对齐 `dsh-v0.2.3-alpha.3`）制定，并针对核心使用场景做了显式加权：**数据分析与探查、PPT 编写、方案设计等混合知识工作 > 纯大型代码开发**。
 
@@ -29,8 +29,8 @@
 |---|---|
 | Sidechat vs Branch vs Rewind | 严格遵守 append-only Session 日志铁律。`Sidechat` 为临时右栏 fork（`origin: 'side'`，不入左栏）；`Branch` 为主栏新建分支对话；`Rewind` 不删改旧事件，统一通过历史切点 fork 加工作区快照还原实现。 |
 | Steer vs Queue vs Approval/Question | 当会话阻塞于 `approval`、`plan-review` 或 `question` 时，禁止触发即时 `steer`，并提示先完成当前阻塞交互；`QueueDock` 清晰分栏展示 `next-step`（即将注入下一步）与 `next-turn`（排队下一轮）。 |
-| Plan / Markdown / HTML / PPT / Excel / Diff 批注 | 严禁各预览器各自造批注 UI。由统一的 Review Annotation Bus 维护草稿池与一键发送修改清单动作，各预览器只实现轻量的 Anchor Provider（划词 / 页码 / Sheet / 行号）。 |
-| 非 Git 目录快照 vs Git `workspace-changes` | 文件历史与回滚抽象为统一接口：非 Git 目录走基于内容哈希的轻量 Turn 快照（同时覆盖 `file-tool` 与 Python/Bash 产物）；Git 仓库在 `v1.5` 升级为完整 Git 工作区联合回滚，UI 入口唯一。 |
+| Plan / Markdown / HTML / PPT / Excel / Diff 批注与截图框选 | 严禁各预览器与截图工具各自造批注/画框 UI。由统一的 Review Annotation Bus 维护草稿池、原位定位锚点与一键回喂动作，各预览器仅提供轻量 Anchor Provider（划词 / 自动页码 / Sheet / 行号 / 画面框选坐标），截图轻量标注复用同一几何标注层。 |
+| 非 Git 目录快照 vs Git `workspace-changes` | 文件历史与回滚抽象为统一接口：非 Git 目录走基于内容哈希的轻量 Turn 快照（同时覆盖 `file-tool` 与 Python/Bash 产物）；Git 仓库在 `v1.6` 升级为完整 Git 工作区联合回滚，UI 入口唯一。 |
 | 多模型熔断路由 vs 网络层 GeoIP Failover | 网络层（`dsh-network-proxy`）只负责传输连通与节点切换；模型路由层（`v1.3`）只负责 429、配额、超时与场景分流。主会话切备选模型必记录新 `request/header` 以保护 KV Cache 与日志可回放性。 |
 | Worktree / Forge PR vs 混合知识工作区 | 所有 Git 强依赖能力（Worktree 隔离、Forge PR 面板）做成按需可选 Bundle，仅在当前目录检测到 `.git` 时露出入口，不干扰数据分析/PPT/方案目录。 |
 
@@ -43,9 +43,10 @@ flowchart LR
     V11 --> V13["v1.3 韧性·权限·记忆治理<br/>多模型熔断路由 / 命令前缀白名单 / Memory Tidy+知识源"]
     V13 --> V131["v1.3.1 更新日志与发版加固<br/>升级前预览 / What's New / 闭包门禁+自动回滚"]
     V131 --> V132["v1.3.2 每日 Token 用量看板<br/>左侧栏宽屏柱状图 / 小时桶本地时区 / 历史回填"]
-    V12 --> V14["v1.4 桌面壳层·语音多模态·迁移<br/>PWA+reins app / SenseVoice语音 / 截图轻量标注 / 迁移向导"]
-    V12 --> V15["v1.5 可选工程进阶包<br/>Git Worktree并发 / Forge PR面板 / Git联合Rewind"]
+    V12 --> V14["v1.4 极速预览与类 Codex 原位审阅<br/>PPT后台预热+无闪烁刷新 / 原位划词+双向定位 / 画面框选+截图轻量标注"]
     V132 -.-> V14
+    V14 --> V15["v1.5 桌面级壳层·语音多模态·迁移<br/>PWA+reins app / SenseVoice语音+朗读 / 一键迁移向导"]
+    V14 --> V16["v1.6 可选工程进阶包<br/>Git Worktree并发 / Forge PR面板 / Git联合Rewind"]
 ```
 
 ## 4. 各版本整合清单
@@ -87,7 +88,7 @@ flowchart LR
 3. 升级后首次打开自动弹出「新版亮点（What's New）」并支持一键「去试试 / 去设置」直达，配合设置页与侧栏底栏常驻历史更新日志时间线；
 4. 合并修复 `v1.3.0` 分片 chunk 漏打导致的启动插件报错，新增 AST 相对导入闭包门禁与升级后核心 Web 插件健康检测自动回滚机制。
 
-### `v1.3.2`（规划中）· 每日 Token 用量看板与账本可靠性修复
+### `v1.3.2`（已发布，含 `v1.3.3` 热修）· 每日 Token 用量看板与账本可靠性修复
 
 紧接 `v1.3.1` 推出的独立快发版，补齐 Codex 风格的每日 Token 消耗可视化，并根治 `v1.3.0` 用量账本的持久化与口径隐患，详细设计见 [v1.3.2-token-usage-design.md](v1.3.2-token-usage-design.md)：
 
@@ -95,15 +96,24 @@ flowchart LR
 2. 账本可靠性与防出入改造：修复重启先聊天覆写历史 `usage-rollup.json` 的竞态 Bug，切换至 `ctx.on('llm/stream')` 全量只读采集、UTC 小时桶落盘按本地时区精确聚合，并严格对齐 DSH 非重叠 Token 口径；
 3. 本地历史会话冷启动幂等回填：通过官方 `sessionPersistence` 读取升级前历史会话（严格跳过 Fork/Sidechat 继承前缀 `inheritedEventCount`），实现历史不翻倍、升级后无缝衔接。
 
-### `v1.4` · 桌面级壳层、语音多模态与零摩擦迁移
+### `v1.4`（已发布）· 极速预览与类 Codex 原位审阅工作台
 
-消除浏览器 Tab 迷路与长需求打字摩擦：
+将 `v1.2` 已跑通的预览与批注管道从“可用”打磨到“丝滑自然”，直击 PPT、方案与数据报告高频修改体验，详细设计见 [v1.4-technical-design.md](v1.4-technical-design.md)：
+
+1. **Office / PPT 预览提速与流畅渲染**：AI 产出或修改 `.pptx` / `.docx` 后后台静默预转换（点开直接命中缓存）、LibreOffice 进程复用保活、文件刷新保留旧画面无闪烁替换（stale-while-revalidate）、合理调优导出 DPI 与幻灯片缩略图快速跳页；
+2. **类 Codex 原位定位与流畅批注交互**：Markdown / Plan / Code 划词原地浮出快捷批注气泡、正文持久化高亮锚点、点击批注双向滚动定位；PPT / PDF 自动同步当前可视页码，彻底替代手填页码；
+3. **统一画面框选与截图轻量标注**：支持在 PPT / PDF / HTML 报告 / 图片预览上直接点选或框选局部区域添加批注（回喂 AI 自动附带页码与局部裁图/坐标实现“指哪改哪”），并复用同一套几何标注层承接粘贴截图后的红框、箭头、马赛克轻量标注；
+4. **精修闭环复核**：批注支持原位编辑、单条/批量回喂，并在 AI 改完新稿后核对批注处理状态。
+
+### `v1.5` · 桌面级壳层、语音多模态与零摩擦迁移
+
+消除浏览器 Tab 迷路与长需求打字摩擦（截图轻量标注已前移并入 `v1.4` 统一几何标注层）：
 
 1. PWA Manifest + `reins app`（无地址栏独立窗口模式 + 快捷唤起）；
 2. 本地 SenseVoice 语音输入 + Read Aloud 朗读（模型权重通过 CVM 镜像按需下载）；
-3. 粘贴截图后轻量标注（红框、箭头、马赛克）+ 一键导入 Codex / Claude Code 的 MCP、Skills 与 DeepSeek 官网历史记录。
+3. 零摩擦迁移向导：一键导入 Codex / Claude Code 的 MCP、Skills 与 DeepSeek 官网历史记录。
 
-### `v1.5` · 可选工程进阶包
+### `v1.6` · 可选工程进阶包
 
 面向偶尔的重度软件工程，严格按需开启，不增加非代码工作区复杂度：
 

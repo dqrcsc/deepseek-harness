@@ -110,6 +110,9 @@ export type { ArbitrateKey, ArbitrateOutcome, DraftInput, DraftQuote, DraftRefer
 export type { ComposerBlock, ComposerBlocks } from './contract/composer-blocks.ts'
 export {
   REINS_ADD_ANNOTATION_EVENT,
+  REINS_FOCUS_ANNOTATION_EVENT,
+  REINS_REVIEW_SNAPSHOT_PUT_EVENT,
+  REINS_REVIEW_SNAPSHOT_DELETE_EVENT,
   composeDraftWithAnnotations,
   createReviewAnnotationsService,
   formatReviewAnchor,
@@ -118,10 +121,16 @@ export {
 export type {
   AddAnnotationEventDetail,
   AddReviewAnnotationInput,
+  FocusAnnotationEventDetail,
   ReviewAnnotationAnchor,
   ReviewAnnotationItem,
+  ReviewAnnotationRegionRect,
+  ReviewAnnotationStatus,
   ReviewAnnotationsService,
   ReviewAnnotationTargetKind,
+  ReviewSnapshotDeleteDetail,
+  ReviewSnapshotEntry,
+  ReviewSnapshotPutDetail,
 } from './annotations/store.ts'
 
 declare module '@deepseek-ai/cordis' {

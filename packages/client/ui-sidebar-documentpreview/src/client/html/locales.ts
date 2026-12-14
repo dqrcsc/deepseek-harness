@@ -9,6 +9,10 @@ export const zh = {
   'viewport.tablet': '平板',
   'viewport.mobile': '手机',
   openNewTab: '新标签页全屏打开',
+  boxAnnotate: '框选批注',
+  boxPlaceholder: '描述该区域的修改要求…（Enter 保存）',
+  boxSave: '保存批注',
+  boxCancel: '取消',
 } satisfies Record<string, string>
 
 /** HTML renderer dictionary keys. */
@@ -25,6 +29,10 @@ export const en = {
   'viewport.tablet': 'Tablet',
   'viewport.mobile': 'Mobile',
   openNewTab: 'Open in new tab',
+  boxAnnotate: 'Box annotate',
+  boxPlaceholder: 'Describe what to change in this area… (Enter to save)',
+  boxSave: 'Save',
+  boxCancel: 'Cancel',
 } satisfies Record<HtmlPreviewKey, string>
 
 declare module '@deepseek-ai/dsh-client-ui-slots/client' {
@@ -45,6 +53,10 @@ export const ja = {
   'viewport.tablet': 'タブレット',
   'viewport.mobile': 'モバイル',
   openNewTab: '新しいタブで開く',
+  boxAnnotate: '領域注釈',
+  boxPlaceholder: 'この領域の修正内容を入力…（Enter で保存）',
+  boxSave: '保存',
+  boxCancel: 'キャンセル',
 } satisfies Record<keyof typeof en, string>
 
 /** Spanish dictionary, checked against the English keys. */
@@ -58,6 +70,10 @@ export const es = {
   'viewport.tablet': 'Tableta',
   'viewport.mobile': 'Móvil',
   openNewTab: 'Abrir en nueva pestaña',
+  boxAnnotate: 'Anotar área',
+  boxPlaceholder: 'Describe el cambio en esta zona… (Enter para guardar)',
+  boxSave: 'Guardar',
+  boxCancel: 'Cancelar',
 } satisfies Record<keyof typeof en, string>
 
 /** French dictionary, checked against the English keys. */
@@ -71,6 +87,10 @@ export const fr = {
   'viewport.tablet': 'Tablette',
   'viewport.mobile': 'Mobile',
   openNewTab: 'Ouvrir dans un onglet',
+  boxAnnotate: 'Annoter une zone',
+  boxPlaceholder: 'Décrivez la modification souhaitée… (Entrée pour enregistrer)',
+  boxSave: 'Enregistrer',
+  boxCancel: 'Annuler',
 } satisfies Record<keyof typeof en, string>
 
 /** German dictionary, checked against the English keys. */
@@ -84,6 +104,10 @@ export const de = {
   'viewport.tablet': 'Tablet',
   'viewport.mobile': 'Mobil',
   openNewTab: 'In neuem Tab öffnen',
+  boxAnnotate: 'Bereich markieren',
+  boxPlaceholder: 'Änderung für diesen Bereich beschreiben… (Enter zum Speichern)',
+  boxSave: 'Speichern',
+  boxCancel: 'Abbrechen',
 } satisfies Record<keyof typeof en, string>
 
 /** Russian dictionary, checked against the English keys. */
@@ -97,6 +121,10 @@ export const ru = {
   'viewport.tablet': 'Планшет',
   'viewport.mobile': 'Телефон',
   openNewTab: 'Открыть в новой вкладке',
+  boxAnnotate: 'Выделить область',
+  boxPlaceholder: 'Опишите правку для этой области… (Enter для сохранения)',
+  boxSave: 'Сохранить',
+  boxCancel: 'Отмена',
 } satisfies Record<keyof typeof en, string>
 
 /** Portuguese dictionary, checked against the English keys. */
@@ -110,4 +138,8 @@ export const pt = {
   'viewport.tablet': 'Tablet',
   'viewport.mobile': 'Celular',
   openNewTab: 'Abrir em nova aba',
+  boxAnnotate: 'Marcar área',
+  boxPlaceholder: 'Descreva a alteração nesta área… (Enter para salvar)',
+  boxSave: 'Salvar',
+  boxCancel: 'Cancelar',
 } satisfies Record<keyof typeof en, string>

@@ -1,14 +1,20 @@
 /**
- * Composer dock summarizing buffered cross-file artifact review annotations
- * with inline edit/delete and one-click insertion or direct submission to the Agent.
+ * Composer dock summarizing buffered cross-file artifact review annotations,
+ * smart annotated-snapshot attachment with vision-modality downgrade,
+ * and post-send pending-review verification (`draft -> sent -> resolved` / follow-up).
  */
-import { useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import clsx from 'clsx'
 import type { Context } from '@deepseek-ai/cordis'
+import type { ModelSelectionProjection } from '@deepseek-ai/dsh-agent/types'
+import type { ModelCatalog } from '@deepseek-ai/dsh-api-session-controller/types'
+import type { ImageAttachmentLimits } from '@deepseek-ai/dsh-attachment'
 import { Button, IconChevronDownOutlineRegular, IconChevronUpOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
-import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
+import { createSnapshotStore, type ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { NS } from '../locales.ts'
+import type { ConversationController } from '../service.ts'
 import {
   composeDraftWithAnnotations,
   formatReviewAnchor,
@@ -17,15 +23,52 @@ import {
 } from './store.ts'
 import css from './ReviewAnnotationsDock.module.css'
 
+const ATTACH_IMAGES_STORAGE_KEY = 'reins.review-annotations.attach-images'
+
+function readAttachImagesPref(): boolean {
+  try {
+    if (typeof localStorage === 'undefined') return true
+    const raw = localStorage.getItem(ATTACH_IMAGES_STORAGE_KEY)
+    return raw === null ? true : raw !== 'false'
+  } catch (error: unknown) {
+    void error
+    return true
+  }
+}
+
+function writeAttachImagesPref(enabled: boolean): void {
+  try {
+    if (typeof localStorage === 'undefined') return
+    localStorage.setItem(ATTACH_IMAGES_STORAGE_KEY, enabled ? 'true' : 'false')
+  } catch (error: unknown) {
+    void error
+  }
+}
+
+/** Options forwarded when submitting or inserting buffered review annotations. */
+export interface SendAnnotationsOptions {
+  /** Whether eligible offscreen-composed region PNG snapshots should be attached when the model supports images. */
+  readonly attachImages: boolean
+}
+
 /** Injected face for {@link ReviewAnnotationsDock}. */
 export interface ReviewAnnotationsDockInjected {
   readonly hooks: {
     readonly annotations: ObservableSnapshot<readonly ReviewAnnotationItem[]>
+    readonly modelSupportsImages: ObservableSnapshot<boolean>
   }
   readonly updateAnnotation: (id: string, comment: string) => void
   readonly removeAnnotation: (id: string) => void
   readonly clearAnnotations: () => void
-  readonly sendAnnotations: (items: readonly ReviewAnnotationItem[], submitImmediately: boolean) => void
+  readonly resolveAnnotation?: (id: string) => void
+  readonly resolveAllSent?: () => void
+  readonly reopenAnnotation?: (id: string, comment?: string) => void
+  readonly focusAnnotation?: (id: string) => void
+  readonly sendAnnotations: (
+    items: readonly ReviewAnnotationItem[],
+    submitImmediately: boolean,
+    options?: SendAnnotationsOptions,
+  ) => void
 }
 
 /** Composed props for {@link ReviewAnnotationsDock}. */
@@ -35,26 +78,54 @@ export type ReviewAnnotationsDockProps =
   & PropsLocale<'conversation'>
 
 /**
- * Compact dock above the Composer surfacing accumulated review annotations across open artifacts.
- * @param props - dock runtime, annotation snapshot hook, edit/send handlers, and locale copy.
- * @returns dock strip when annotations exist, otherwise null.
+ * Compact dock above the Composer surfacing accumulated draft annotations,
+ * smart annotated-snapshot attachment, and a collapsible pending-review checklist after send.
+ * @param props - dock runtime, annotation snapshot hook, lifecycle handlers, and locale copy.
+ * @returns dock strip when draft or pending-review annotations exist, otherwise null.
  */
 export function ReviewAnnotationsDock({
   useAnnotations,
+  useModelSupportsImages,
   updateAnnotation,
   removeAnnotation,
   clearAnnotations,
+  resolveAnnotation,
+  resolveAllSent,
+  reopenAnnotation,
+  focusAnnotation,
   sendAnnotations,
   t,
 }: ReviewAnnotationsDockProps): ReactNode {
-  const items = useAnnotations(list => list)
+  const allItems = useAnnotations(list => list)
+  const modelSupportsImages = useModelSupportsImages(value => value)
   const [expanded, setExpanded] = useState(false)
+  const [pendingExpanded, setPendingExpanded] = useState(false)
+  const [attachImages, setAttachImages] = useState<boolean>(readAttachImagesPref)
   const [editingId, setEditingId] = useState<string | null>(null)
   const [editingText, setEditingText] = useState('')
+  const [followUpId, setFollowUpId] = useState<string | null>(null)
+  const [followUpText, setFollowUpText] = useState('')
   const lang = typeof document !== 'undefined' && document.documentElement.lang ? document.documentElement.lang : 'zh'
 
-  const fileCount = useMemo(() => new Set(items.map(item => `${item.targetKind}:${item.targetPath}`)).size, [items])
-  if (items.length === 0) return null
+  const draftItems = useMemo(() => allItems.filter(item => item.status === 'draft'), [allItems])
+  const sentItems = useMemo(() => allItems.filter(item => item.status === 'sent'), [allItems])
+  const hasRegionDrafts = useMemo(() => draftItems.some(item => item.anchor.kind === 'region'), [draftItems])
+  const fileCount = useMemo(() => new Set(draftItems.map(item => `${item.targetKind}:${item.targetPath}`)).size, [draftItems])
+
+  useEffect(() => {
+    if (draftItems.length === 0) setExpanded(false)
+  }, [draftItems.length])
+
+  useEffect(() => {
+    if (sentItems.length === 0) setPendingExpanded(false)
+  }, [sentItems.length])
+
+  if (draftItems.length === 0 && sentItems.length === 0) return null
+
+  const toggleAttachImages = (checked: boolean): void => {
+    setAttachImages(checked)
+    writeAttachImagesPref(checked)
+  }
 
   const saveEdit = (): void => {
     if (editingId === null || editingText.trim() === '') return
@@ -63,91 +134,249 @@ export function ReviewAnnotationsDock({
     setEditingText('')
   }
 
+  const submitFollowUp = (id: string): void => {
+    reopenAnnotation?.(id, followUpText.trim() === '' ? undefined : followUpText)
+    setFollowUpId(null)
+    setFollowUpText('')
+  }
+
+  const effectiveAttachImages = attachImages && modelSupportsImages
+
   return (
     <section className={css.root} data-review-annotations-dock="" aria-label={t('annotations.dockTitle')}>
-      <div className={css.header}>
-        <button
-          type="button"
-          className={css.toggle}
-          aria-expanded={expanded}
-          onClick={() => { setExpanded(open => !open) }}
-        >
-          <span className={css.badge}>{items.length}</span>
-          <span className={css.summary}>
-            {t('annotations.dockSummary', { count: items.length, files: fileCount })}
-          </span>
-          {expanded ? <IconChevronDownOutlineRegular size={14} /> : <IconChevronUpOutlineRegular size={14} />}
-        </button>
-        <div className={css.actions}>
-          <Button size="sm" variant="ghost" onClick={clearAnnotations}>
-            {t('annotations.clear')}
-          </Button>
-          <Button size="sm" variant="outline" onClick={() => { sendAnnotations(items, false) }}>
-            {t('annotations.insertDraft')}
-          </Button>
-          <Button size="sm" variant="primary" onClick={() => { sendAnnotations(items, true) }}>
-            {t('annotations.sendAll')}
-          </Button>
-        </div>
-      </div>
-      {expanded && (
-        <ul className={css.list}>
-          {items.map(item => (
-            <li key={item.id} className={css.item} data-annotation-id={item.id}>
-              <div className={css.itemMain}>
-                <div className={css.itemMeta}>
-                  <span className={css.targetTag}>{item.targetLabel}</span>
-                  <span className={css.anchorTag} title={formatReviewAnchor(item.anchor, lang)}>
-                    {formatReviewAnchor(item.anchor, lang)}
-                  </span>
-                </div>
-                {editingId === item.id ? (
-                  <div className={css.editRow}>
-                    <input
-                      type="text"
-                      className={css.editInput}
-                      value={editingText}
-                      aria-label={t('annotations.edit')}
-                      onChange={(e) => { setEditingText(e.target.value) }}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                          e.preventDefault()
-                          saveEdit()
-                        } else if (e.key === 'Escape') {
-                          setEditingId(null)
-                        }
-                      }}
-                    />
-                    <Button size="sm" variant="primary" onClick={saveEdit}>{t('annotations.save')}</Button>
-                    <Button size="sm" variant="ghost" onClick={() => { setEditingId(null) }}>{t('templates.cancel')}</Button>
-                  </div>
-                ) : (
-                  <p className={css.commentText}>{item.comment}</p>
-                )}
-              </div>
-              {editingId !== item.id && (
-                <div className={css.itemControls}>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    onClick={() => {
-                      setEditingId(item.id)
-                      setEditingText(item.comment)
-                    }}
-                  >
-                    {t('annotations.edit')}
-                  </Button>
-                  <Button size="sm" variant="ghost" onClick={() => { removeAnnotation(item.id) }}>
-                    {t('annotations.remove')}
-                  </Button>
-                </div>
+      {draftItems.length > 0 && (
+        <>
+          <div className={css.header}>
+            <button
+              type="button"
+              className={css.toggle}
+              aria-expanded={expanded}
+              onClick={() => { setExpanded(open => !open) }}
+            >
+              <span className={css.badge}>{draftItems.length}</span>
+              <span className={css.summary}>
+                {t('annotations.dockSummary', { count: draftItems.length, files: fileCount })}
+              </span>
+              {expanded ? <IconChevronDownOutlineRegular size={14} /> : <IconChevronUpOutlineRegular size={14} />}
+            </button>
+            <div className={css.actions}>
+              {hasRegionDrafts && (
+                <label className={clsx(css.attachToggle, !modelSupportsImages && css.attachToggleDisabled)}>
+                  <input
+                    type="checkbox"
+                    data-attach-images-toggle=""
+                    checked={effectiveAttachImages}
+                    disabled={!modelSupportsImages}
+                    onChange={(e) => { toggleAttachImages(e.target.checked) }}
+                  />
+                  <span>{t('annotations.attachImages')}</span>
+                </label>
               )}
-            </li>
-          ))}
-        </ul>
+              <Button size="sm" variant="ghost" onClick={clearAnnotations}>
+                {t('annotations.clear')}
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => { sendAnnotations(draftItems, false, { attachImages: effectiveAttachImages }) }}
+              >
+                {t('annotations.insertDraft')}
+              </Button>
+              <Button
+                size="sm"
+                variant="primary"
+                onClick={() => { sendAnnotations(draftItems, true, { attachImages: effectiveAttachImages }) }}
+              >
+                {t('annotations.sendAll')}
+              </Button>
+            </div>
+          </div>
+
+          {hasRegionDrafts && !modelSupportsImages && (
+            <div className={css.fallbackNotice} data-annotations-vision-fallback="">
+              {t('annotations.textFallbackNotice')}
+            </div>
+          )}
+
+          {expanded && (
+            <ul className={css.list}>
+              {draftItems.map(item => (
+                <li key={item.id} className={css.item} data-annotation-id={item.id}>
+                  <div className={css.itemMain}>
+                    <div className={css.itemMeta}>
+                      <span className={css.targetTag}>{item.targetLabel}</span>
+                      <button
+                        type="button"
+                        className={css.anchorButton}
+                        title={t('annotations.locate')}
+                        onClick={() => { focusAnnotation?.(item.id) }}
+                      >
+                        <span className={css.anchorTag} title={formatReviewAnchor(item.anchor, lang)}>
+                          {formatReviewAnchor(item.anchor, lang)}
+                        </span>
+                      </button>
+                    </div>
+                    {editingId === item.id ? (
+                      <div className={css.editRow}>
+                        <input
+                          type="text"
+                          className={css.editInput}
+                          value={editingText}
+                          aria-label={t('annotations.edit')}
+                          onChange={(e) => { setEditingText(e.target.value) }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault()
+                              saveEdit()
+                            } else if (e.key === 'Escape') {
+                              setEditingId(null)
+                            }
+                          }}
+                        />
+                        <Button size="sm" variant="primary" onClick={saveEdit}>{t('annotations.save')}</Button>
+                        <Button size="sm" variant="ghost" onClick={() => { setEditingId(null) }}>{t('templates.cancel')}</Button>
+                      </div>
+                    ) : (
+                      <p className={css.commentText}>{item.comment}</p>
+                    )}
+                  </div>
+                  {editingId !== item.id && (
+                    <div className={css.itemControls}>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => {
+                          setEditingId(item.id)
+                          setEditingText(item.comment)
+                        }}
+                      >
+                        {t('annotations.edit')}
+                      </Button>
+                      <Button size="sm" variant="ghost" onClick={() => { removeAnnotation(item.id) }}>
+                        {t('annotations.remove')}
+                      </Button>
+                    </div>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+        </>
+      )}
+
+      {sentItems.length > 0 && (
+        <>
+          <div
+            className={clsx(css.pendingHeader, draftItems.length === 0 && css.pendingHeaderSolo)}
+            data-review-pending-strip=""
+          >
+            <button
+              type="button"
+              className={clsx(css.toggle, css.pendingToggle)}
+              aria-expanded={pendingExpanded}
+              onClick={() => { setPendingExpanded(open => !open) }}
+            >
+              <span className={clsx(css.badge, css.pendingBadge)}>{sentItems.length}</span>
+              <span className={css.summary}>
+                {t('annotations.pendingReviewSummary', { count: sentItems.length })}
+              </span>
+              {pendingExpanded ? <IconChevronDownOutlineRegular size={14} /> : <IconChevronUpOutlineRegular size={14} />}
+            </button>
+            <div className={css.actions}>
+              <Button size="sm" variant="ghost" onClick={() => { resolveAllSent?.() }}>
+                {t('annotations.resolveAll')}
+              </Button>
+            </div>
+          </div>
+
+          {pendingExpanded && (
+            <ul className={css.list} data-review-pending-list="">
+              {sentItems.map(item => (
+                <li key={item.id} className={clsx(css.item, css.itemSent)} data-pending-annotation-id={item.id}>
+                  <div className={css.itemMain}>
+                    <div className={css.itemMeta}>
+                      <span className={css.targetTag}>{item.targetLabel}</span>
+                      {item.sentRound !== undefined && (
+                        <span className={css.roundTag}>
+                          {t('annotations.roundBadge', { round: item.sentRound })}
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        className={css.anchorButton}
+                        title={t('annotations.locate')}
+                        onClick={() => { focusAnnotation?.(item.id) }}
+                      >
+                        <span className={css.anchorTag} title={formatReviewAnchor(item.anchor, lang)}>
+                          {formatReviewAnchor(item.anchor, lang)}
+                        </span>
+                      </button>
+                    </div>
+                    {followUpId === item.id ? (
+                      <div className={css.editRow}>
+                        <input
+                          type="text"
+                          className={css.editInput}
+                          value={followUpText}
+                          aria-label={t('annotations.followUp')}
+                          onChange={(e) => { setFollowUpText(e.target.value) }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault()
+                              submitFollowUp(item.id)
+                            } else if (e.key === 'Escape') {
+                              setFollowUpId(null)
+                            }
+                          }}
+                        />
+                        <Button size="sm" variant="primary" onClick={() => { submitFollowUp(item.id) }}>
+                          {t('annotations.save')}
+                        </Button>
+                        <Button size="sm" variant="ghost" onClick={() => { setFollowUpId(null) }}>
+                          {t('templates.cancel')}
+                        </Button>
+                      </div>
+                    ) : (
+                      <p className={css.commentText}>{item.comment}</p>
+                    )}
+                  </div>
+                  {followUpId !== item.id && (
+                    <div className={css.itemControls}>
+                      <Button size="sm" variant="ghost" onClick={() => { resolveAnnotation?.(item.id) }}>
+                        {t('annotations.resolve')}
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => {
+                          setFollowUpId(item.id)
+                          setFollowUpText(item.comment)
+                        }}
+                      >
+                        {t('annotations.followUp')}
+                      </Button>
+                    </div>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+        </>
       )}
     </section>
   )
+}
+
+function modelSupportsImagesInCatalog(
+  catalog: ModelCatalog | undefined,
+  selection: { readonly provider: string; readonly model: string } | null | undefined,
+): boolean {
+  if (catalog === undefined) return true
+  const effective = selection ?? catalog.default
+  const group = catalog.groups.find(g => g.id === effective.provider)
+  const entry = group?.models.find(m => m.id === effective.model)
+  if (entry?.inputModalities === undefined) return true
+  return entry.inputModalities.includes('image')
 }
 
 /**
@@ -160,33 +389,115 @@ export function createReviewAnnotationsDockEntry(service: ReviewAnnotationsServi
     name: 'conversation-review-annotations-dock',
     inject: ['slots', 'conversation', 'sessions'] as const,
     apply(ctx: Context): void {
+      let cachedCatalog: ModelCatalog | undefined
+      let catalogPromise: Promise<ModelCatalog | undefined> | undefined
+      const loadCatalog = (): Promise<ModelCatalog | undefined> => {
+        if (cachedCatalog !== undefined) return Promise.resolve(cachedCatalog)
+        if (catalogPromise !== undefined) return catalogPromise
+        const remote = ctx.get('remote') as { readonly session?: { readonly modelCatalog?: () => Promise<{ readonly ok: boolean; readonly value?: ModelCatalog }> } } | undefined
+        if (remote?.session?.modelCatalog === undefined) return Promise.resolve(undefined)
+        catalogPromise = remote.session.modelCatalog().then((res) => {
+          if (res.ok && res.value !== undefined) cachedCatalog = res.value
+          return cachedCatalog
+        }).catch(() => undefined)
+        return catalogPromise
+      }
+
+      const visionStores = new Map<SessionId, ReturnType<typeof createSnapshotStore<boolean>>>()
+      const ensureVisionStore = (sessionId: SessionId): ObservableSnapshot<boolean> => {
+        let store = visionStores.get(sessionId)
+        if (store !== undefined) return store
+        store = createSnapshotStore<boolean>(true)
+        visionStores.set(sessionId, store)
+        const refresh = (): void => {
+          const binding = ctx.sessions.binding(sessionId)
+          const proj = binding?.session.projections.faceOf('modelSelection').getSnapshot() as ModelSelectionProjection | undefined
+          const selected = proj?.next ?? proj?.lastUsed
+          store.set(modelSupportsImagesInCatalog(cachedCatalog, selected))
+        }
+        const binding = ctx.sessions.binding(sessionId)
+        const unsub = binding?.session.projections.faceOf('modelSelection').subscribe(refresh)
+        if (unsub !== undefined) ctx.effect(() => unsub)
+        void loadCatalog().then(refresh)
+        refresh()
+        return store
+      }
+
       ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
         name: 'conversation.input.dock',
         id: 'review-annotations',
         order: 5,
         locale: NS,
-        inject: (sessionId: SessionId): ReviewAnnotationsDockInjected => ({
-          hooks: { annotations: service.storeFor(sessionId) },
-          updateAnnotation: (id, comment) => { service.update(sessionId, id, comment) },
-          removeAnnotation: (id) => { service.remove(sessionId, id) },
-          clearAnnotations: () => { service.clear(sessionId) },
-          sendAnnotations: (items, submitImmediately) => {
-            const actx = ctx.sessions.scope(sessionId)
-            const conversation = actx?.get('conversation')
-            if (actx === undefined || conversation === undefined) return
-            const lang = typeof document !== 'undefined' && document.documentElement.lang ? document.documentElement.lang : 'zh'
-            const shell = conversation.input.for(actx)
-            const next = composeDraftWithAnnotations(shell.state.getSnapshot().draft, items, lang)
-            shell.setDraft(next)
-            const sentIds = new Set(items.map(item => item.id))
-            service.clear(sessionId, item => sentIds.has(item.id))
-            if (submitImmediately) {
-              shell.submit()
-            } else {
-              shell.focus()
-            }
-          },
-        }),
+        inject: (sessionId: SessionId): ReviewAnnotationsDockInjected => {
+          const visionStore = ensureVisionStore(sessionId)
+          return {
+            hooks: {
+              annotations: service.storeFor(sessionId),
+              modelSupportsImages: visionStore,
+            },
+            updateAnnotation: (id, comment) => { service.update(sessionId, id, comment) },
+            removeAnnotation: (id) => { service.remove(sessionId, id) },
+            clearAnnotations: () => {
+              service.clear(sessionId, item => item.status === 'draft')
+              service.clearSnapshots(sessionId)
+            },
+            resolveAnnotation: (id) => { service.resolve(sessionId, id) },
+            resolveAllSent: () => { service.resolveAllSent(sessionId) },
+            reopenAnnotation: (id, comment) => { service.reopenAsDraft(sessionId, id, comment) },
+            focusAnnotation: (id) => { service.focus(sessionId, id) },
+            sendAnnotations: (items, submitImmediately, options) => {
+              const actx = ctx.sessions.scope(sessionId)
+              const conversation = actx?.get('conversation') as ConversationController | undefined
+              if (actx === undefined || conversation === undefined) return
+              const lang = typeof document !== 'undefined' && document.documentElement.lang ? document.documentElement.lang : 'zh'
+              const shell = conversation.input.for(actx)
+              const sentIds = new Set(items.map(item => item.id))
+
+              const wantImages = (options?.attachImages ?? true) && visionStore.getSnapshot()
+              if (wantImages) {
+                const candidateSnaps = service.listSnapshots(sessionId, sentIds)
+                if (candidateSnaps.length > 0) {
+                  const binding = ctx.sessions.binding(sessionId)
+                  const limits = binding?.session.projections.faceOf('imageLimits').getSnapshot() as ImageAttachmentLimits | undefined
+                  const existingIds = shell.state.getSnapshot().attachmentIds
+                  const existingResolved = conversation.resolveDraftAttachments(existingIds)
+                  const existingImages = existingResolved.filter(att => att.kind === 'image')
+                  let imageCount = existingImages.length
+                  let totalBytes = existingImages.reduce((sum, att) => sum + att.file.size, 0)
+                  const filesToAttach: File[] = []
+                  for (const snap of candidateSnaps) {
+                    const size = snap.blob.size
+                    if (limits !== undefined) {
+                      if (imageCount + 1 > limits.maxImagesPerMessage) break
+                      if (size > limits.maxImageBytes) continue
+                      if (totalBytes + size > limits.maxMessageImageBytes) continue
+                    }
+                    filesToAttach.push(new File([snap.blob], snap.filename, { type: snap.blob.type || 'image/png' }))
+                    imageCount += 1
+                    totalBytes += size
+                  }
+                  if (filesToAttach.length > 0) {
+                    // Use inline image drafts so immediate submission never races async upload receipt admission.
+                    const drafts = conversation.createDrafts(sessionId, filesToAttach, false)
+                    shell.addAttachments(drafts.map(draft => draft.id))
+                  }
+                }
+              }
+
+              const next = composeDraftWithAnnotations(shell.state.getSnapshot().draft, items, lang)
+              shell.setDraft(next)
+              service.markSent(sessionId, [...sentIds])
+              for (const snap of service.listSnapshots(sessionId, sentIds)) {
+                service.deleteSnapshot(sessionId, snap.key)
+              }
+              if (submitImmediately) {
+                shell.submit()
+              } else {
+                shell.focus()
+              }
+            },
+          }
+        },
       }, ReviewAnnotationsDock))
     },
   }

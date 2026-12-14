@@ -9,6 +9,10 @@ export interface OfficeView {
   readonly revision: number
   readonly file?: OfficeFileBytes | DocumentFileBytes
   readonly failure?: { readonly code: string; readonly message: string }
+  /** Last successfully loaded preview bytes retained while a newer revision reloads (SWR). */
+  readonly settledFile?: OfficeFileBytes | DocumentFileBytes
+  /** Revision corresponding to `settledFile`. */
+  readonly settledRevision?: number
 }
 
 /** Office-owned content, isolated by tab identity. */
@@ -35,14 +39,31 @@ export function createOfficeStore(): EngineStoreHandle<OfficeState, OfficeAction
     init: (): OfficeState => ({ byTab: {}, nativeUnavailable: {} }),
     actions: {
       /** @param state - draft. @param tab - owning tab. @param revision - new content revision. */
-      loading(state, tab: TabId, revision: number) { state.byTab[tab] = { revision } },
+      loading(state, tab: TabId, revision: number) {
+        const previous = state.byTab[tab]
+        const settledFile = previous?.file ?? previous?.settledFile
+        const settledRevision = previous?.file !== undefined ? previous.revision : previous?.settledRevision
+        state.byTab[tab] = {
+          revision,
+          ...(settledFile === undefined ? {} : { settledFile }),
+          ...(settledFile !== undefined && settledRevision !== undefined ? { settledRevision } : {}),
+        }
+      },
       /** @param state - draft. @param tab - owning tab. @param revision - completed revision. @param file - borrowed fallback bytes. */
       complete(state, tab: TabId, revision: number, file: OfficeFileBytes | DocumentFileBytes) {
-        state.byTab[tab] = { revision, file }
+        state.byTab[tab] = { revision, file, settledFile: file, settledRevision: revision }
       },
       /** @param state - draft. @param tab - owning tab. @param revision - failed revision. @param failure - displayable failure. */
       failed(state, tab: TabId, revision: number, failure: NonNullable<OfficeView['failure']>) {
-        state.byTab[tab] = { revision, failure }
+        const previous = state.byTab[tab]
+        const settledFile = previous?.file ?? previous?.settledFile
+        const settledRevision = previous?.file !== undefined ? previous.revision : previous?.settledRevision
+        state.byTab[tab] = {
+          revision,
+          failure,
+          ...(settledFile === undefined ? {} : { settledFile }),
+          ...(settledFile !== undefined && settledRevision !== undefined ? { settledRevision } : {}),
+        }
       },
       /**
        * Content revisions only increase within a tab, so a report from a superseded revision cannot replace a newer one.

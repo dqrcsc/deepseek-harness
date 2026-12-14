@@ -50,6 +50,8 @@ export function PlanPreview({ useTabInfo, useResource, renderFactorySlot, t }: P
         targetPath,
         targetLabel: plan.title,
         targetKind: 'plan',
+        resourceAddress: tab.tab.navigation.address,
+        containerRef: documentRef,
         getSelectionText,
       })}
     </section>

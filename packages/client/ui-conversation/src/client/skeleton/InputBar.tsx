@@ -30,6 +30,7 @@ import type {} from '@deepseek-ai/dsh-goal/client'
 // wire types: apiproxy's sessions contract declares it, and client-runtime's
 // api-remotes import already places it in every client program.
 import type { Translate } from '@deepseek-ai/dsh-client-ui-slots/client'
+import type { DraftAttachmentId } from '../contract/input.ts'
 import type { ComposerBarProps, inputBarChildren } from '../contract/slots.ts'
 import { DraftEditor } from '../input/editor/DraftEditor.tsx'
 import {
@@ -329,6 +330,26 @@ export const InputBar = memo(function InputBar({
 
   const canAcceptDrop = !uploadDenied && (subagent === null || continuable) && !locked && !machineBusy && addFiles !== undefined
 
+  const replaceAttachment = useCallback((id: DraftAttachmentId, file: File): void => {
+    if (uploadDenied || locked || machineBusy || (subagent !== null && !continuable)
+      || addFiles === undefined || removeAttachment === undefined) return
+    if (imageLimits !== undefined) {
+      const remainingImages = attachments.filter(attachment => attachment.kind === 'image' && attachment.id !== id)
+      if (file.size > imageLimits.maxImageBytes) {
+        showToast(t('image.fileTooLarge', { size: imageSizeText(imageLimits.maxImageBytes) }))
+        return
+      }
+      const total = remainingImages.reduce((sum, attachment) => sum + attachment.file.size, 0) + file.size
+      if (total > imageLimits.maxMessageImageBytes) {
+        showToast(t('image.totalTooLarge', { size: imageSizeText(imageLimits.maxMessageImageBytes) }))
+        return
+      }
+    }
+    removeAttachment(id)
+    const rejected = addFiles([file])
+    if (rejected !== null) showToast(rejected)
+  }, [uploadDenied, locked, machineBusy, subagent, continuable, addFiles, removeAttachment, attachments, imageLimits, showToast, t])
+
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const onPickFiles = (e: ChangeEvent<HTMLInputElement>): void => {
     const picked = e.target.files === null ? [] : [...e.target.files]
@@ -537,6 +558,7 @@ export const InputBar = memo(function InputBar({
           canAcceptDrop,
           onAddFiles: intakeFiles,
           onRemoveAttachment: (id) => { removeAttachment?.(id) },
+          onReplaceAttachment: replaceAttachment,
           uploads,
           onRetryFile: (id) => { retryFileUpload?.(id) },
           uploadFailureText: reason => attachmentErrorText(t, reason, imageLimits),

@@ -2,6 +2,7 @@
 export const zh = {
   title: 'Office 文档',
   loading: '文档渲染中...',
+  updatingPreview: '正在更新预览…',
   retry: '重试',
   viewMissingFonts: '缺失 {count} 种字体，点击查看',
   missingFontsTitle: '缺失的字体',
@@ -24,6 +25,7 @@ export type OfficePreviewKey = keyof typeof zh
 export const en = {
   title: 'Office document',
   loading: 'Rendering document...',
+  updatingPreview: 'Updating preview…',
   retry: 'Retry',
   viewMissingFonts: 'Missing fonts: {count}. Click to view.',
   missingFontsTitle: 'Missing fonts',
@@ -43,6 +45,7 @@ export const en = {
 export const ja = {
   'title': 'Office ドキュメント',
   'loading': 'ドキュメントをレンダリング中…',
+  'updatingPreview': 'プレビューを更新中…',
   'retry': '再試行',
   'viewMissingFonts': '不足しているフォント: {count}。クリックして表示。',
   'missingFontsTitle': '不足しているフォント',
@@ -62,6 +65,7 @@ export const ja = {
 export const es = {
   title: 'documento de oficina',
   loading: 'Representando documento...',
+  updatingPreview: 'Actualizando vista previa…',
   retry: 'Reintentar',
   viewMissingFonts: 'Fuentes faltantes: {count}. Haga clic para ver.',
   missingFontsTitle: 'Fuentes faltantes',
@@ -81,6 +85,7 @@ export const es = {
 export const fr = {
   title: 'Document de bureau',
   loading: 'Rendu du document...',
+  updatingPreview: 'Mise à jour de l’aperçu…',
   retry: 'Réessayer',
   viewMissingFonts: 'Polices manquantes : {count}. Cliquez pour voir.',
   missingFontsTitle: 'Polices manquantes',
@@ -100,6 +105,7 @@ export const fr = {
 export const de = {
   title: 'Office-Dokument',
   loading: 'Dokument wird gerendert...',
+  updatingPreview: 'Vorschau wird aktualisiert…',
   retry: 'Erneut versuchen',
   viewMissingFonts: 'Fehlende Schriftarten: {count}. Klicken Sie zum Anzeigen.',
   missingFontsTitle: 'Fehlende Schriftarten',
@@ -119,6 +125,7 @@ export const de = {
 export const ru = {
   title: 'Офисный документ',
   loading: 'Оформление документа...',
+  updatingPreview: 'Обновление предварительного просмотра…',
   retry: 'Повторить',
   viewMissingFonts: 'Отсутствуют шрифты: {count}. Нажмите, чтобы просмотреть.',
   missingFontsTitle: 'Отсутствуют шрифты',
@@ -138,6 +145,7 @@ export const ru = {
 export const pt = {
   title: 'Documento de escritório',
   loading: 'Renderizando documento...',
+  updatingPreview: 'Atualizando visualização…',
   retry: 'Tentar novamente',
   viewMissingFonts: 'Fontes ausentes: {count}. Clique para visualizar.',
   missingFontsTitle: 'Fontes ausentes',

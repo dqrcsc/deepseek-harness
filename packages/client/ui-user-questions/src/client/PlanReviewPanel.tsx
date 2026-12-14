@@ -35,7 +35,7 @@ export function PlanReviewPanel({
   pending, review, t, renderSlot, usePlanAnnotations, consumePlanAnnotations,
 }: PlanReviewPanelProps) {
   const planAnnotationCount = usePlanAnnotations?.(
-    items => items.filter(item => item.targetKind === 'plan').length,
+    items => items.filter(item => item.targetKind === 'plan' && item.status === 'draft').length,
   ) ?? 0
   // Foreground decisions wait for the resolved frame; accepted Remote decisions
   // hide the panel. A failed send re-enables the buttons and shows the error.

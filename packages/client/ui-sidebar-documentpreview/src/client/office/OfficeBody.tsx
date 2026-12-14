@@ -99,8 +99,10 @@ function OfficeFallbackBody(props: OfficeBodyProps): ReactNode {
     return () => { controller.abort() }
   }, [revision, resourceAddress, tab.id, tab.signal, load, settled])
   const file = view?.file
+  const displayedFile = file ?? held?.file ?? held?.settledFile
+  const refreshing = displayedFile !== undefined && !settled
   if (request === undefined) return null
-  if (view?.failure !== undefined) {
+  if (view?.failure !== undefined && displayedFile === undefined) {
     const { name } = pathPartsOf(resourceAddress)
     return <div className={common.empty} data-textpreview-failed={view.failure.code}>
       <FileTypeIcon kind={classifyFileType(name)} size={36} />
@@ -108,13 +110,26 @@ function OfficeFallbackBody(props: OfficeBodyProps): ReactNode {
       <Button size="sm" onClick={request.reload}>{t('retry')}</Button>
     </div>
   }
-  if (file === undefined) return <LoadingIndicator label={t('loading')} />
-  return <div className={css.body}>
-    {props.renderSlot(officeFallback(hostFileOf(resourceAddress).path) === 'spreadsheet'
-      ? 'sidebar.right.tab.document.office.spreadsheet' : 'sidebar.right.tab.document.office.pdf', {
-      resourceAddress, content: { kind: 'bytes', data: file.data }, wrap: props.wrap, scrollportRef: props.scrollportRef,
-      addResource: props.addResource, setResources: props.setResources,
-    }, { entryKey: '@deepseek-ai/dsh-client-ui-sidebar-documentpreview/office', hookContext: props.useTabInfo })}
+  if (displayedFile === undefined) return <LoadingIndicator label={t('loading')} />
+  return <div className={css.body} data-office-refreshing={refreshing ? '' : undefined}>
+    {refreshing && (
+      <div className={css.refreshBanner} role="status" aria-live="polite">
+        <span className={css.refreshText}>{t('updatingPreview')}</span>
+      </div>
+    )}
+    {view?.failure !== undefined && (
+      <div className={`${css.refreshBanner} ${css.refreshBannerError}`} role="alert" data-textpreview-failed={view.failure.code}>
+        <span className={css.refreshText}>{view.failure.message}</span>
+        <Button size="sm" variant="outline" onClick={request.reload}>{t('retry')}</Button>
+      </div>
+    )}
+    <div className={css.viewport}>
+      {props.renderSlot(officeFallback(hostFileOf(resourceAddress).path) === 'spreadsheet'
+        ? 'sidebar.right.tab.document.office.spreadsheet' : 'sidebar.right.tab.document.office.pdf', {
+        resourceAddress, content: { kind: 'bytes', data: displayedFile.data }, wrap: props.wrap, scrollportRef: props.scrollportRef,
+        addResource: props.addResource, setResources: props.setResources,
+      }, { entryKey: '@deepseek-ai/dsh-client-ui-sidebar-documentpreview/office', hookContext: props.useTabInfo })}
+    </div>
   </div>
 }
 

@@ -41,7 +41,15 @@ import { ComposerSubmissionPolicy } from './input/submission-policy.ts'
 import { queueDockEntry } from './queue/QueueDock.tsx'
 import { promptTemplatesEntry } from './input/PromptTemplatesButton.tsx'
 import { createReviewAnnotationsDockEntry } from './annotations/ReviewAnnotationsDock.tsx'
-import { createReviewAnnotationsService } from './annotations/store.ts'
+import {
+  REINS_ADD_ANNOTATION_EVENT,
+  REINS_REVIEW_SNAPSHOT_DELETE_EVENT,
+  REINS_REVIEW_SNAPSHOT_PUT_EVENT,
+  createReviewAnnotationsService,
+  type AddAnnotationEventDetail,
+  type ReviewSnapshotDeleteDetail,
+  type ReviewSnapshotPutDetail,
+} from './annotations/store.ts'
 import { EnterBehaviorRow } from './settings/EnterBehaviorRow.tsx'
 import type { EnterBehaviorRowInjected } from './settings/EnterBehaviorRow.tsx'
 import { InputSuggestionRow } from './settings/InputSuggestionRow.tsx'
@@ -617,6 +625,41 @@ export function apply(ctx: Context, config: SyncedConfig<ConversationConfig>): v
   const reviewAnnotations = createReviewAnnotationsService()
   const disposeReviewAnnotations = ctx.reflect.provide('reviewAnnotations', reviewAnnotations)
   ctx.effect(() => disposeReviewAnnotations, 'ui-conversation: reviewAnnotations')
+  if (typeof window !== 'undefined') {
+    ctx.effect(() => {
+      const onDirectAdd = (event: Event): void => {
+        const detail = (event as CustomEvent<AddAnnotationEventDetail | null>).detail
+        if (detail === null || detail.sessionId === undefined || detail.targetKind === undefined) return
+        if (detail.comment === undefined || detail.comment.trim() === '') return
+        reviewAnnotations.add(detail.sessionId, {
+          targetPath: detail.targetPath,
+          targetLabel: detail.targetLabel ?? detail.targetPath,
+          targetKind: detail.targetKind,
+          ...(detail.resourceAddress === undefined ? {} : { resourceAddress: detail.resourceAddress }),
+          anchor: detail.anchor,
+          comment: detail.comment,
+        })
+      }
+      const onPutSnapshot = (event: Event): void => {
+        const detail = (event as CustomEvent<ReviewSnapshotPutDetail | null>).detail
+        if (detail === null) return
+        reviewAnnotations.putSnapshot(detail)
+      }
+      const onDeleteSnapshot = (event: Event): void => {
+        const detail = (event as CustomEvent<ReviewSnapshotDeleteDetail | null>).detail
+        if (detail === null) return
+        reviewAnnotations.deleteSnapshot(detail.sessionId, detail.key)
+      }
+      window.addEventListener(REINS_ADD_ANNOTATION_EVENT, onDirectAdd)
+      window.addEventListener(REINS_REVIEW_SNAPSHOT_PUT_EVENT, onPutSnapshot)
+      window.addEventListener(REINS_REVIEW_SNAPSHOT_DELETE_EVENT, onDeleteSnapshot)
+      return () => {
+        window.removeEventListener(REINS_ADD_ANNOTATION_EVENT, onDirectAdd)
+        window.removeEventListener(REINS_REVIEW_SNAPSHOT_PUT_EVENT, onPutSnapshot)
+        window.removeEventListener(REINS_REVIEW_SNAPSHOT_DELETE_EVENT, onDeleteSnapshot)
+      }
+    }, 'ui-conversation: reviewAnnotations DOM bridge')
+  }
 
   ctx.plugin(ConversationController, {
     input: inputHub,

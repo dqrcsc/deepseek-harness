@@ -13,8 +13,22 @@
 .header {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
   padding: 6px 10px;
+}
+
+.pendingHeader {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 10px;
+  border-top: 1px dashed var(--dsw-alias-border-l1);
+  background: var(--dsw-alias-bg-layer-2);
+}
+
+.pendingHeaderSolo {
+  border-top: none;
 }
 
 .toggle {
@@ -33,6 +47,10 @@
   padding: 2px 0;
 }
 
+.pendingToggle {
+  color: var(--dsw-alias-label-secondary);
+}
+
 .badge {
   display: inline-flex;
   align-items: center;
@@ -44,7 +62,13 @@
   background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 16%, transparent);
   color: var(--dsw-alias-state-business-primary);
   font-size: 11px;
-  font-weight: 600;
+  font-weight: 500;
+}
+
+.pendingBadge {
+  background: var(--dsw-alias-bg-layer-1);
+  border: 1px dashed var(--dsw-alias-border-l1);
+  color: var(--dsw-alias-label-secondary);
 }
 
 .summary {
@@ -56,8 +80,35 @@
 .actions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 4px;
   flex: none;
+}
+
+.attachToggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-right: 4px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 11px;
+  font-weight: 400;
+  cursor: pointer;
+  user-select: none;
+}
+
+.attachToggleDisabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.fallbackNotice {
+  padding: 4px 10px 6px;
+  border-top: 1px solid var(--dsw-alias-border-l1);
+  color: var(--dsw-alias-label-secondary);
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 1.4;
 }
 
 .list {
@@ -68,7 +119,7 @@
   display: flex;
   flex-direction: column;
   gap: 6px;
-  max-height: 200px;
+  max-height: 220px;
   overflow-y: auto;
 }
 
@@ -80,6 +131,11 @@
   padding: 6px 8px;
   border-radius: 8px;
   background: var(--dsw-alias-bg-layer-2);
+}
+
+.itemSent {
+  border: 1px dashed var(--dsw-alias-border-l1);
+  background: var(--dsw-alias-bg-layer-1);
 }
 
 .itemMain {
@@ -100,8 +156,25 @@
 }
 
 .targetTag {
-  font-weight: 600;
+  font-weight: 500;
   color: var(--dsw-alias-label-primary);
+}
+
+.roundTag {
+  padding: 1px 5px;
+  border-radius: 999px;
+  border: 1px solid var(--dsw-alias-border-l1);
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 10px;
+  font-weight: 500;
+}
+
+.anchorButton {
+  all: unset;
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  cursor: pointer;
 }
 
 .anchorTag {

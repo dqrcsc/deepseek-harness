@@ -1,3 +1,18 @@
+.shell {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+
+.viewportWrap {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+}
+
 .body {
   display: flex;
   flex-direction: column;
@@ -13,7 +28,22 @@
   white-space: normal;
 }
 
-:global([data-document-zoom-mode="fixed"]) .body {
+:global([data-document-zoom-mode="fixed"]) .shell {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+
+.viewportWrap {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+}
+
+.body {
   width: max-content;
 }
 

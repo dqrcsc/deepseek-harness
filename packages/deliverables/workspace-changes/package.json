@@ -26,6 +26,10 @@
       "types": "./lib/types/artifact-snapshots.d.ts",
       "default": "./lib/artifact-snapshots.js"
     },
+    "./office-prewarm": {
+      "types": "./lib/types/office-prewarm.d.ts",
+      "default": "./lib/office-prewarm.js"
+    },
     "./src/*": "./src/*",
     "./package.json": "./package.json",
     "./locale/*.json": "./locale/*.json"
@@ -35,6 +39,7 @@
     "locale/*.json",
     "lib/index.js",
     "lib/artifact-snapshots.js",
+    "lib/office-prewarm.js",
     "lib/compare-*.js",
     "lib/types/**/*.js",
     "lib/types/**/*.d.ts",
@@ -63,10 +68,12 @@
     "@deepseek-ai/dsh-agent": "workspace:*",
     "@deepseek-ai/dsh-agent-loop": "workspace:*",
     "@deepseek-ai/dsh-agent-loop-testkit": "workspace:*",
+    "@deepseek-ai/dsh-api-workspace-files": "workspace:*",
     "@deepseek-ai/dsh-fs": "workspace:*",
     "@deepseek-ai/dsh-fs-local": "workspace:*",
     "@deepseek-ai/dsh-fs-observation-policy": "workspace:*",
     "@deepseek-ai/dsh-llm": "workspace:*",
+    "@deepseek-ai/dsh-office-kit": "workspace:*",
     "@deepseek-ai/dsh-session": "workspace:*",
     "@deepseek-ai/dsh-subprocess": "workspace:*",
     "@deepseek-ai/dsh-subprocess-local": "workspace:*",

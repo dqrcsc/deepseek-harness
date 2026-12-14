@@ -87,6 +87,8 @@ export interface ComposerAttachmentsOwnerProps {
   onAddFiles: (files: readonly File[], directories?: ReadonlySet<File>) => void
   /** Remove one draft attachment through the Conversation service. */
   onRemoveAttachment: (id: DraftAttachmentId) => void
+  /** Atomically replace one draft image attachment (for example after lightweight annotation). */
+  onReplaceAttachment?: (id: DraftAttachmentId, file: File) => void
   /** Current per-draft upload states for file-kind attachments. */
   uploads: DraftFileUploads
   /** Restart one failed file upload. */

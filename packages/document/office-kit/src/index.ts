@@ -26,6 +26,9 @@ import type {
 } from './types.ts'
 import { readOutput, readPdf, readPng } from './output.ts'
 import { OutputStore } from './outputs.ts'
+import {
+  computeFontConfigHash, computePreviewCacheKey, PreviewDiskCache,
+} from './disk-cache.ts'
 import { locatePoppler, renderPdf } from './poppler.ts'
 import { ConversionQueue, type OfficeOperation, type OfficeOperationOutput, type QueueRequest } from './queue.ts'
 
@@ -74,6 +77,10 @@ export interface Config {
   outputRetentionMs: number
   /** Maximum bytes across retained converted and recalculated files; the oldest leave first. */
   maxOutputStoreBytes: number
+  /** Absolute directory for persistent content-addressed PDF preview cache entries. */
+  previewCacheDirectory: string
+  /** Maximum bytes retained in the persistent preview disk cache; `0` disables disk caching. */
+  maxDiskCacheBytes: number
   /** Deadline in milliseconds of one conversion, or of all Poppler processes of one rendering; excludes the DSH queue. */
   timeoutMs: number
   /** Maximum authorized source bytes. */
@@ -130,6 +137,8 @@ export const Config: z<Partial<Config>, Config> = z.object({
   outputDirectory: z.string().min(1).default(dshHomePath('office-kit', 'outputs')),
   outputRetentionMs: z.natural().min(1).max(2_147_483_647).default(24 * 60 * 60 * 1000),
   maxOutputStoreBytes: z.natural().min(1).max(Number.MAX_SAFE_INTEGER).default(512 * 1024 * 1024),
+  previewCacheDirectory: z.string().min(1).default(dshHomePath('office-kit', 'preview-cache')),
+  maxDiskCacheBytes: z.natural().min(0).max(Number.MAX_SAFE_INTEGER).default(0),
   timeoutMs: z.natural().min(1).max(2_147_483_647).default(60_000),
   maxInputBytes: z.natural().min(1).max(Number.MAX_SAFE_INTEGER - 1).default(50 * 1024 * 1024),
   maxOutputBytes: z.natural().min(1).max(Number.MAX_SAFE_INTEGER - 1).default(100 * 1024 * 1024),
@@ -182,6 +191,9 @@ export class OfficeKit extends TypertRemoteService {
   private readonly slots: Slot[] = []
   private readonly queue: ConversionQueue
   private readonly outputs: OutputStore
+  private readonly previewCache?: PreviewDiskCache
+  private readonly fontConfigHash: string
+  private engineRuntimeKey?: string
   private readonly options: Omit<ConverterOptions, 'resolveEnginePackage'>
   private loadedKit?: Promise<LoadedKit>
   private loadedEditor?: Promise<KitEditorModule>
@@ -196,6 +208,7 @@ export class OfficeKit extends TypertRemoteService {
     if (config.fontDirectories?.some(path => !isAbsolute(path))) throw new Error('fontDirectories must contain absolute paths.')
     if (config.maxSourceBytes < config.maxInputBytes) throw new Error('maxSourceBytes must be at least maxInputBytes.')
     if (!isAbsolute(config.outputDirectory)) throw new Error('outputDirectory must be an absolute path.')
+    if (!isAbsolute(config.previewCacheDirectory)) throw new Error('previewCacheDirectory must be an absolute path.')
     for (const [type, renderers] of Object.entries(config.renderers)) {
       if (new Set(renderers).size !== renderers.length) throw new Error(`renderers.${type} must not repeat a renderer.`)
     }
@@ -211,11 +224,20 @@ export class OfficeKit extends TypertRemoteService {
     this.outputDirectory = config.outputDirectory
     this.outputs = new OutputStore({ root: config.outputDirectory, retentionMs: config.outputRetentionMs,
       maxBytes: config.maxOutputStoreBytes }, ctx.logger.warn.bind(ctx.logger))
+    this.fontConfigHash = computeFontConfigHash(config)
+    if (config.maxDiskCacheBytes > 0) {
+      this.previewCache = new PreviewDiskCache({
+        root: config.previewCacheDirectory,
+        maxBytes: config.maxDiskCacheBytes,
+        maxOutputBytes: config.maxOutputBytes,
+      }, ctx.logger.warn.bind(ctx.logger))
+    }
     // The output store records this release, and its disposal below waits for the release to settle.
     ctx.on('session/disposed', (session) => { void this.outputs.release(session.id) })
     ctx.effect(() => async () => {
       this.remoteLifetime.abort()
       await this.queue.dispose()
+      await this.previewCache?.dispose()
       await this.outputs.dispose()
       await Promise.allSettled(this.remoteRequests)
       const results = await Promise.allSettled(this.slots.map(async (slot) => {
@@ -538,12 +560,33 @@ export class OfficeKit extends TypertRemoteService {
     return error
   }
 
+  private resolveEngineRuntimeKey(): string {
+    if (this.engineRuntimeKey !== undefined) return this.engineRuntimeKey
+    const kit = resolveKitModule(() => import.meta.resolve('@deepseek-ai/libreoffice-kit'))
+    this.engineRuntimeKey = kit.kind === 'available'
+      ? `${process.platform}:${process.arch}:${kit.entry}`
+      : `${process.platform}:${process.arch}:kit-missing`
+    return this.engineRuntimeKey
+  }
+
   private async runOperation(
     bytes: Uint8Array, request: Pick<QueueRequest, 'extension' | 'operation'>, signal: AbortSignal,
   ): Promise<OfficeOperationOutput> {
     signal.throwIfAborted()
     const { operation } = request
     if (operation.kind === 'images' && operation.renderer === 'poppler') return this.runPoppler(bytes, operation, signal)
+    let diskCacheKey: string | undefined
+    if (operation.kind === 'pdf' && this.previewCache !== undefined) {
+      diskCacheKey = computePreviewCacheKey({
+        engineRuntimeKey: this.resolveEngineRuntimeKey(),
+        extension: request.extension,
+        maxImageResolution: this.config.maxImageResolution,
+        fontConfigHash: this.fontConfigHash,
+        sourceBytes: bytes,
+      })
+      const cached = await this.previewCache.get(diskCacheKey, signal)
+      if (cached !== undefined) return cached
+    }
     let slot = this.slots.find(candidate => !candidate.busy)
     if (slot === undefined) { slot = { busy: false }; this.slots.push(slot) }
     slot.busy = true
@@ -564,6 +607,9 @@ export class OfficeKit extends TypertRemoteService {
       signal.throwIfAborted()
       const output = await this.runEngine(converter, inputPath, directory, request.operation, signal)
       signal.throwIfAborted()
+      if (diskCacheKey !== undefined && output.kind === 'pdf' && this.previewCache !== undefined) {
+        await this.previewCache.put(diskCacheKey, output.pdf, output.missingFonts)
+      }
       return output
     } catch (cause) {
       signal.throwIfAborted()

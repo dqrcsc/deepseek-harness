@@ -1,0 +1,109 @@
+.overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  pointer-events: none;
+  user-select: none;
+}
+
+.overlayInteractive {
+  pointer-events: auto;
+  cursor: crosshair;
+  touch-action: none;
+}
+
+.box {
+  position: absolute;
+  border: 2px solid #e53935;
+  border-radius: 3px;
+  background: rgba(229, 57, 53, 0.08);
+  pointer-events: none;
+  box-sizing: border-box;
+}
+
+.boxSent {
+  border-style: dashed;
+  border-color: var(--dsw-alias-label-secondary);
+  background: color-mix(in srgb, var(--dsw-alias-label-secondary) 8%, transparent);
+}
+
+.boxLabel {
+  position: absolute;
+  top: -18px;
+  left: -2px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 4px 4px 4px 0;
+  background: #e53935;
+  color: var(--dsw-alias-label-primary-foreground);
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1;
+}
+
+.boxLabelSent {
+  background: var(--dsw-alias-label-secondary);
+}
+
+.draftRect {
+  position: absolute;
+  border: 2px dashed #e53935;
+  border-radius: 3px;
+  background: rgba(229, 57, 53, 0.14);
+  pointer-events: none;
+  box-sizing: border-box;
+}
+
+.composerCard {
+  position: absolute;
+  z-index: 8;
+  width: 260px;
+  max-width: calc(100% - 12px);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: 8px;
+  background: var(--dsw-alias-bg-layer-1);
+  color: var(--dsw-alias-label-primary);
+  box-shadow: var(--dsw-elevation-prominent);
+  pointer-events: auto;
+}
+
+.composerMeta {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.composerInput {
+  width: 100%;
+  min-height: 48px;
+  padding: 5px 7px;
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: 6px;
+  background: var(--dsw-alias-bg-layer-2);
+  color: var(--dsw-alias-label-primary);
+  font-size: 12px;
+  font-family: inherit;
+  line-height: 1.4;
+  resize: vertical;
+  box-sizing: border-box;
+}
+
+.composerInput:focus {
+  outline: none;
+  border-color: var(--dsw-alias-state-business-primary);
+}
+
+.composerActions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}

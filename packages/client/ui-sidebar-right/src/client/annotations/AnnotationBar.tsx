@@ -1,8 +1,9 @@
 /**
  * Thin right-sidebar footer bar allowing users to attach anchored review notes
- * to any previewed document, spreadsheet, PDF/PPT deck, HTML report, Plan, or diff.
+ * to any previewed document, spreadsheet, PDF/PPT deck, HTML report, image, Plan, or diff,
+ * paired with Codex-style inline selection comments and bidirectional anchor focusing.
  */
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useState, type ReactNode, type RefObject } from 'react'
 import clsx from 'clsx'
 import { Button } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { FactoryComponentPropsOf } from '@deepseek-ai/dsh-client-ui-slots/client'
@@ -14,6 +15,7 @@ import type {
   ReviewAnnotationItem,
   ReviewAnnotationTargetKind,
 } from '@deepseek-ai/dsh-client-ui-conversation/client'
+import { SelectionCommentPopover } from './SelectionCommentPopover.tsx'
 import css from './AnnotationBar.module.css'
 
 /** Caller-supplied target identity and anchor extraction callback for one preview surface. */
@@ -21,9 +23,17 @@ export interface AnnotationBarInput {
   readonly targetPath: string
   readonly targetLabel: string
   readonly targetKind: ReviewAnnotationTargetKind
+  /** Optional right-sidebar resource URI used to reveal or reopen the tab on reverse focus. */
+  readonly resourceAddress?: string
   readonly defaultAnchor?: ReviewAnnotationAnchor
   /** Read currently highlighted text inside this preview surface, if any. */
   readonly getSelectionText?: () => string
+  /** Optional preview body container ref enabling Codex-style inline selection popovers and persistent highlights. */
+  readonly containerRef?: RefObject<HTMLElement | null>
+  /** Live 1-based visible page number synced automatically from PDF/Office previewers. */
+  readonly currentPage?: number
+  /** Total page count synced automatically from PDF/Office previewers. */
+  readonly totalPages?: number
 }
 
 /** Session-bound service face supplied by `ui-sidebar-right` when `reviewAnnotations` is active. */
@@ -33,9 +43,14 @@ export interface AnnotationBarInjected {
   }
   readonly available: boolean
   readonly eventName: string
+  readonly focusEventName: string
   readonly formatAnchor: (anchor: ReviewAnnotationAnchor, lang?: string) => string
   readonly addAnnotation: (input: AddReviewAnnotationInput) => void
+  readonly updateAnnotation: (id: string, comment: string) => void
   readonly removeAnnotation: (id: string) => void
+  readonly resolveAnnotation: (id: string) => void
+  readonly reopenAnnotation: (id: string, comment?: string) => void
+  readonly focusAnnotation: (id: string) => void
 }
 
 declare module '@deepseek-ai/dsh-client-ui-slots/client' {
@@ -50,53 +65,85 @@ declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   }
 }
 
-function initialAnchorFor(kind: ReviewAnnotationTargetKind, fallback?: ReviewAnnotationAnchor): ReviewAnnotationAnchor {
+function initialAnchorFor(
+  kind: ReviewAnnotationTargetKind,
+  fallback?: ReviewAnnotationAnchor,
+  currentPage?: number,
+  totalPages?: number,
+): ReviewAnnotationAnchor {
   if (fallback !== undefined) return fallback
-  if (kind === 'pdf' || kind === 'office') return { kind: 'page', page: 1 }
+  if (kind === 'pdf' || kind === 'office') {
+    return {
+      kind: 'page',
+      page: currentPage ?? 1,
+      ...(totalPages !== undefined && totalPages >= 1 ? { totalPages } : {}),
+    }
+  }
   if (kind === 'excel') return { kind: 'sheet', sheet: 'Sheet1' }
   return { kind: 'document' }
 }
 
 /**
  * Compact annotation bar bound to one preview target via `sidebar.preview.annotationBar`.
- * @param props - target identity, session annotation store, add/remove callbacks, and locale copy.
- * @returns footer strip for capturing anchored review comments, or null when unavailable.
+ * @param props - target identity, session annotation store, add/remove/focus callbacks, and locale copy.
+ * @returns footer strip for capturing anchored review comments plus inline selection overlay, or null when unavailable.
  */
 export function AnnotationBar({
   sessionId,
   targetPath,
   targetLabel,
   targetKind,
+  resourceAddress,
   defaultAnchor,
   getSelectionText,
+  containerRef,
+  currentPage,
+  totalPages,
   available,
   eventName,
+  focusEventName,
   formatAnchor,
   useAnnotations,
   addAnnotation,
+  updateAnnotation,
   removeAnnotation,
+  resolveAnnotation,
+  reopenAnnotation,
+  focusAnnotation,
   t,
 }: FactoryComponentPropsOf<'sidebar.preview.annotationBar'>): ReactNode {
   const allItems = useAnnotations(list => list)
   const items = useMemo(
-    () => allItems.filter(item => item.targetKind === targetKind && item.targetPath === targetPath),
+    () => allItems.filter(item => item.status !== 'resolved' && item.targetKind === targetKind && item.targetPath === targetPath),
     [allItems, targetKind, targetPath],
   )
   const [composing, setComposing] = useState(false)
   const [showList, setShowList] = useState(false)
-  const [anchor, setAnchor] = useState<ReviewAnnotationAnchor>(() => initialAnchorFor(targetKind, defaultAnchor))
+  const [anchor, setAnchor] = useState<ReviewAnnotationAnchor>(
+    () => initialAnchorFor(targetKind, defaultAnchor, currentPage, totalPages),
+  )
   const [comment, setComment] = useState('')
   const lang = typeof document !== 'undefined' && document.documentElement.lang ? document.documentElement.lang : 'zh'
 
   useEffect(() => {
-    setAnchor(initialAnchorFor(targetKind, defaultAnchor))
-  }, [targetPath, targetKind, defaultAnchor])
+    setAnchor(initialAnchorFor(targetKind, defaultAnchor, currentPage, totalPages))
+  }, [targetPath, targetKind, defaultAnchor, currentPage, totalPages])
+
+  // Broadcast target-scoped annotations so decoupled preview overlays (e.g. RegionOverlay) can render marks without cross-plugin imports.
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    window.dispatchEvent(new CustomEvent('reins:review-annotations-sync', {
+      detail: { sessionId, targetPath, targetKind, resourceAddress, items },
+    }))
+  }, [items, resourceAddress, sessionId, targetKind, targetPath])
 
   useEffect(() => {
     const onExternalRequest = (event: Event): void => {
       const detail = (event as CustomEvent<AddAnnotationEventDetail | null>).detail
       if (detail === null || detail.targetPath !== targetPath) return
       if (detail.sessionId !== undefined && detail.sessionId !== sessionId) return
+      // Direct-save events carrying a comment are handled by ReviewAnnotationsService in ui-conversation.
+      if (detail.comment !== undefined && detail.comment.trim() !== '') return
       setAnchor(detail.anchor)
       setComposing(true)
     }
@@ -109,9 +156,15 @@ export function AnnotationBar({
   const openComposer = (): void => {
     const selected = getSelectionText?.().trim() ?? ''
     if (selected !== '') {
-      setAnchor({ kind: 'text-selection', quote: selected })
+      setAnchor({
+        kind: 'text-selection',
+        quote: selected,
+        ...(currentPage !== undefined && (targetKind === 'pdf' || targetKind === 'office')
+          ? { page: currentPage, ...(totalPages !== undefined ? { totalPages } : {}) }
+          : {}),
+      })
     } else if (!composing) {
-      setAnchor(initialAnchorFor(targetKind, defaultAnchor))
+      setAnchor(initialAnchorFor(targetKind, defaultAnchor, currentPage, totalPages))
     }
     setComposing(true)
   }
@@ -119,7 +172,13 @@ export function AnnotationBar({
   const captureSelection = (): void => {
     const selected = getSelectionText?.().trim() ?? ''
     if (selected !== '') {
-      setAnchor({ kind: 'text-selection', quote: selected })
+      setAnchor({
+        kind: 'text-selection',
+        quote: selected,
+        ...(currentPage !== undefined && (targetKind === 'pdf' || targetKind === 'office')
+          ? { page: currentPage, ...(totalPages !== undefined ? { totalPages } : {}) }
+          : {}),
+      })
     }
   }
 
@@ -129,6 +188,7 @@ export function AnnotationBar({
       targetPath,
       targetLabel,
       targetKind,
+      ...(resourceAddress === undefined ? {} : { resourceAddress }),
       anchor,
       comment,
     })
@@ -136,10 +196,35 @@ export function AnnotationBar({
     setComposing(false)
   }
 
-  const supportsSelection = targetKind === 'markdown' || targetKind === 'plan' || targetKind === 'code' || targetKind === 'document'
+  const supportsSelection = targetKind === 'markdown'
+    || targetKind === 'plan'
+    || targetKind === 'code'
+    || targetKind === 'document'
+    || targetKind === 'pdf'
+    || targetKind === 'office'
+  const hasAutoPage = (targetKind === 'pdf' || targetKind === 'office') && currentPage !== undefined
 
   return (
     <div className={css.bar} data-preview-annotation-bar={targetKind}>
+      {containerRef !== undefined && (
+        <SelectionCommentPopover
+          sessionId={sessionId}
+          targetPath={targetPath}
+          targetLabel={targetLabel}
+          targetKind={targetKind}
+          {...(resourceAddress === undefined ? {} : { resourceAddress })}
+          containerRef={containerRef}
+          items={items}
+          focusEventName={focusEventName}
+          onAdd={addAnnotation}
+          onUpdate={updateAnnotation}
+          onRemove={removeAnnotation}
+          onResolve={resolveAnnotation}
+          onReopen={reopenAnnotation}
+          t={t}
+        />
+      )}
+
       <div className={css.summaryRow}>
         <div className={css.leftGroup}>
           <Button size="sm" variant="outline" onClick={openComposer}>
@@ -169,7 +254,7 @@ export function AnnotationBar({
                 {t('annotation.quoteSelection')}
               </Button>
             )}
-            {(targetKind === 'pdf' || targetKind === 'office') && (
+            {(targetKind === 'pdf' || targetKind === 'office') && !hasAutoPage && (
               <label>
                 {t('annotation.pageLabel')}
                 <input
@@ -262,14 +347,39 @@ export function AnnotationBar({
       {showList && items.length > 0 && (
         <ul className={css.itemList}>
           {items.map(item => (
-            <li key={item.id} className={css.item}>
+            <li key={item.id} className={clsx(css.item, item.status === 'sent' && css.itemSent)}>
               <div className={css.itemBody}>
-                <span className={css.anchorBadge}>{formatAnchor(item.anchor, lang)}</span>
+                <div className={css.itemHead}>
+                  <button
+                    type="button"
+                    className={css.anchorButton}
+                    title={t('annotation.locate')}
+                    onClick={() => { focusAnnotation(item.id) }}
+                  >
+                    <span className={css.anchorBadge}>{formatAnchor(item.anchor, lang)}</span>
+                  </button>
+                  {item.status === 'sent' && (
+                    <span className={css.statusChip}>{t('annotation.sentStatus')}</span>
+                  )}
+                </div>
                 <p className={css.itemComment}>{item.comment}</p>
               </div>
-              <Button size="sm" variant="ghost" onClick={() => { removeAnnotation(item.id) }}>
-                {t('annotation.remove')}
-              </Button>
+              <div className={css.itemControls}>
+                {item.status === 'sent' ? (
+                  <>
+                    <Button size="sm" variant="ghost" onClick={() => { resolveAnnotation(item.id) }}>
+                      {t('annotation.markResolved')}
+                    </Button>
+                    <Button size="sm" variant="ghost" onClick={() => { reopenAnnotation(item.id) }}>
+                      {t('annotation.followUp')}
+                    </Button>
+                  </>
+                ) : (
+                  <Button size="sm" variant="ghost" onClick={() => { removeAnnotation(item.id) }}>
+                    {t('annotation.remove')}
+                  </Button>
+                )}
+              </div>
             </li>
           ))}
         </ul>

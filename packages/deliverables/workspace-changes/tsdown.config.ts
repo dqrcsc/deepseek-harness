@@ -1,7 +1,7 @@
 import { defineConfig } from 'tsdown'
 
 export default defineConfig({
-  entry: ['lib/types/index.js', 'lib/types/artifact-snapshots.js'],
+  entry: ['lib/types/index.js', 'lib/types/artifact-snapshots.js', 'lib/types/office-prewarm.js'],
   format: 'esm',
   outDir: 'lib',
   clean: false,

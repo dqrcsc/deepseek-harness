@@ -1,13 +1,15 @@
 /** Complete image bytes rendered in a shared zoom viewport. */
 import type { ContextMenuTriggerProps } from '@deepseek-ai/dsh-client-ui-context-menu/client'
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
-import { DraggableImage } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import { Button, DraggableImage } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { bindImagePan } from './pan.ts'
 import type { PropsLocale, PropsStore } from '@deepseek-ai/dsh-client-ui-slots/client'
+import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { pathPartsOf } from '@deepseek-ai/dsh-util-workspace-path'
 import type { DocumentPreviewProps } from '../document/contract.ts'
 import { LoadingIndicator } from '../LoadingIndicator.tsx'
 import { hostFileOf } from '../rpc.ts'
+import { RegionOverlay, type RegionOverlayLabels } from '../annotations/RegionOverlay.tsx'
 import { ZoomViewport, zoomSurfaceClass } from '../zoom/ZoomViewport.tsx'
 import { DEFAULT_ZOOM, type ZoomInjected, type ZoomStore } from '../zoom/store.ts'
 import type { ZoomLabels, ZoomPreference } from '../zoom/types.ts'
@@ -107,6 +109,8 @@ export function ImageBody(props: ImageBodyProps): ReactNode {
   return <LoadedImage
     fileDrag={props.fileDrag}
     contextMenuProps={getTriggerProps({ kind: 'image', value: { sessionId: props.sessionId, path, url: source.url, mediaType } })}
+    sessionId={props.sessionId}
+    path={path}
     resourceAddress={resourceAddress}
     key={source.url}
     url={source.url}
@@ -123,10 +127,12 @@ export function ImageBody(props: ImageBodyProps): ReactNode {
 
 /** SVG stays in the browser's static image mode because its bytes only reach an img Blob URL. */
 function LoadedImage({
-  url, name, file, resourceAddress, preference, onPreference, labels, signal, scrollportRef, t, fileDrag, contextMenuProps,
+  sessionId, path, url, name, file, resourceAddress, preference, onPreference, labels, signal, scrollportRef, t, fileDrag, contextMenuProps,
 }: {
   readonly contextMenuProps: ContextMenuTriggerProps
   readonly fileDrag: ImageBodyInjected['fileDrag']
+  readonly sessionId: SessionId
+  readonly path: string
   readonly url: string
   readonly name: string
   readonly file: File
@@ -139,42 +145,78 @@ function LoadedImage({
   readonly t: ImageBodyProps['t']
 }): ReactNode {
   const releasePan = useRef<() => void>(undefined)
+  const imageNodeRef = useRef<HTMLImageElement | null>(null)
+  const [boxMode, setBoxMode] = useState(false)
   const attachImage = useCallback((image: HTMLImageElement | null): void => {
+    imageNodeRef.current = image
     releasePan.current?.()
     releasePan.current = image === null ? undefined : bindImagePan(image)
   }, [])
+  const regionLabels = useMemo<RegionOverlayLabels>(() => ({
+    placeholder: t('boxPlaceholder'),
+    save: t('boxSave'),
+    cancel: t('boxCancel'),
+  }), [t])
+  const getSnapshotSource = useCallback(() => imageNodeRef.current, [])
   const [state, setState] = useState<'loading' | 'ready' | 'failed'>('loading')
   const [width, setWidth] = useState<number>()
-  return <ZoomViewport
-    preference={preference}
-    intrinsicWidth={width}
-    horizontalInset={24}
-    labels={labels}
-    signal={signal}
-    scrollportRef={scrollportRef}
-    onPreference={onPreference}
-  >
-    <div className={css.frame} data-image-preview>
-      {state === 'loading' && <LoadingIndicator label={t('loading')} />}
-      {state === 'failed' && <p className={css.status} role="alert">{t('failed')}</p>}
-      <div className={`${css.surface} ${zoomSurfaceClass}`} data-document-zoom-surface
-        style={{ '--document-zoom-width': `${width ?? 0}px` } as CSSProperties} hidden={state !== 'ready'}>
-        <DraggableImage
-          fileDrag={fileDrag}
-          {...contextMenuProps}
-          resourceAddress={resourceAddress}
-          ref={attachImage}
-          className={css.image}
-          src={url}
-          alt={t('preview', { name })}
-          decoding="async"
-          name={name}
-          original={file}
-          referrerPolicy="no-referrer"
-          onLoad={(event) => { setWidth(event.currentTarget.naturalWidth); setState('ready') }}
-          onError={() => { setState('failed') }}
-        />
-      </div>
+  return <div className={css.shell}>
+    <div className={css.toolbar}>
+      <Button
+        size="sm"
+        variant={boxMode ? 'primary' : 'ghost'}
+        aria-pressed={boxMode}
+        data-image-box-toggle=""
+        onClick={() => { setBoxMode(v => !v) }}
+      >
+        {t('boxAnnotate')}
+      </Button>
     </div>
-  </ZoomViewport>
+    <div className={css.viewportWrap}>
+      <ZoomViewport
+        preference={preference}
+        intrinsicWidth={width}
+        horizontalInset={24}
+        labels={labels}
+        signal={signal}
+        scrollportRef={scrollportRef}
+        onPreference={onPreference}
+      >
+        <div className={css.frame} data-image-preview>
+          {state === 'loading' && <LoadingIndicator label={t('loading')} />}
+          {state === 'failed' && <p className={css.status} role="alert">{t('failed')}</p>}
+          <div className={`${css.surface} ${zoomSurfaceClass}`} data-document-zoom-surface
+            style={{ '--document-zoom-width': `${width ?? 0}px` } as CSSProperties} hidden={state !== 'ready'}>
+            <DraggableImage
+              fileDrag={fileDrag}
+              {...contextMenuProps}
+              resourceAddress={resourceAddress}
+              ref={attachImage}
+              className={css.image}
+              src={url}
+              alt={t('preview', { name })}
+              decoding="async"
+              name={name}
+              original={file}
+              referrerPolicy="no-referrer"
+              onLoad={(event) => { setWidth(event.currentTarget.naturalWidth); setState('ready') }}
+              onError={() => { setState('failed') }}
+            />
+            {state === 'ready' && (
+              <RegionOverlay
+                sessionId={sessionId}
+                targetPath={path}
+                targetLabel={name}
+                targetKind="image"
+                resourceAddress={resourceAddress}
+                active={boxMode}
+                getSnapshotSource={getSnapshotSource}
+                labels={regionLabels}
+              />
+            )}
+          </div>
+        </div>
+      </ZoomViewport>
+    </div>
+  </div>
 }

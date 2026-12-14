@@ -136,7 +136,24 @@ export {
 } from './plugin-artwork.tsx'
 export { GuideArtworkBrowser, GuideArtworkFiles } from './guide-artwork.tsx'
 export { ImageLightbox } from './ImageLightbox.tsx'
-export type { ImageLightboxLabels } from './ImageLightbox.tsx'
+export type { ImageLightboxAction, ImageLightboxLabels } from './ImageLightbox.tsx'
+export {
+  clampUnit,
+  describeNineGridArea,
+  normalizeRectFromPoints,
+  renderMarksToCanvas,
+} from './visual-annotator/geometry.ts'
+export type {
+  NormalizedRect,
+  RenderMarksOptions,
+  RenderedMarksOutput,
+  VisualAnnotatorTool,
+  VisualMark,
+} from './visual-annotator/geometry.ts'
+export { VisualAnnotatorCanvas } from './visual-annotator/VisualAnnotatorCanvas.tsx'
+export type { VisualAnnotatorCanvasProps } from './visual-annotator/VisualAnnotatorCanvas.tsx'
+export { VisualAnnotatorModal } from './visual-annotator/VisualAnnotatorModal.tsx'
+export type { VisualAnnotatorLabels, VisualAnnotatorModalProps } from './visual-annotator/VisualAnnotatorModal.tsx'
 
 export { QuotePreview } from './QuotePreview.tsx'
 export type { QuotePreviewProps, QuotePreviewRemoval, QuoteSummary } from './QuotePreview.tsx'

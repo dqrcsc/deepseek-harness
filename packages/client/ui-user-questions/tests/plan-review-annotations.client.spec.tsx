@@ -20,6 +20,7 @@ describe('PlanReviewPanel with buffered plan annotations', () => {
         targetKind: 'plan',
         anchor: { kind: 'text-selection', quote: '直接全量上线' },
         comment: '改为分批灰度',
+        status: 'draft',
         createdAt: 1,
       },
       {
@@ -30,6 +31,7 @@ describe('PlanReviewPanel with buffered plan annotations', () => {
         targetKind: 'markdown',
         anchor: { kind: 'document' },
         comment: '非计划批注不计入',
+        status: 'draft',
         createdAt: 2,
       },
     ])
