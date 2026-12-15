@@ -521,18 +521,60 @@ function abortReasonToError(signal: AbortSignal): Error {
   return new Error('The operation was aborted')
 }
 
+function buildSingleUseHeaders(
+  headers: Readonly<Record<string, string>>,
+  targetHostHeader: string,
+  proxyAuth: string | undefined,
+  includeProxyConnectionClose: boolean,
+): Record<string, string> {
+  const outbound: Record<string, string> = {}
+  for (const [key, value] of Object.entries(headers)) {
+    const lower = key.toLowerCase()
+    if (lower === 'host' || lower === 'connection' || lower === 'proxy-connection') continue
+    outbound[key] = value
+  }
+  outbound.Host = targetHostHeader
+  outbound.Connection = 'close'
+  if (includeProxyConnectionClose) {
+    outbound['Proxy-Connection'] = 'close'
+  }
+  if (proxyAuth !== undefined) {
+    outbound['Proxy-Authorization'] = proxyAuth
+  }
+  return outbound
+}
+
+interface DestroyableHandle {
+  readonly destroyed?: boolean
+  readonly destroy: () => void
+  readonly listenerCount?: (event: string) => number
+  readonly on?: (event: string, listener: () => void) => unknown
+}
+
+function destroyQuietly(handle: DestroyableHandle | null | undefined): void {
+  if (handle === null || handle === undefined || handle.destroyed === true) return
+  if (handle.listenerCount !== undefined && handle.on !== undefined && handle.listenerCount('error') === 0) {
+    handle.on('error', () => {
+      // Intentional one-shot teardown suppresses late peer reset errors.
+    })
+  }
+  handle.destroy()
+}
+
 function incomingMessageToWebStream(
   res: IncomingMessage,
-  req: ClientRequest,
+  closeConnection: () => void,
   signal: AbortSignal | null | undefined,
 ): ReadableStream<Uint8Array> {
   let finished = false
+  let streamController: ReadableStreamDefaultController<Uint8Array> | undefined
+
   const onAbort = (): void => {
     if (finished) return
     finished = true
     const err = signal !== null && signal !== undefined ? abortReasonToError(signal) : new Error('Aborted')
-    req.destroy(err)
-    res.destroy(err)
+    closeConnection()
+    streamController?.error(err)
   }
 
   const cleanupSignal = (): void => {
@@ -543,12 +585,18 @@ function incomingMessageToWebStream(
 
   return new ReadableStream<Uint8Array>({
     start(controller) {
+      streamController = controller
       if (signal?.aborted === true) {
         finished = true
         const err = abortReasonToError(signal)
-        req.destroy(err)
-        res.destroy(err)
+        closeConnection()
         controller.error(err)
+        return
+      }
+      if (res.readableEnded) {
+        finished = true
+        controller.close()
+        closeConnection()
         return
       }
       if (signal !== null && signal !== undefined) {
@@ -567,23 +615,30 @@ function incomingMessageToWebStream(
         finished = true
         cleanupSignal()
         controller.close()
+        closeConnection()
       })
-      res.once('error', (err) => {
+      res.on('error', (err) => {
         if (finished) return
         finished = true
         cleanupSignal()
+        closeConnection()
         controller.error(err)
       })
       res.once('aborted', () => {
         if (finished) return
         finished = true
         cleanupSignal()
+        closeConnection()
         controller.error(new Error('Upstream response aborted'))
       })
       res.once('close', () => {
-        if (finished || res.complete) return
+        if (finished || res.complete) {
+          closeConnection()
+          return
+        }
         finished = true
         cleanupSignal()
+        closeConnection()
         controller.error(new Error('Upstream connection closed prematurely'))
       })
     },
@@ -594,8 +649,7 @@ function incomingMessageToWebStream(
       if (finished) return
       finished = true
       cleanupSignal()
-      req.destroy()
-      res.destroy()
+      closeConnection()
     },
   })
 }
@@ -606,7 +660,7 @@ function performSingleProxiedRequest(
   method: string,
   headers: Record<string, string>,
   signal: AbortSignal | null | undefined,
-): Promise<{ readonly req: ClientRequest; readonly res: IncomingMessage }> {
+): Promise<{ readonly res: IncomingMessage; readonly close: () => void }> {
   return new Promise((resolvePromise, rejectPromise) => {
     if (signal?.aborted === true) {
       rejectPromise(abortReasonToError(signal))
@@ -620,38 +674,59 @@ function performSingleProxiedRequest(
     const proxyAuth = buildProxyAuthHeader(proxyUrl)
     const proxyRequestFn = proxyUrl.protocol === 'https:' ? httpsRequest : httpRequest
 
+    const active: {
+      req?: ClientRequest
+      res?: IncomingMessage
+      connectReq?: ClientRequest
+      rawSocket?: DestroyableHandle
+      tlsSocket?: DestroyableHandle
+    } = {}
+
+    let closed = false
+    const closeConnection = (): void => {
+      if (closed) return
+      closed = true
+      destroyQuietly(active.res)
+      destroyQuietly(active.req)
+      destroyQuietly(active.req?.socket)
+      destroyQuietly(active.res?.socket)
+      destroyQuietly(active.tlsSocket)
+      destroyQuietly(active.rawSocket)
+      destroyQuietly(active.connectReq)
+      destroyQuietly(active.connectReq?.socket)
+    }
+
     let settled = false
     const finishError = (err: Error): void => {
       if (settled) return
       settled = true
       signal?.removeEventListener('abort', onAbort)
+      closeConnection()
       rejectPromise(err)
     }
 
-    const active: {
-      req?: ClientRequest
-      connectReq?: ClientRequest
-      socket?: { destroy: (err?: Error) => void }
-    } = {}
     const onAbort = (): void => {
       const err = signal !== null && signal !== undefined ? abortReasonToError(signal) : new Error('Aborted')
-      active.connectReq?.destroy(err)
-      active.socket?.destroy(err)
-      active.req?.destroy(err)
       finishError(err)
     }
     if (signal !== null && signal !== undefined) {
       signal.addEventListener('abort', onAbort, { once: true })
     }
 
+    const handleResponse = (res: IncomingMessage): void => {
+      active.res = res
+      if (settled) {
+        res.resume()
+        closeConnection()
+        return
+      }
+      settled = true
+      signal?.removeEventListener('abort', onAbort)
+      resolvePromise({ res, close: closeConnection })
+    }
+
     if (targetUrl.protocol === 'http:') {
-      const outboundHeaders: Record<string, string> = {
-        ...headers,
-        Host: targetUrl.host,
-      }
-      if (proxyAuth !== undefined) {
-        outboundHeaders['Proxy-Authorization'] = proxyAuth
-      }
+      const outboundHeaders = buildSingleUseHeaders(headers, targetUrl.host, proxyAuth, true)
       const req = proxyRequestFn(
         {
           host: proxyHost,
@@ -659,19 +734,12 @@ function performSingleProxiedRequest(
           method,
           path: targetUrl.href,
           headers: outboundHeaders,
+          agent: false,
         },
-        (res) => {
-          if (settled) {
-            res.resume()
-            return
-          }
-          settled = true
-          signal?.removeEventListener('abort', onAbort)
-          resolvePromise({ req, res })
-        },
+        handleResponse,
       )
       active.req = req
-      req.once('error', (err) => {
+      req.on('error', (err) => {
         finishError(err)
       })
       req.end()
@@ -696,16 +764,20 @@ function performSingleProxiedRequest(
       method: 'CONNECT',
       path: connectAuthority,
       headers: connectHeaders,
+      agent: false,
     })
     active.connectReq = tunnelReq
 
     tunnelReq.once('connect', (connectRes, socket, head) => {
+      active.rawSocket = socket
+      socket.on('error', (socketErr) => {
+        finishError(socketErr)
+      })
       if (settled) {
-        socket.destroy()
+        closeConnection()
         return
       }
       if (connectRes.statusCode !== 200) {
-        socket.destroy()
         finishError(
           new Error(
             `Proxy CONNECT to ${connectAuthority} via ${redactProxyUrl(proxyUrl.href)} failed (HTTP ${String(connectRes.statusCode ?? 0)} ${connectRes.statusMessage ?? ''})`,
@@ -720,8 +792,8 @@ function performSingleProxiedRequest(
         socket,
         ...(isIP(targetHost) === 0 ? { servername: targetHost } : {}),
       })
-      active.socket = tlsSocket
-      tlsSocket.once('error', (tlsErr: unknown) => {
+      active.tlsSocket = tlsSocket
+      tlsSocket.on('error', (tlsErr: unknown) => {
         finishError(tlsErr instanceof Error ? tlsErr : new Error(String(tlsErr)))
       })
       const req = httpsRequest(
@@ -730,31 +802,20 @@ function performSingleProxiedRequest(
           port: targetPort,
           method,
           path: `${targetUrl.pathname}${targetUrl.search}`,
-          headers: {
-            ...headers,
-            Host: targetUrl.host,
-          },
+          headers: buildSingleUseHeaders(headers, targetUrl.host, undefined, false),
           agent: false,
           createConnection: () => tlsSocket,
         },
-        (res) => {
-          if (settled) {
-            res.resume()
-            return
-          }
-          settled = true
-          signal?.removeEventListener('abort', onAbort)
-          resolvePromise({ req, res })
-        },
+        handleResponse,
       )
       active.req = req
-      req.once('error', (reqErr) => {
+      req.on('error', (reqErr) => {
         finishError(reqErr)
       })
       req.end()
     })
 
-    tunnelReq.once('error', (err) => {
+    tunnelReq.on('error', (err) => {
       finishError(err)
     })
     tunnelReq.end()
@@ -793,7 +854,7 @@ export async function fetchViaHttpProxy(
       })
     }
 
-    const { req, res } = await performSingleProxiedRequest(
+    const { res, close } = await performSingleProxiedRequest(
       currentUrl,
       new URL(currentProxy),
       method,
@@ -804,6 +865,7 @@ export async function fetchViaHttpProxy(
     const locationHeader = res.headers.location
     if (REDIRECT_STATUSES.has(status) && typeof locationHeader === 'string' && locationHeader !== '') {
       res.resume()
+      close()
       if (redirects === MAX_REDIRECTS) {
         throw new Error(`Too many redirects (${String(MAX_REDIRECTS)}) while fetching ${targetUrl}`)
       }
@@ -825,6 +887,7 @@ export async function fetchViaHttpProxy(
     const webHeaders = incomingHeadersToWebHeaders(res.headers)
     if (BODY_LESS_STATUSES.has(status) || method === 'HEAD') {
       res.resume()
+      close()
       return new Response(null, {
         status,
         statusText: res.statusMessage ?? '',
@@ -832,7 +895,7 @@ export async function fetchViaHttpProxy(
       })
     }
 
-    const bodyStream = incomingMessageToWebStream(res, req, signal)
+    const bodyStream = incomingMessageToWebStream(res, close, signal)
     return new Response(bodyStream, {
       status,
       statusText: res.statusMessage ?? '',

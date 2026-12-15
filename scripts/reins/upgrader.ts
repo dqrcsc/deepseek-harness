@@ -280,6 +280,10 @@ export async function fetchReleaseManifestWithSource(
         signal: AbortSignal.timeout(timeoutMs),
       })
       if (!response.ok) {
+        await response.body?.cancel().catch((cancelError: unknown) => {
+          // Best-effort cancellation releases underlying HTTP/proxy sockets on non-OK manifest responses.
+          void cancelError
+        })
         throw new Error(`Failed to fetch release manifest (${String(response.status)} ${response.statusText}): ${url}`)
       }
       const rawJson: unknown = await response.json()
@@ -818,6 +822,10 @@ async function downloadVerifiedArchive(
       }
 
       if (!response.ok) {
+        await response.body?.cancel().catch((cancelError: unknown) => {
+          // Best-effort cancellation releases underlying HTTP/proxy sockets on non-OK archive responses.
+          void cancelError
+        })
         throw new Error(`Failed to download release archive (${String(response.status)} ${response.statusText}): ${url}`)
       }
 

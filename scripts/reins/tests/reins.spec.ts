@@ -3,11 +3,14 @@
  */
 
 import { spawn } from 'node:child_process'
+import { generateKeyPairSync, sign } from 'node:crypto'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer as createHttpServer, type Server as HttpServer } from 'node:http'
-import { createServer as createNetServer, type Server as NetServer } from 'node:net'
+import { createServer as createHttpsServer, type Server as HttpsServer } from 'node:https'
+import { connect as netConnect, createServer as createNetServer, type Server as NetServer, type Socket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { delimiter, dirname, join, resolve } from 'node:path'
+import { getCACertificates, setDefaultCACertificates } from 'node:tls'
 import { pathToFileURL } from 'node:url'
 import { c as createTar } from 'tar'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -2105,5 +2108,174 @@ describe('Reins dual-slot upgrader, automatic rollback, CLI personas, and POSIX 
     expect(readCurrentVersion(paths.currentFile)).toBe('v1.4.0')
 
     await runCli(['--root', rootDir, 'stop'])
+  })
+
+  it('closes single-use proxy and HTTPS CONNECT tunnel sockets promptly after redirects, HEAD, body reads, and non-OK manifest responses', async () => {
+    const derLen = (len: number): Buffer => {
+      if (len < 128) return Buffer.from([len])
+      const hex = len.toString(16).padStart(len > 255 ? 4 : 2, '0')
+      const bytes = Buffer.from(hex, 'hex')
+      return Buffer.concat([Buffer.from([0x80 | bytes.length]), bytes])
+    }
+    const derTag = (tag: number, ...items: readonly Buffer[]): Buffer => {
+      const body = Buffer.concat(items)
+      return Buffer.concat([Buffer.from([tag]), derLen(body.length), body])
+    }
+    const { privateKey, publicKey } = generateKeyPairSync('ed25519')
+    const spki = publicKey.export({ type: 'spki', format: 'der' })
+    const algId = derTag(0x30, Buffer.from([0x06, 0x03, 0x2b, 0x65, 0x70]))
+    const subject = derTag(0x30, derTag(0x31, derTag(0x30, Buffer.from([0x06, 0x03, 0x55, 0x04, 0x03]), derTag(0x0c, Buffer.from('localhost', 'utf8')))))
+    const validity = derTag(0x30, derTag(0x17, Buffer.from('240101000000Z', 'ascii')), derTag(0x17, Buffer.from('350101000000Z', 'ascii')))
+    const sanValue = derTag(
+      0x30,
+      derTag(0x82, Buffer.from('localhost', 'ascii')),
+      derTag(0x87, Buffer.from([127, 0, 0, 1])),
+    )
+    const extensions = derTag(
+      0xa3,
+      derTag(0x30, derTag(0x30, Buffer.from([0x06, 0x03, 0x55, 0x1d, 0x11]), derTag(0x04, sanValue))),
+    )
+    const tbs = derTag(
+      0x30,
+      Buffer.from([0xa0, 0x03, 0x02, 0x01, 0x02]),
+      Buffer.from([0x02, 0x01, 0x01]),
+      algId,
+      subject,
+      validity,
+      subject,
+      spki,
+      extensions,
+    )
+    const signature = sign(null, tbs, privateKey)
+    const bitString = derTag(0x03, Buffer.from([0x00]), signature)
+    const certDer = derTag(0x30, tbs, algId, bitString)
+    const certPem = `-----BEGIN CERTIFICATE-----\n${certDer.toString('base64')}\n-----END CERTIFICATE-----\n`
+    const keyExported = privateKey.export({ type: 'pkcs8', format: 'pem' })
+    const keyPem = typeof keyExported === 'string' ? keyExported : keyExported.toString('utf8')
+
+    const seenConnectionHeaders: string[] = []
+    const httpsPort = await allocateTestPort()
+    const httpsServer: HttpsServer = createHttpsServer({ key: keyPem, cert: certPem }, (req, res) => {
+      if (typeof req.headers.connection === 'string') {
+        seenConnectionHeaders.push(req.headers.connection.toLowerCase())
+      }
+      if (req.url === '/redirect') {
+        res.statusCode = 302
+        res.setHeader('Location', '/payload')
+        res.end('redirecting')
+        return
+      }
+      if (req.url === '/payload') {
+        res.statusCode = 200
+        res.setHeader('Content-Type', 'application/json')
+        res.end(req.method === 'HEAD' ? undefined : JSON.stringify({ tunneled: true }))
+        return
+      }
+      res.statusCode = 404
+      res.end('x'.repeat(32_768))
+    })
+    httpsServer.keepAliveTimeout = 60_000
+    await new Promise<void>((resolveListen) => {
+      httpsServer.listen(httpsPort, '127.0.0.1', () => { resolveListen() })
+    })
+    cleanupTasks.push(() => new Promise<void>((resolveClose) => {
+      httpsServer.closeAllConnections()
+      httpsServer.close(() => { resolveClose() })
+    }))
+
+    const openProxySockets = new Set<Socket>()
+    const openUpstreamTunnels = new Set<Socket>()
+    let connectCount = 0
+    const proxyPort = await allocateTestPort()
+    const proxyServer: HttpServer = createHttpServer((req, res) => {
+      res.statusCode = 200
+      res.setHeader('Content-Type', 'application/json')
+      res.end(JSON.stringify({ plainUrl: req.url ?? '' }))
+    })
+    proxyServer.keepAliveTimeout = 60_000
+    proxyServer.on('connection', (clientSock) => {
+      openProxySockets.add(clientSock)
+      clientSock.once('close', () => { openProxySockets.delete(clientSock) })
+    })
+    proxyServer.on('connect', (req, clientSock, head) => {
+      connectCount += 1
+      const [rawHost, rawPort] = (req.url ?? '').split(':')
+      const targetPort = Number.parseInt(rawPort ?? '443', 10)
+      const upstreamSock = netConnect(targetPort, rawHost === 'localhost' ? '127.0.0.1' : (rawHost ?? '127.0.0.1'), () => {
+        clientSock.write('HTTP/1.1 200 Connection Established\r\n\r\n')
+        if (head.length > 0) upstreamSock.write(head)
+        upstreamSock.pipe(clientSock)
+        clientSock.pipe(upstreamSock)
+      })
+      openUpstreamTunnels.add(upstreamSock)
+      const teardown = (): void => {
+        openUpstreamTunnels.delete(upstreamSock)
+        if (!clientSock.destroyed) clientSock.destroy()
+        if (!upstreamSock.destroyed) upstreamSock.destroy()
+      }
+      clientSock.once('close', teardown)
+      clientSock.on('error', teardown)
+      upstreamSock.once('close', teardown)
+      upstreamSock.on('error', teardown)
+    })
+    await new Promise<void>((resolveListen) => {
+      proxyServer.listen(proxyPort, '127.0.0.1', () => { resolveListen() })
+    })
+    cleanupTasks.push(() => new Promise<void>((resolveClose) => {
+      for (const sock of [...openProxySockets, ...openUpstreamTunnels]) sock.destroy()
+      proxyServer.close(() => { resolveClose() })
+    }))
+
+    const waitUntilAllSocketsClosed = async (): Promise<void> => {
+      const deadline = Date.now() + 3_000
+      while (Date.now() < deadline && (openProxySockets.size > 0 || openUpstreamTunnels.size > 0)) {
+        await new Promise(resolveSleep => setTimeout(resolveSleep, 25))
+      }
+      expect(openProxySockets.size).toBe(0)
+      expect(openUpstreamTunnels.size).toBe(0)
+    }
+
+    const proxyUrl = `http://127.0.0.1:${String(proxyPort)}`
+    const previousDefaultCas = getCACertificates('default')
+    setDefaultCACertificates([...previousDefaultCas, certPem])
+    try {
+      // 1. HTTPS CONNECT redirect (302 -> 200) closes both tunnel sockets immediately after body completion.
+      const redirected = await fetchViaHttpProxy(`https://localhost:${String(httpsPort)}/redirect`, proxyUrl)
+      expect(redirected.status).toBe(200)
+      expect(await redirected.json()).toEqual({ tunneled: true })
+      expect(connectCount).toBe(2)
+      expect(seenConnectionHeaders).toEqual(['close', 'close'])
+      await waitUntilAllSocketsClosed()
+
+      // 2. HTTPS CONNECT HEAD request closes its tunnel socket immediately.
+      const headRes = await fetchViaHttpProxy(`https://localhost:${String(httpsPort)}/payload`, proxyUrl, { method: 'HEAD' })
+      expect(headRes.status).toBe(200)
+      await waitUntilAllSocketsClosed()
+
+      // 3. Non-OK manifest fetch cancels the response body and releases the proxy tunnel socket immediately.
+      const proxiedFetch = createProxyAwareFetch({
+        configProxy: proxyUrl,
+        env: {},
+        osProxy: {},
+      })
+      await expect(
+        fetchReleaseManifestWithSource({
+          repo: 'dqrcsc/deepseek-harness',
+          fallbackMirrors: [`https://localhost:${String(httpsPort)}`],
+          includeGitHubFallback: false,
+          fetchImpl: proxiedFetch,
+          timeoutMs: 5_000,
+        }),
+      ).rejects.toThrow(/Failed to fetch release manifest \(404/u)
+      await waitUntilAllSocketsClosed()
+
+      // 4. Plain HTTP proxy request also disables keep-alive pooling and closes its client socket promptly.
+      const plainRes = await fetchViaHttpProxy('http://example.test/hello', proxyUrl)
+      expect(plainRes.status).toBe(200)
+      expect(await plainRes.json()).toEqual({ plainUrl: 'http://example.test/hello' })
+      await waitUntilAllSocketsClosed()
+    } finally {
+      setDefaultCACertificates(previousDefaultCas)
+    }
   })
 })

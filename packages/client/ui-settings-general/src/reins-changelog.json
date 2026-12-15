@@ -2,6 +2,33 @@
   "schemaVersion": 1,
   "releases": [
     {
+      "version": "v1.4.2",
+      "date": "2026-12-15",
+      "title": {
+        "zh": "修复代理更新探测后的连接释放与命令行即时退出",
+        "en": "Immediate proxy tunnel teardown and faster CLI exit"
+      },
+      "summary": {
+        "zh": "修复通过 HTTP/HTTPS 代理探测更新源后 keep-alive 隧道 socket 未主动关闭、导致 reins doctor 等短命命令行在打印完结果后滞留约 2 分钟才退出的问题。",
+        "en": "Fixes lingering keep-alive proxy and HTTPS CONNECT tunnel sockets after one-shot update checks so short-lived commands such as reins doctor exit immediately once output completes."
+      },
+      "highlights": [
+        {
+          "id": "v1.4.2-proxy-socket-teardown",
+          "kind": "fix",
+          "title": {
+            "zh": "代理请求与 HTTPS CONNECT 隧道完成后立即释放连接",
+            "en": "Prompt socket cleanup for proxied HTTP requests and HTTPS CONNECT tunnels"
+          },
+          "description": {
+            "zh": "更新器经代理发起请求时强制使用单次短连接（Connection: close 且禁用全局 keep-alive 连接池），并在 302 重定向、HEAD/空响应体、流结束、取消及非 2xx 异常响应时立即销毁底层 socket，彻底消除 reins doctor 与 reins upgrade 代理探测后的退出卡顿。",
+            "en": "Proxied update requests now disable keep-alive pooling with Connection: close and immediately destroy underlying HTTP/TLS tunnel sockets across redirects, HEAD/body-less responses, stream completion, cancellation, and non-OK responses, preventing multi-minute CLI exit delays."
+          },
+          "action": { "kind": "none" }
+        }
+      ]
+    },
+    {
       "version": "v1.4.1",
       "date": "2026-12-15",
       "title": {
