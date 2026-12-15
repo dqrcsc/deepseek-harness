@@ -22,6 +22,7 @@ const APPLY_PATH = '/api/reins/update/apply'
 
 const IDLE_POLL_MS = 30_000
 const ACTIVE_POLL_MS = 1_500
+const PROBE_RETRY_MS = 5_000
 
 /** Observable UI state for the Reins self-update row and confirmation modal. */
 export interface ReinsUpdateView {
@@ -51,6 +52,8 @@ export interface ReinsUpdateSourceOptions {
   readonly idlePollMs?: number
   /** Active (downloading/installing) polling interval override in milliseconds. */
   readonly activePollMs?: number
+  /** Retry base interval in milliseconds when the initial probe fails transiently (non-404/405). */
+  readonly probeRetryMs?: number
   /** Invoked once when the Host confirms `/api/reins/update/status` is available. */
   readonly onAvailable?: () => void
 }
@@ -149,9 +152,12 @@ export class ReinsUpdateSource {
   private readonly reloadPage: () => void
   private readonly idlePollMs: number
   private readonly activePollMs: number
+  private readonly probeRetryMs: number
   private readonly onAvailable: (() => void) | undefined
   private readonly presentationListeners = new Set<(state: DesktopUpdatePresentation) => void>()
   private live = true
+  private unsupported = false
+  private probeFailures = 0
   private notifiedAvailable = false
   private timer: ReturnType<typeof setTimeout> | undefined
   private installingFromVersion: string | undefined
@@ -163,9 +169,10 @@ export class ReinsUpdateSource {
     this.reloadPage = options.reloadPage ?? (() => { window.location.reload() })
     this.idlePollMs = options.idlePollMs ?? IDLE_POLL_MS
     this.activePollMs = options.activePollMs ?? ACTIVE_POLL_MS
+    this.probeRetryMs = options.probeRetryMs ?? PROBE_RETRY_MS
     this.onAvailable = options.onAvailable
     this.onVisibilityChange = () => {
-      if (!this.live || !this.store.getSnapshot().available) return
+      if (!this.live || this.unsupported) return
       if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
         void this.refresh()
       }
@@ -239,12 +246,15 @@ export class ReinsUpdateSource {
       })
       if (!this.isAlive()) return undefined
       if (response.status === 404 || response.status === 405) {
+        this.unsupported = true
         this.clearTimer()
         this.updateView({ available: false, dialogOpen: false, checking: false, applying: false })
         return undefined
       }
       if (!response.ok) {
-        if (this.store.getSnapshot().applying) this.sawRestartDisconnect = true
+        const snapshot = this.store.getSnapshot()
+        if (snapshot.applying) this.sawRestartDisconnect = true
+        else if (!snapshot.available) this.probeFailures += 1
         this.scheduleNextPoll()
         return undefined
       }
@@ -252,9 +262,11 @@ export class ReinsUpdateSource {
       if (!this.isAlive()) return undefined
       const parsed = parseStatusResponse(raw)
       if (parsed === undefined) {
+        if (!this.store.getSnapshot().available) this.probeFailures += 1
         this.scheduleNextPoll()
         return undefined
       }
+      this.probeFailures = 0
 
       const prev = this.store.getSnapshot()
       if (prev.applying && this.installingFromVersion !== undefined) {
@@ -296,7 +308,8 @@ export class ReinsUpdateSource {
       if (this.store.getSnapshot().applying) {
         this.sawRestartDisconnect = true
         this.scheduleNextPoll()
-      } else if (this.store.getSnapshot().available) {
+      } else if (!this.unsupported) {
+        if (!this.store.getSnapshot().available) this.probeFailures += 1
         this.scheduleNextPoll()
       }
       return undefined
@@ -418,16 +431,19 @@ export class ReinsUpdateSource {
 
   private scheduleNextPoll(): void {
     this.clearTimer()
-    if (!this.live) return
+    if (!this.live || this.unsupported) return
     const snapshot = this.store.getSnapshot()
-    if (!snapshot.available && !snapshot.applying) return
     const phase = snapshot.status?.phase
     const fast = snapshot.applying
       || phase === 'checking'
       || phase === 'downloading'
       || phase === 'verifying'
       || phase === 'installing'
-    const delay = fast ? this.activePollMs : this.idlePollMs
+    const delay = !snapshot.available && !snapshot.applying
+      ? Math.min(this.idlePollMs, this.probeRetryMs * Math.min(4, Math.max(1, this.probeFailures)))
+      : fast
+        ? this.activePollMs
+        : this.idlePollMs
     this.timer = setTimeout(() => {
       if (!this.live) return
       if (!fast && typeof document !== 'undefined' && document.visibilityState === 'hidden') {

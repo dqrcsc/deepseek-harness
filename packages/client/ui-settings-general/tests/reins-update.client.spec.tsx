@@ -208,4 +208,95 @@ describe('Reins Web auto-update client', () => {
       source.dispose()
     }
   })
+
+  it('retries transient probe failures until the daemon responds and renders error diagnostics in settings', async () => {
+    let calls = 0
+    const errorStatus: ReinsUpdateStatusResponse = {
+      phase: 'error',
+      currentVersion: 'v1.0.11',
+      updatedAt: '2026-12-15T06:00:00.000Z',
+      error: 'Failed to fetch release manifest (CVM timeout; GitHub fetch failed)',
+      tasks: { busy: false, activeAgentCount: 0, queuedMessageCount: 0, activeJobCount: 0 },
+    }
+    const fetchMock = vi.fn<typeof fetch>(async () => {
+      calls += 1
+      if (calls === 1) throw new Error('daemon restarting')
+      if (calls === 2) return new Response('service unavailable', { status: 503 })
+      if (calls === 3) return jsonResponse({ malformed: true })
+      return jsonResponse(errorStatus)
+    })
+
+    const source = new ReinsUpdateSource({
+      fetchImpl: fetchMock,
+      probeRetryMs: 10,
+      idlePollMs: 60_000,
+      activePollMs: 60_000,
+    })
+
+    try {
+      await waitFor(() => {
+        expect(source.store.getSnapshot().available).toBe(true)
+      }, { timeout: 2_000 })
+      expect(calls).toBe(4)
+
+      render(
+        <ReinsUpdateRow
+          {...globalProps}
+          t={t}
+          useReinsUpdate={makeUseStore(source)}
+          checkNow={() => source.checkNow()}
+          openDialog={() => { source.openDialog() }}
+        />,
+      )
+      expect(screen.getByText('检查或下载更新失败，请稍后重试')).toBeTruthy()
+      const detail = document.querySelector('[data-reins-update-error-detail]')
+      expect(detail?.textContent).toBe(errorStatus.error)
+      expect(detail?.getAttribute('title')).toBe(errorStatus.error)
+    } finally {
+      source.dispose()
+    }
+  })
+
+  it('re-probes on tab visibility after transient errors but stays silent after 404', async () => {
+    let attempt = 0
+    const transientFetch = vi.fn<typeof fetch>(async () => {
+      attempt += 1
+      if (attempt === 1) throw new Error('temporary disconnect')
+      return jsonResponse({
+        phase: 'idle',
+        currentVersion: 'v1.4.0',
+        updatedAt: '2026-12-15T06:00:00.000Z',
+        tasks: { busy: false, activeAgentCount: 0, queuedMessageCount: 0, activeJobCount: 0 },
+      })
+    })
+    const recoverable = new ReinsUpdateSource({
+      fetchImpl: transientFetch,
+      probeRetryMs: 60_000,
+      idlePollMs: 60_000,
+    })
+    try {
+      await waitFor(() => { expect(transientFetch).toHaveBeenCalledTimes(1) })
+      expect(recoverable.store.getSnapshot().available).toBe(false)
+      document.dispatchEvent(new Event('visibilitychange'))
+      await waitFor(() => { expect(recoverable.store.getSnapshot().available).toBe(true) })
+      expect(transientFetch).toHaveBeenCalledTimes(2)
+    } finally {
+      recoverable.dispose()
+    }
+
+    const notFoundFetch = vi.fn<typeof fetch>(async () => new Response('not found', { status: 404 }))
+    const unsupported = new ReinsUpdateSource({
+      fetchImpl: notFoundFetch,
+      probeRetryMs: 10,
+      idlePollMs: 60_000,
+    })
+    try {
+      await waitFor(() => { expect(notFoundFetch).toHaveBeenCalledTimes(1) })
+      document.dispatchEvent(new Event('visibilitychange'))
+      await new Promise(resolveSleep => setTimeout(resolveSleep, 40))
+      expect(notFoundFetch).toHaveBeenCalledTimes(1)
+    } finally {
+      unsupported.dispose()
+    }
+  })
 })

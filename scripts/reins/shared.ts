@@ -269,6 +269,9 @@ export function resolveReleaseSlotPaths(
 /** Sentinel value for `config.fallbackMirror` or `--fallback-mirror` disabling built-in fallback mirrors. */
 export const FALLBACK_MIRROR_DISABLED = 'off'
 
+/** Sentinel value for `config.proxy` or `REINS_PROXY` disabling automatic proxy discovery. */
+export const PROXY_DISABLED = 'off'
+
 /** User-editable host configuration persisted in `config.json`. */
 export interface ReinsConfig {
   /** Loopback port bound by `dsh --profile web`. */
@@ -279,6 +282,8 @@ export interface ReinsConfig {
   readonly mirror?: string | undefined
   /** Optional fallback static release mirror used when the primary source fails (`"off"` disables built-in fallback). */
   readonly fallbackMirror?: string | undefined
+  /** Optional explicit HTTP(S) proxy URL for update checks/downloads (`"off"` disables auto-detected proxies). */
+  readonly proxy?: string | undefined
   /** Enabled optional brand command aliases (`loom`, `lumen`). */
   readonly enabledAliases: readonly BrandAliasName[]
   /** GitHub repository slug (`owner/repo`) supplying release updates. */
@@ -315,6 +320,36 @@ export function validateUpdateCheckIntervalMinutes(minutes: number): number {
 export function isFallbackMirrorDisabled(value: string | undefined): boolean {
   const normalized = value?.trim().toLowerCase()
   return normalized === FALLBACK_MIRROR_DISABLED || normalized === 'none'
+}
+
+/**
+ * Check whether a proxy setting explicitly disables automatic proxy discovery (`off`, `none`, or `direct`).
+ * @param value - Candidate proxy setting string.
+ * @returns True when `value` explicitly disables proxy usage.
+ */
+export function isProxyDisabled(value: string | undefined): boolean {
+  const normalized = value?.trim().toLowerCase()
+  return normalized === PROXY_DISABLED || normalized === 'none' || normalized === 'direct'
+}
+
+/**
+ * Validate and normalize an HTTP(S) proxy URL.
+ * @param raw - Raw proxy URL input (such as `http://127.0.0.1:7890`).
+ * @param label - Human-readable label for validation errors.
+ * @returns Normalized HTTP(S) proxy URL string.
+ */
+export function normalizeHttpProxyUrl(raw: string, label = 'proxy'): string {
+  const trimmed = raw.trim().replace(/\/+$/u, '')
+  let parsed: URL
+  try {
+    parsed = new URL(trimmed)
+  } catch (error) {
+    throw new Error(`Invalid ${label} ${JSON.stringify(raw)}; expected an http:// or https:// proxy URL`, { cause: error })
+  }
+  if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || parsed.hostname === '') {
+    throw new Error(`Invalid ${label} ${JSON.stringify(raw)}; expected an http:// or https:// proxy URL`)
+  }
+  return trimmed
 }
 
 /**
@@ -402,6 +437,12 @@ export function readReinsConfig(configFile: string): ReinsConfig {
     : isFallbackMirrorDisabled(rawFallbackMirror)
       ? FALLBACK_MIRROR_DISABLED
       : rawFallbackMirror.replace(/\/+$/u, '')
+  const rawProxy = typeof parsed.proxy === 'string' ? parsed.proxy.trim() : ''
+  const proxy = rawProxy === ''
+    ? undefined
+    : isProxyDisabled(rawProxy)
+      ? PROXY_DISABLED
+      : normalizeHttpProxyUrl(rawProxy, 'proxy')
   const repo = typeof parsed.repo === 'string' && parsed.repo.trim() !== ''
     ? parsed.repo.trim()
     : DEFAULT_GITHUB_REPO
@@ -419,6 +460,7 @@ export function readReinsConfig(configFile: string): ReinsConfig {
     host,
     ...(mirror !== undefined ? { mirror } : {}),
     ...(fallbackMirror !== undefined ? { fallbackMirror } : {}),
+    ...(proxy !== undefined ? { proxy } : {}),
     enabledAliases,
     repo,
     autoUpdate,
@@ -437,6 +479,10 @@ export function writeReinsConfig(configFile: string, config: ReinsConfig): void 
   const normalizedFallback = fallbackValue !== undefined && fallbackValue !== ''
     ? (isFallbackMirrorDisabled(fallbackValue) ? FALLBACK_MIRROR_DISABLED : fallbackValue.replace(/\/+$/u, ''))
     : undefined
+  const proxyValue = config.proxy?.trim()
+  const normalizedProxy = proxyValue !== undefined && proxyValue !== ''
+    ? (isProxyDisabled(proxyValue) ? PROXY_DISABLED : normalizeHttpProxyUrl(proxyValue, 'proxy'))
+    : undefined
   const autoUpdate = config.autoUpdate ?? DEFAULT_AUTO_UPDATE
   const updateCheckIntervalMinutes = config.updateCheckIntervalMinutes === undefined
     ? DEFAULT_UPDATE_CHECK_INTERVAL_MINUTES
@@ -446,6 +492,7 @@ export function writeReinsConfig(configFile: string, config: ReinsConfig): void 
     host: config.host,
     ...(config.mirror !== undefined && config.mirror !== '' ? { mirror: config.mirror.replace(/\/+$/u, '') } : {}),
     ...(normalizedFallback !== undefined ? { fallbackMirror: normalizedFallback } : {}),
+    ...(normalizedProxy !== undefined ? { proxy: normalizedProxy } : {}),
     enabledAliases: [...new Set(config.enabledAliases)],
     repo: config.repo,
     autoUpdate,

@@ -8,11 +8,13 @@ import { cpSync, existsSync, mkdirSync, openSync, readFileSync, readSync, rmSync
 import { createInterface } from 'node:readline/promises'
 import { homedir } from 'node:os'
 import { delimiter, join, resolve } from 'node:path'
+import { createProxyAwareFetch, describeEffectiveProxy, redactProxyUrl } from './proxy.ts'
 import {
   DEFAULT_AUTO_UPDATE,
   DEFAULT_GITHUB_REPO,
   DEFAULT_UPDATE_CHECK_INTERVAL_MINUTES,
   FALLBACK_MIRROR_DISABLED,
+  PROXY_DISABLED,
   SUPPORTED_ALIASES,
   atomicWriteText,
   detectCoreStartupFailure,
@@ -20,7 +22,9 @@ import {
   isExecutedAsMain,
   isFallbackMirrorDisabled,
   isProcessAlive,
+  isProxyDisabled,
   normalizeHttpMirrorUrl,
+  normalizeHttpProxyUrl,
   normalizeVersionTag,
   probePortAvailable,
   readCurrentVersion,
@@ -57,6 +61,7 @@ import {
   DEFAULT_UPGRADE_HEALTH_TIMEOUT_MS,
   activateStagedRelease,
   fetchReleaseManifestWithSource,
+  findReadyStagedUpgradeVersion,
   listInstalledVersions,
   performRollback,
   performUpgrade,
@@ -376,14 +381,16 @@ function renderHelpText(brand: BrandIdentity, subcommand?: string): string {
     return [
       `${brand.displayName} — upgrade / update`,
       '',
-      `用法 / Usage: ${cmd} upgrade [--check] [--version <tag>] [--force] [--mirror <url>] [--fallback-mirror <url|off>]`,
+      `用法 / Usage: ${cmd} upgrade [--check] [--staged] [--version <tag>] [--force] [--mirror <url>] [--fallback-mirror <url|off>] [--proxy <url|off>]`,
       '',
       '选项 / Options:',
-      '  --check                    仅检查是否有新版本，不下载安装',
-      '  --version <ver>            指定安装特定版本（如 v1.1.0 或 reins-v1.1.0）',
-      '  --force                    即使当前已是该版本也重新下载校验并覆盖槽位',
-      '  --mirror <url>             本次升级临时指定主镜像加速前缀',
+      '  --check                     仅检查是否有新版本，不下载安装',
+      '  --staged                    离线直接激活本地已静默下载校验完成的最新待装版本',
+      '  --version <ver>             指定安装特定版本（如 v1.1.0 或 reins-v1.1.0）',
+      '  --force                     即使当前已是该版本也重新下载校验并覆盖槽位',
+      '  --mirror <url>              本次升级临时指定主镜像加速前缀',
       '  --fallback-mirror <url|off> 本次升级临时指定备选静态镜像（或传 off 禁用回退）',
+      '  --proxy <url|off>           本次升级临时指定 HTTP(S) 代理（或传 off 强制直连）',
       '',
     ].join('\n')
   }
@@ -393,10 +400,11 @@ function renderHelpText(brand: BrandIdentity, subcommand?: string): string {
       '',
       '用法 / Usage:',
       `  ${cmd} config list`,
-      `  ${cmd} config get <port|host|mirror|fallbackMirror|repo|autoUpdate|updateCheckIntervalMinutes>`,
+      `  ${cmd} config get <port|host|mirror|fallbackMirror|proxy|repo|autoUpdate|updateCheckIntervalMinutes>`,
       `  ${cmd} config set port <1024-65535>`,
       `  ${cmd} config set mirror <https://mirror.example.com | clear>`,
       `  ${cmd} config set fallbackMirror <http://host:port/reins | off | clear>`,
+      `  ${cmd} config set proxy <http://127.0.0.1:7890 | off | clear>`,
       `  ${cmd} config set autoUpdate <true|false>`,
       `  ${cmd} config set updateCheckIntervalMinutes <5-1440>`,
       '',
@@ -447,7 +455,7 @@ function parseCliInvocation(argv: readonly string[]): ParsedCliInvocation {
   const positionals: string[] = []
   const flags: Record<string, string | boolean> = {}
 
-  const valueFlags = new Set(['--invoked-as', '--root', '--version', '--mirror', '--fallback-mirror', '--from', '--to', '-n', '--lines'])
+  const valueFlags = new Set(['--invoked-as', '--root', '--version', '--mirror', '--fallback-mirror', '--proxy', '--from', '--to', '-n', '--lines'])
   for (let i = 0; i < argv.length; i += 1) {
     const token = argv[i]
     if (token === undefined) continue
@@ -654,6 +662,7 @@ export async function runReinsCli(
       case 'update': {
         const config = readReinsConfig(paths.configFile)
         const checkOnly = parsed.flags['--check'] === true
+        const applyStagedOnly = parsed.flags['--staged'] === true
         const force = parsed.flags['--force'] === true
         const requestedVersion = typeof parsed.flags['--version'] === 'string' ? parsed.flags['--version'] : undefined
         const mirrorOverride = typeof parsed.flags['--mirror'] === 'string'
@@ -662,34 +671,67 @@ export async function runReinsCli(
         const fallbackMirrorOverride = typeof parsed.flags['--fallback-mirror'] === 'string'
           ? parsed.flags['--fallback-mirror']
           : env.REINS_FALLBACK_MIRROR
+        const proxyOverride = typeof parsed.flags['--proxy'] === 'string'
+          ? parsed.flags['--proxy']
+          : env.REINS_PROXY
         const hooks = createTransactionHooks(paths, platform, ctx)
+        const upgradeFetch = ctx.fetchImpl ?? createProxyAwareFetch({
+          configProxy: config.proxy,
+          proxyOverride,
+          env,
+          platform,
+        })
 
-        out(checkOnly ? `正在检查 ${config.repo} 的最新发布版本...` : `正在同步 ${config.repo} 发布版本...`)
+        out(
+          applyStagedOnly
+            ? '正在离线检查并激活本地已下载校验完成的更新版本...'
+            : checkOnly
+              ? `正在检查 ${config.repo} 的最新发布版本...`
+              : `正在同步 ${config.repo} 发布版本...`,
+        )
         const result = await performUpgrade({
           paths,
           config,
           hooks,
           checkOnly,
+          applyStagedOnly,
           force,
           requestedVersion,
           mirrorOverride,
           fallbackMirrorOverride,
-          fetchImpl: ctx.fetchImpl,
+          proxyOverride,
+          fetchImpl: upgradeFetch,
           platform,
           onFallback: (event) => {
             const stageLabel = event.stage === 'manifest' ? '发布清单' : '安装包'
             out(`主源 (${event.failedSource}) 获取${stageLabel}失败，已自动切换至备选源 (${event.nextSource})...`)
           },
+          onOfflineStagedFallback: (event) => {
+            out(
+              `无法连接远程更新源 (${event.reason})，检测到本地已静默下载校验完成的更新版本 ${event.targetVersion}，正在离线激活并重启...`,
+            )
+          },
         })
 
-        const sourceHint = result.usedFallback === true ? ' [通过备选源]' : ''
+        const sourceHint = result.usedOfflineStaged === true
+          ? ' [本地已下载槽位]'
+          : result.usedFallback === true
+            ? ' [通过备选源]'
+            : ''
         if (result.outcome === 'up-to-date') {
-          out(`${brand.displayName} 当前已是最新版本 (${result.targetVersion})${sourceHint}。`)
+          if (result.usedOfflineStaged === true) {
+            out(`${brand.displayName} 本地暂无比当前版本 (${result.targetVersion}) 更新的待装槽位。`)
+          } else {
+            out(`${brand.displayName} 当前已是最新版本 (${result.targetVersion})${sourceHint}。`)
+          }
           return 0
         }
         if (result.outcome === 'update-available') {
+          const coreDetail = result.manifest !== undefined
+            ? ` (DSH Core ${result.manifest.dshCoreVersion}, Commit ${result.manifest.commit})`
+            : ''
           out(
-            `发现新版本: ${result.previousVersion ?? '未安装'} -> ${result.targetVersion} (DSH Core ${result.manifest.dshCoreVersion}, Commit ${result.manifest.commit})${sourceHint}`,
+            `发现新版本: ${result.previousVersion ?? '未安装'} -> ${result.targetVersion}${coreDetail}${sourceHint}`,
           )
           out(`执行 "${brand.command} upgrade" 即可一键完成后台无损升级。`)
           return 0
@@ -824,14 +866,32 @@ async function handleStatusCommand(
   out(`  数据目录 : ${paths.dataDir}`)
   out(`  命令入口 : ${['reins', ...config.enabledAliases].join(', ')}`)
   const updateState = readReinsUpdateState(paths.updateStateFile)
-  if (updateState?.phase === 'ready' && updateState.targetVersion !== undefined) {
-    out(`  待装更新 : ${updateState.targetVersion} (已静默下载校验完成，可在工作台点击「安装并重启」或执行 "${brand.command} upgrade")`)
+  const readyStagedVersion = updateState?.phase === 'ready' && updateState.targetVersion !== undefined
+    ? updateState.targetVersion
+    : findReadyStagedUpgradeVersion(paths, activeVersion === 'none' ? undefined : activeVersion, platform)
+  if (readyStagedVersion !== undefined) {
+    out(
+      `  待装更新 : ${readyStagedVersion} (已静默下载校验完成，可在工作台点击「安装并重启」或执行 "${brand.command} upgrade --staged")`,
+    )
+  } else if (updateState?.phase === 'downloading' && updateState.targetVersion !== undefined) {
+    out(`  后台更新 : 正在静默下载 ${updateState.targetVersion} (${String(updateState.percent ?? 0)}%)`)
+  } else if (updateState?.phase === 'verifying' && updateState.targetVersion !== undefined) {
+    out(`  后台更新 : 正在校验 ${updateState.targetVersion}`)
+  } else if (updateState?.phase === 'error' && updateState.error !== undefined) {
+    out(`  更新诊断 : 最近一次后台检查失败 (${updateState.error})`)
   }
 
   if (flags['--check'] === true || flags['--check-update'] === true) {
     try {
+      const statusEnv = ctx.env ?? process.env
+      const statusFetch = ctx.fetchImpl ?? createProxyAwareFetch({
+        configProxy: config.proxy,
+        proxyOverride: statusEnv.REINS_PROXY,
+        env: statusEnv,
+        platform,
+      })
       const effectiveFallback = resolveEffectiveFallbackMirror({
-        override: (ctx.env ?? process.env).REINS_FALLBACK_MIRROR,
+        override: statusEnv.REINS_FALLBACK_MIRROR,
         configFallback: config.fallbackMirror,
         builtInFallback: manifest?.fallbackMirror,
       })
@@ -839,7 +899,7 @@ async function handleStatusCommand(
         repo: config.repo,
         mirror: config.mirror,
         fallbackMirrors: effectiveFallback !== undefined ? [effectiveFallback] : [],
-        fetchImpl: ctx.fetchImpl,
+        fetchImpl: statusFetch,
         timeoutMs: 8_000,
       })
       const sourceHint = remote.source.isFallback ? ' [备选源]' : ''
@@ -870,11 +930,17 @@ function handleConfigCommand(
         : builtInFallback !== undefined
           ? `${builtInFallback} (built-in)`
           : '(none)'
+    const proxyDisplay = config.proxy === PROXY_DISABLED
+      ? '(disabled)'
+      : config.proxy !== undefined
+        ? redactProxyUrl(config.proxy)
+        : '(auto: env / OS system proxy)'
     out(`配置文件: ${paths.configFile}`)
     out(`  port                       = ${String(config.port)}`)
     out(`  host                       = ${config.host}`)
     out(`  mirror                     = ${config.mirror ?? '(default: CVM mirror first, GitHub fallback)'}`)
     out(`  fallbackMirror             = ${fallbackDisplay}`)
+    out(`  proxy                      = ${proxyDisplay}`)
     out(`  repo                       = ${config.repo}`)
     out(`  autoUpdate                 = ${String(config.autoUpdate ?? DEFAULT_AUTO_UPDATE)}`)
     out(`  updateCheckIntervalMinutes = ${String(config.updateCheckIntervalMinutes ?? DEFAULT_UPDATE_CHECK_INTERVAL_MINUTES)}`)
@@ -896,10 +962,12 @@ function handleConfigCommand(
     else if (key === 'mirror') out(config.mirror ?? '')
     else if (key === 'fallbackMirror') {
       out(config.fallbackMirror ?? builtInFallback ?? '')
+    } else if (key === 'proxy') {
+      out(config.proxy ?? '')
     } else if (key === 'repo') out(config.repo)
     else if (key === 'autoUpdate') out(String(config.autoUpdate ?? DEFAULT_AUTO_UPDATE))
     else if (key === 'updateCheckIntervalMinutes') out(String(config.updateCheckIntervalMinutes ?? DEFAULT_UPDATE_CHECK_INTERVAL_MINUTES))
-    else throw new Error(`Unsupported config key ${JSON.stringify(rawKey)}; expected port, host, mirror, fallbackMirror, repo, autoUpdate, or updateCheckIntervalMinutes`)
+    else throw new Error(`Unsupported config key ${JSON.stringify(rawKey)}; expected port, host, mirror, fallbackMirror, proxy, repo, autoUpdate, or updateCheckIntervalMinutes`)
     return 0
   }
 
@@ -914,7 +982,7 @@ function handleConfigCommand(
           : rawKey
     const rawValue = subArgs[2]
     if (key === undefined || rawValue === undefined) {
-      throw new Error(`Usage: ${brand.command} config set <port|host|mirror|fallbackMirror|repo|autoUpdate|updateCheckIntervalMinutes> <value>`)
+      throw new Error(`Usage: ${brand.command} config set <port|host|mirror|fallbackMirror|proxy|repo|autoUpdate|updateCheckIntervalMinutes> <value>`)
     }
     let updated: ReinsConfig
     if (key === 'port') {
@@ -939,6 +1007,17 @@ function handleConfigCommand(
       } else {
         updated = { ...rest, fallbackMirror: normalizeHttpMirrorUrl(trimmed, 'fallbackMirror') }
       }
+    } else if (key === 'proxy') {
+      const trimmed = rawValue.trim()
+      const lower = trimmed.toLowerCase()
+      const { proxy: _prevProxy, ...rest } = config
+      if (trimmed === '' || lower === 'clear' || lower === 'default' || lower === 'auto') {
+        updated = rest
+      } else if (isProxyDisabled(trimmed)) {
+        updated = { ...rest, proxy: PROXY_DISABLED }
+      } else {
+        updated = { ...rest, proxy: normalizeHttpProxyUrl(trimmed, 'proxy') }
+      }
     } else if (key === 'repo') {
       if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/u.test(rawValue.trim())) {
         throw new Error(`Invalid GitHub repository slug ${JSON.stringify(rawValue)}; expected owner/repo`)
@@ -954,7 +1033,7 @@ function handleConfigCommand(
       const nextMinutes = validateUpdateCheckIntervalMinutes(Number.parseInt(rawValue, 10))
       updated = { ...config, updateCheckIntervalMinutes: nextMinutes }
     } else {
-      throw new Error(`Unsupported config key ${JSON.stringify(rawKey)}; expected port, host, mirror, fallbackMirror, repo, autoUpdate, or updateCheckIntervalMinutes`)
+      throw new Error(`Unsupported config key ${JSON.stringify(rawKey)}; expected port, host, mirror, fallbackMirror, proxy, repo, autoUpdate, or updateCheckIntervalMinutes`)
     }
 
     writeReinsConfig(paths.configFile, updated)
@@ -962,7 +1041,13 @@ function handleConfigCommand(
       ? (updated.mirror ?? '(cleared)')
       : key === 'fallbackMirror'
         ? (updated.fallbackMirror ?? (builtInFallback !== undefined ? `${builtInFallback} (built-in)` : '(cleared)'))
-        : String(updated[key])
+        : key === 'proxy'
+          ? (updated.proxy === PROXY_DISABLED
+            ? '(disabled)'
+            : updated.proxy !== undefined
+              ? redactProxyUrl(updated.proxy)
+              : '(auto)')
+          : String(updated[key])
     out(`已更新配置 ${key} = ${printedValue}`)
     if ((key === 'port' || key === 'host') && getLiveDaemonStatus(paths) !== undefined) {
       out(`提示: 后台服务正在运行，请执行 "${brand.command} restart" 使新监听地址生效。`)
@@ -1114,6 +1199,25 @@ async function handleDoctorCommand(
     out(`  [WARN] 用户 PATH 配置: 当前终端尚未加载 ${paths.binDir}（重开终端窗口或刷新 Shell 配置后生效）`)
   }
 
+  const proxySummary = describeEffectiveProxy({
+    configProxy: config.proxy,
+    proxyOverride: env.REINS_PROXY,
+    env,
+    platform,
+    ...(ctx.fetchImpl !== undefined ? { osProxy: {} } : {}),
+  })
+  out(`  [OK]   更新代理检测: ${proxySummary.summary}`)
+
+  const makeDoctorFetch = (onProxyUsed: (proxyUrl: string | undefined) => void): FetchLike => ctx.fetchImpl ?? createProxyAwareFetch({
+    configProxy: config.proxy,
+    proxyOverride: env.REINS_PROXY,
+    env,
+    platform,
+    onRoute: (event) => {
+      onProxyUsed(event.mode === 'proxy' ? event.proxyUrl : undefined)
+    },
+  })
+
   const effectiveFallback = resolveEffectiveFallbackMirror({
     override: env.REINS_FALLBACK_MIRROR,
     configFallback: config.fallbackMirror,
@@ -1122,17 +1226,17 @@ async function handleDoctorCommand(
 
   if (effectiveFallback !== undefined) {
     const cvmLabel = config.mirror === undefined ? '优先镜像更新源 (CVM)' : '备选更新源'
-    const fallbackProbeMirror = effectiveFallback.includes('{url}') || effectiveFallback.includes('{path}')
-      ? effectiveFallback
-      : `${effectiveFallback}/{path}`
+    let cvmProxyUsed: string | undefined
     try {
       const fallbackRes = await fetchReleaseManifestWithSource({
         repo: config.repo,
-        mirror: fallbackProbeMirror,
-        fetchImpl: ctx.fetchImpl,
+        fallbackMirrors: [effectiveFallback],
+        includeGitHubFallback: false,
+        fetchImpl: makeDoctorFetch((proxyUrl) => { cvmProxyUsed = proxyUrl }),
         timeoutMs: 8_000,
       })
-      out(`  [OK]   ${cvmLabel}连通性: 可访问 ${effectiveFallback} (最新发版 ${fallbackRes.manifest.editionVersion})`)
+      const viaHint = cvmProxyUsed !== undefined ? ` [经代理 ${cvmProxyUsed}]` : ''
+      out(`  [OK]   ${cvmLabel}连通性: 可访问 ${effectiveFallback} (最新发版 ${fallbackRes.manifest.editionVersion})${viaHint}`)
     } catch (fallbackErr) {
       out(
         `  [WARN] ${cvmLabel}连通性: 无法连接 ${effectiveFallback} (${fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr)})`,
@@ -1140,17 +1244,20 @@ async function handleDoctorCommand(
     }
   }
 
+  let primaryProxyUsed: string | undefined
   try {
     const primaryRes = await fetchReleaseManifestWithSource({
       repo: config.repo,
       mirror: config.mirror,
-      fetchImpl: ctx.fetchImpl,
+      includeGitHubFallback: config.mirror === undefined,
+      fetchImpl: makeDoctorFetch((proxyUrl) => { primaryProxyUsed = proxyUrl }),
       timeoutMs: 8_000,
     })
-    out(`  [OK]   GitHub 更新源连通性: 可访问 ${config.repo} (最新发版 ${primaryRes.manifest.editionVersion})`)
+    const viaHint = primaryProxyUsed !== undefined ? ` [经代理 ${primaryProxyUsed}]` : ''
+    out(`  [OK]   GitHub 更新源连通性: 可访问 ${config.repo} (最新发版 ${primaryRes.manifest.editionVersion})${viaHint}`)
   } catch (netErr) {
     out(
-      `  [WARN] GitHub 更新源连通性: 无法连接 (${netErr instanceof Error ? netErr.message : String(netErr)})；可通过 "${brand.command} config set mirror <加速前缀>" 配置主镜像`,
+      `  [WARN] GitHub 更新源连通性: 无法连接 (${netErr instanceof Error ? netErr.message : String(netErr)})；可通过 "${brand.command} config set proxy <代理地址>" 或 "${brand.command} config set mirror <加速前缀>" 配置代理/主镜像`,
     )
   }
 
@@ -1299,6 +1406,10 @@ async function handleInternalPostinstall(
   const fallbackMirror = rawEnvFallback !== undefined && rawEnvFallback !== '' && rawEnvFallback.replace(/\/+$/u, '') !== builtInFallback
     ? (isFallbackMirrorDisabled(rawEnvFallback) ? FALLBACK_MIRROR_DISABLED : rawEnvFallback.replace(/\/+$/u, ''))
     : existingConfig.fallbackMirror
+  const rawEnvProxy = env.REINS_PROXY?.trim()
+  const proxy = rawEnvProxy !== undefined && rawEnvProxy !== ''
+    ? (isProxyDisabled(rawEnvProxy) ? PROXY_DISABLED : normalizeHttpProxyUrl(rawEnvProxy, 'proxy'))
+    : existingConfig.proxy
   const repo = env.REINS_REPO?.trim() || existingConfig.repo || DEFAULT_GITHUB_REPO
 
   const nextConfig: ReinsConfig = {
@@ -1306,8 +1417,11 @@ async function handleInternalPostinstall(
     host,
     ...(mirror !== undefined && mirror !== '' ? { mirror } : {}),
     ...(fallbackMirror !== undefined && fallbackMirror !== '' ? { fallbackMirror } : {}),
+    ...(proxy !== undefined && proxy !== '' ? { proxy } : {}),
     enabledAliases: existingConfig.enabledAliases,
     repo,
+    autoUpdate: existingConfig.autoUpdate,
+    updateCheckIntervalMinutes: existingConfig.updateCheckIntervalMinutes,
   }
   mkdirSync(paths.dataDir, { recursive: true })
   mkdirSync(paths.runDir, { recursive: true, mode: 0o700 })

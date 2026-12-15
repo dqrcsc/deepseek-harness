@@ -56,6 +56,9 @@ export function ReinsUpdateRow({ useReinsUpdate, checkNow, openDialog, openChang
   }
 
   const ready = status.phase === 'ready' && status.targetVersion !== undefined
+  const errorDetail = status.phase === 'error' && status.error !== undefined && status.error !== ''
+    ? status.error
+    : undefined
 
   return (
     <div className={css.row} role="group" aria-label={t('reins.update.row.title')}>
@@ -65,6 +68,11 @@ export function ReinsUpdateRow({ useReinsUpdate, checkNow, openDialog, openChang
           {ready && <span className={css.readyDot} data-reins-update-ready-dot="" aria-hidden="true" />}
         </div>
         <div className={css.description}>{description}</div>
+        {errorDetail !== undefined && (
+          <div className={css.errorDetail} data-reins-update-error-detail="" title={errorDetail}>
+            {errorDetail}
+          </div>
+        )}
       </div>
       <div className={css.actions}>
         {openChangelog !== undefined && (

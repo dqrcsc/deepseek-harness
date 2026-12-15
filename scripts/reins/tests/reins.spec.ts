@@ -20,7 +20,18 @@ import {
 } from '../../build-reins-release.ts'
 import { runReinsCli } from '../cli.ts'
 import {
+  createProxyAwareFetch,
+  describeEffectiveProxy,
+  fetchViaHttpProxy,
+  parseMacScutilProxyOutput,
+  parseWindowsRegistryProxyOutput,
+  redactProxyUrl,
+  resolveProxyForUrl,
+  shouldBypassProxy,
+} from '../proxy.ts'
+import {
   FALLBACK_MIRROR_DISABLED,
+  PROXY_DISABLED,
   REINS_DEFAULT_OPTIONAL_BUNDLES,
   REINS_UPDATE_RUN_DIR_ENV,
   RotatingLogWriter,
@@ -41,6 +52,7 @@ import {
   sha256File,
   writeCurrentVersion,
   writeReinsConfig,
+  writeReinsUpdateState,
   writeUpdateApplySignal,
   type LatestReleaseManifest,
   type ReleaseManifest,
@@ -61,8 +73,10 @@ import {
   buildReleaseAssetUrl,
   fetchReleaseManifest,
   fetchReleaseManifestWithSource,
+  findReadyStagedUpgradeVersion,
   performRollback,
   performUpgrade,
+  replaceDirectoryWithRetrySync,
   resolveEffectiveFallbackMirror,
   stageReleaseUpdate,
   type DaemonTransactionHooks,
@@ -1601,5 +1615,495 @@ describe('Reins dual-slot upgrader, automatic rollback, CLI personas, and POSIX 
     writeFileSync(paths.stopSignalFile, 'stop\n', 'utf8')
     const exitCode = await supervisorPromise
     expect(exitCode).toBe(0)
+  })
+
+  it('discovers Windows/macOS system proxies, honors NO_PROXY, and redacts credentials', () => {
+    const winShared = parseWindowsRegistryProxyOutput([
+      'HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings',
+      '    ProxyEnable    REG_DWORD    0x1',
+      '    ProxyServer    REG_SZ    127.0.0.1:7890',
+      '    ProxyOverride    REG_SZ    localhost;127.*;*.corp.local;<local>',
+    ].join('\r\n'))
+    expect(winShared).toEqual({
+      httpProxy: 'http://127.0.0.1:7890',
+      httpsProxy: 'http://127.0.0.1:7890',
+      noProxy: 'localhost,127.*,*.corp.local,<local>',
+    })
+
+    const winSplit = parseWindowsRegistryProxyOutput([
+      '    ProxyEnable    REG_DWORD    0x1',
+      '    ProxyServer    REG_SZ    http=proxy-a.local:8080;https=proxy-b.local:8443;socks=127.0.0.1:1080',
+    ].join('\r\n'))
+    expect(winSplit).toEqual({
+      httpProxy: 'http://proxy-a.local:8080',
+      httpsProxy: 'http://proxy-b.local:8443',
+    })
+
+    expect(parseWindowsRegistryProxyOutput('    ProxyEnable    REG_DWORD    0x0\n    ProxyServer    REG_SZ    127.0.0.1:7890')).toBeUndefined()
+
+    const macParsed = parseMacScutilProxyOutput([
+      '<dictionary> {',
+      '  ExceptionsList : <array> {',
+      '    0 : *.local',
+      '    1 : 169.254/16',
+      '  }',
+      '  HTTPEnable : 1',
+      '  HTTPPort : 7890',
+      '  HTTPProxy : 127.0.0.1',
+      '  HTTPSEnable : 1',
+      '  HTTPSPort : 7891',
+      '  HTTPSProxy : 127.0.0.1',
+      '}',
+    ].join('\n'))
+    expect(macParsed).toEqual({
+      httpProxy: 'http://127.0.0.1:7890',
+      httpsProxy: 'http://127.0.0.1:7891',
+      noProxy: '*.local,169.254/16',
+    })
+
+    expect(shouldBypassProxy(new URL('http://intranet/path'), '<local>')).toBe(true)
+    expect(shouldBypassProxy(new URL('http://sub.corp.local/a'), '*.corp.local')).toBe(true)
+    expect(shouldBypassProxy(new URL('https://notexample.com/a'), 'example.com')).toBe(false)
+    expect(shouldBypassProxy(new URL('https://api.example.com/a'), '.example.com')).toBe(true)
+    expect(shouldBypassProxy(new URL('http://169.254.10.2/a'), '169.254/16')).toBe(true)
+    expect(shouldBypassProxy(new URL('http://10.20.30.40/a'), '10.*')).toBe(true)
+    expect(shouldBypassProxy(new URL('https://example.com:8443/a'), 'example.com:443')).toBe(false)
+
+    expect(redactProxyUrl('http://alice:super-secret@proxy.example.com:8080/')).toBe('http://proxy.example.com:8080')
+
+    // Precedence: explicit config > env > OS system proxy, and `off` disables discovery.
+    expect(
+      resolveProxyForUrl('https://github.com/dqrcsc/deepseek-harness', {
+        configProxy: PROXY_DISABLED,
+        env: { HTTPS_PROXY: 'http://127.0.0.1:7890' },
+        osProxy: { httpsProxy: 'http://127.0.0.1:8888' },
+      }),
+    ).toEqual({ origin: 'disabled', bypassed: false })
+
+    expect(
+      resolveProxyForUrl('https://github.com/dqrcsc/deepseek-harness', {
+        configProxy: 'http://user:pass@127.0.0.1:9000',
+        env: { HTTPS_PROXY: 'http://127.0.0.1:7890' },
+      }),
+    ).toEqual({ origin: 'config', proxyUrl: 'http://user:pass@127.0.0.1:9000', bypassed: false })
+
+    expect(
+      resolveProxyForUrl('https://github.com/dqrcsc/deepseek-harness', {
+        env: {},
+        osProxy: { httpsProxy: 'http://127.0.0.1:8888' },
+      }),
+    ).toEqual({ origin: 'system', proxyUrl: 'http://127.0.0.1:8888', bypassed: false })
+
+    expect(
+      describeEffectiveProxy({
+        configProxy: 'http://alice:pw@127.0.0.1:7890',
+        env: {},
+      }).summary,
+    ).toBe('http://127.0.0.1:7890 (config/REINS_PROXY)')
+  })
+
+  it('routes proxied HTTP requests with auth and redirects, and applies dual-path bare-IP/hostname failover', async () => {
+    const upstreamPort = await allocateTestPort()
+    const upstreamHits: string[] = []
+    const upstreamServer: HttpServer = createHttpServer((req, res) => {
+      upstreamHits.push(req.url ?? '')
+      if (req.url === '/redirect') {
+        res.statusCode = 302
+        res.setHeader('Location', '/payload')
+        res.end()
+        return
+      }
+      if (req.url === '/payload') {
+        res.statusCode = 200
+        res.setHeader('Content-Type', 'application/json')
+        res.end(JSON.stringify({ ok: true, range: req.headers.range ?? null }))
+        return
+      }
+      res.statusCode = 404
+      res.end('not found')
+    })
+    await new Promise<void>((resolveListen) => {
+      upstreamServer.listen(upstreamPort, '127.0.0.1', () => { resolveListen() })
+    })
+    cleanupTasks.push(() => new Promise<void>((resolveClose) => {
+      upstreamServer.close(() => { resolveClose() })
+    }))
+
+    const proxyPort = await allocateTestPort()
+    const proxySawAuth: string[] = []
+    const proxyServer: HttpServer = createHttpServer((req, res) => {
+      const authHeader = req.headers['proxy-authorization']
+      if (typeof authHeader === 'string') proxySawAuth.push(authHeader)
+      if (req.url === undefined) {
+        res.statusCode = 400
+        res.end('missing url')
+        return
+      }
+      const target = new URL(req.url)
+      void fetch(target.href, {
+        redirect: 'manual',
+        headers: typeof req.headers.range === 'string' ? { Range: req.headers.range } : {},
+      }).then(async (upstreamRes) => {
+        res.statusCode = upstreamRes.status
+        const location = upstreamRes.headers.get('location')
+        if (location !== null) res.setHeader('Location', location)
+        const contentType = upstreamRes.headers.get('content-type')
+        if (contentType !== null) res.setHeader('Content-Type', contentType)
+        res.end(Buffer.from(await upstreamRes.arrayBuffer()))
+      }).catch((err: unknown) => {
+        res.statusCode = 502
+        res.end(err instanceof Error ? err.message : String(err))
+      })
+    })
+    await new Promise<void>((resolveListen) => {
+      proxyServer.listen(proxyPort, '127.0.0.1', () => { resolveListen() })
+    })
+    cleanupTasks.push(() => new Promise<void>((resolveClose) => {
+      proxyServer.close(() => { resolveClose() })
+    }))
+
+    const proxyUrl = `http://tester:s3cr3t@127.0.0.1:${String(proxyPort)}`
+    const directViaProxyRes = await fetchViaHttpProxy(
+      `http://127.0.0.1:${String(upstreamPort)}/redirect`,
+      proxyUrl,
+      { headers: { Range: 'bytes=0-10' } },
+    )
+    expect(directViaProxyRes.status).toBe(200)
+    expect(await directViaProxyRes.json()).toEqual({ ok: true, range: 'bytes=0-10' })
+    expect(proxySawAuth.length).toBe(2)
+    expect(proxySawAuth[0]).toBe(`Basic ${Buffer.from('tester:s3cr3t', 'utf8').toString('base64')}`)
+    expect(upstreamHits).toEqual(['/redirect', '/payload'])
+
+    // Bare-IP target with auto-discovered proxy tries direct first, then fails over to proxy when direct fails.
+    const routes: Array<{ mode: string; reason?: string | undefined }> = []
+    const bareIpFailoverFetch = createProxyAwareFetch({
+      env: { HTTP_PROXY: `http://127.0.0.1:${String(proxyPort)}` },
+      osProxy: {},
+      directIpProbeTimeoutMs: 200,
+      directFetchImpl: async () => {
+        throw new Error('firewall dropped port 18080')
+      },
+      onRoute: (event) => {
+        routes.push({ mode: event.mode, reason: event.reason })
+      },
+    })
+    const failoverRes = await bareIpFailoverFetch(`http://127.0.0.1:${String(upstreamPort)}/payload`)
+    expect(failoverRes.status).toBe(200)
+    expect(routes[0]?.mode).toBe('direct')
+    expect(routes[1]?.mode).toBe('proxy')
+    expect(routes[1]?.reason).toContain('firewall dropped')
+
+    // Hostname target with unreachable auto-discovered proxy falls back to direct fetch automatically.
+    const deadProxyPort = await allocateTestPort()
+    const directFallbackFetch = createProxyAwareFetch({
+      env: { HTTPS_PROXY: `http://127.0.0.1:${String(deadProxyPort)}` },
+      osProxy: {},
+      directFetchImpl: async () => new Response(JSON.stringify({ directFallback: true }), { status: 200 }),
+    })
+    const hostFallbackRes = await directFallbackFetch('https://github.com/dqrcsc/deepseek-harness/releases/latest/download/latest.json')
+    expect(hostFallbackRes.status).toBe(200)
+    expect(await hostFallbackRes.json()).toEqual({ directFallback: true })
+  })
+
+  it('resumes interrupted archive downloads via HTTP Range and retries transient Windows directory locks', async () => {
+    const rootDir = createTempDir('reins-resume-')
+    const archiveBuildDir = createTempDir('reins-resume-archives-')
+    const paths = resolveReinsPaths(rootDir)
+    seedSyntheticSlot(paths.releasesDir, 'v1.0.11', 'darwin-arm64', process.platform)
+    writeCurrentVersion(paths.currentFile, 'v1.0.11')
+
+    const stageParent = join(archiveBuildDir, 'stage-v1.5.0')
+    const slotDirV150 = seedSyntheticSlot(stageParent, 'v1.5.0', 'darwin-arm64', process.platform)
+    const archiveFile = 'reins-v1.5.0-darwin-arm64.tar.gz'
+    const archivePath = join(archiveBuildDir, archiveFile)
+    await createTar({ gzip: true, cwd: slotDirV150, file: archivePath, portable: true }, ['release.json', 'node', 'app', 'supervisor'])
+    const archiveBytesBuf = readFileSync(archivePath)
+    const archiveSha = await sha256File(archivePath)
+    const splitAt = Math.floor(archiveBytesBuf.byteLength / 2)
+
+    const manifestV150: LatestReleaseManifest = {
+      schemaVersion: 1,
+      editionVersion: 'v1.5.0',
+      tag: 'reins-v1.5.0',
+      dshCoreVersion: '0.2.3-alpha.3',
+      commit: '555555555555',
+      publishedAt: '2026-12-15T00:00:00.000Z',
+      assets: {
+        'darwin-arm64': { file: archiveFile, sha256: archiveSha, bytes: archiveBytesBuf.byteLength },
+      },
+    }
+
+    const receivedRanges: Array<string | null> = []
+    let archiveAttempt = 0
+    const flakyRangeFetch: FetchLike = async (url: string, init?: RequestInit): Promise<Response> => {
+      if (url.endsWith('/releases/latest/download/latest.json')) {
+        return new Response(JSON.stringify(manifestV150), { status: 200 })
+      }
+      if (url.endsWith(`/releases/download/reins-v1.5.0/${archiveFile}`)) {
+        archiveAttempt += 1
+        const headers = new Headers(init?.headers)
+        const rangeHeader = headers.get('range')
+        receivedRanges.push(rangeHeader)
+        if (archiveAttempt === 1) {
+          // Stream first half then simulate abrupt TCP drop on the next pull.
+          let sentFirstHalf = false
+          const stream = new ReadableStream<Uint8Array>({
+            pull(controller) {
+              if (!sentFirstHalf) {
+                sentFirstHalf = true
+                controller.enqueue(new Uint8Array(archiveBytesBuf.subarray(0, splitAt)))
+                return
+              }
+              controller.error(new Error('simulated mid-download drop'))
+            },
+          })
+          return new Response(stream, {
+            status: 200,
+            headers: { 'content-length': String(archiveBytesBuf.byteLength) },
+          })
+        }
+        const match = /^bytes=(\d+)-$/u.exec(rangeHeader ?? '')
+        const start = match !== null ? Number.parseInt(match[1] ?? '0', 10) : 0
+        const slice = archiveBytesBuf.subarray(start)
+        return new Response(slice, {
+          status: start > 0 ? 206 : 200,
+          headers: {
+            'content-length': String(slice.byteLength),
+            ...(start > 0
+              ? { 'content-range': `bytes ${String(start)}-${String(archiveBytesBuf.byteLength - 1)}/${String(archiveBytesBuf.byteLength)}` }
+              : {}),
+          },
+        })
+      }
+      return new Response('not found', { status: 404 })
+    }
+
+    const baseConfig = {
+      port: 3180,
+      host: '127.0.0.1',
+      enabledAliases: ['loom', 'lumen'] as const,
+      repo: 'dqrcsc/deepseek-harness',
+    }
+
+    // Attempt 1 drops mid-transfer and preserves the verified partial cache on disk.
+    await expect(
+      stageReleaseUpdate({
+        paths,
+        config: baseConfig,
+        fallbackMirrorOverride: FALLBACK_MIRROR_DISABLED,
+        targetOverride: 'darwin-arm64',
+        fetchImpl: flakyRangeFetch,
+      }),
+    ).rejects.toThrow(/simulated mid-download drop/u)
+
+    const partialFile = join(paths.releasesDir, `.partial-v1.5.0--${archiveFile}`)
+    expect(existsSync(partialFile)).toBe(true)
+    expect(readFileSync(partialFile).byteLength).toBe(splitAt)
+
+    // Attempt 2 sends Range header, appends the remaining bytes, verifies SHA-256, and cleans up partial artifacts.
+    const resumed = await stageReleaseUpdate({
+      paths,
+      config: baseConfig,
+      fallbackMirrorOverride: FALLBACK_MIRROR_DISABLED,
+      targetOverride: 'darwin-arm64',
+      fetchImpl: flakyRangeFetch,
+    })
+    expect(resumed.outcome).toBe('ready')
+    expect(resumed.targetVersion).toBe('v1.5.0')
+    expect(receivedRanges).toEqual([null, `bytes=${String(splitAt)}-`])
+    expect(existsSync(partialFile)).toBe(false)
+    expect(existsSync(`${partialFile}.meta.json`)).toBe(false)
+    expect(existsSync(join(paths.releasesDir, 'v1.5.0'))).toBe(true)
+
+    // Transient EPERM/EBUSY directory rename retries succeed without failing on temporary antivirus locks.
+    let renameTries = 0
+    const sleepCalls: number[] = []
+    replaceDirectoryWithRetrySync('/tmp/src', '/tmp/dst', {
+      maxAttempts: 4,
+      baseDelayMs: 50,
+      removeImpl: () => {},
+      renameImpl: () => {
+        renameTries += 1
+        if (renameTries <= 2) {
+          const lockErr = new Error('locked by defender') as NodeJS.ErrnoException
+          lockErr.code = renameTries === 1 ? 'EPERM' : 'EBUSY'
+          throw lockErr
+        }
+      },
+      sleepImpl: (ms) => { sleepCalls.push(ms) },
+    })
+    expect(renameTries).toBe(3)
+    expect(sleepCalls).toEqual([50, 100])
+
+    // Non-lock filesystem errors abort immediately without pointless retries.
+    let nonLockTries = 0
+    expect(() => {
+      replaceDirectoryWithRetrySync('/tmp/src', '/tmp/dst', {
+        maxAttempts: 4,
+        removeImpl: () => {},
+        renameImpl: () => {
+          nonLockTries += 1
+          const err = new Error('missing source') as NodeJS.ErrnoException
+          err.code = 'ENOENT'
+          throw err
+        },
+        sleepImpl: () => {},
+      })
+    }).toThrow(/missing source/u)
+    expect(nonLockTries).toBe(1)
+  })
+
+  it('activates local staged slots offline in CLI upgrade, separates CVM from GitHub in doctor, and persists proxy config', async () => {
+    const rootDir = createTempDir('reins-offline-staged-')
+    const fakeHome = createTempDir('reins-offline-home-')
+    const paths = resolveReinsPaths(rootDir, {}, 'darwin')
+    const builtInMirror = 'http://203.0.113.20:18080/reins'
+    const freePort = await allocateTestPort()
+    seedSyntheticSlot(paths.releasesDir, 'v1.0.11', 'darwin-arm64', 'darwin', builtInMirror)
+    seedSyntheticSlot(paths.releasesDir, 'v1.3.3', 'darwin-arm64', 'darwin', builtInMirror)
+    writeCurrentVersion(paths.currentFile, 'v1.0.11')
+    writeReinsConfig(paths.configFile, {
+      ...readReinsConfig(paths.configFile),
+      port: freePort,
+    })
+    expect(findReadyStagedUpgradeVersion(paths, 'v1.0.11', 'darwin')).toBe('v1.3.3')
+
+    const stubSupervisor = join(rootDir, 'healthy-stub-supervisor.mjs')
+    writeFileSync(
+      stubSupervisor,
+      [
+        'import { mkdirSync, writeFileSync } from "node:fs"',
+        'import { dirname } from "node:path"',
+        'const versionIdx = process.argv.indexOf("--version")',
+        'const version = versionIdx >= 0 ? process.argv[versionIdx + 1] : "unknown"',
+        `const statusFile = ${JSON.stringify(paths.statusFile)}`,
+        `const webUrlFile = ${JSON.stringify(paths.webUrlFile)}`,
+        'mkdirSync(dirname(statusFile), { recursive: true })',
+        'const now = new Date().toISOString()',
+        'writeFileSync(webUrlFile, "http://127.0.0.1:3180/?token=ok\\n")',
+        'writeFileSync(statusFile, JSON.stringify({ state: "running", pid: process.pid, host: "127.0.0.1", port: 3180, version, baseUrl: "http://127.0.0.1:3180/", startedAt: now, updatedAt: now }))',
+        'const keepAlive = setInterval(() => {}, 1000)',
+        'process.on("SIGTERM", () => { clearInterval(keepAlive); process.exit(0) })',
+        '',
+      ].join('\n'),
+      'utf8',
+    )
+
+    const runCli = async (
+      argv: readonly string[],
+      fetchImpl?: FetchLike,
+    ): Promise<{ code: number; stdout: string; stderr: string }> => {
+      let stdout = ''
+      let stderr = ''
+      const code = await runReinsCli(argv, {
+        env: { PATH: paths.binDir },
+        platform: 'darwin',
+        userHome: fakeHome,
+        supervisorNodeOverride: process.execPath,
+        supervisorScriptOverride: stubSupervisor,
+        stdout: (text) => { stdout += text },
+        stderr: (text) => { stderr += text },
+        ...(fetchImpl !== undefined ? { fetchImpl } : {}),
+      })
+      return { code, stdout, stderr }
+    }
+
+    // 1. doctor reports CVM failure accurately without silently failing over to GitHub.
+    const cvmDeadGithubOkFetch: FetchLike = async (url: string): Promise<Response> => {
+      if (url.startsWith(builtInMirror)) {
+        throw new Error('cvm port 18080 timed out')
+      }
+      if (url === 'https://github.com/dqrcsc/deepseek-harness/releases/latest/download/latest.json') {
+        return new Response(
+          JSON.stringify({
+            schemaVersion: 1,
+            editionVersion: 'v1.4.0',
+            tag: 'reins-v1.4.0',
+            dshCoreVersion: '0.2.3-alpha.3',
+            commit: 'e6ff3b2db31e',
+            publishedAt: '2026-12-14T16:24:53.000Z',
+            assets: {},
+          }),
+          { status: 200 },
+        )
+      }
+      return new Response('not found', { status: 404 })
+    }
+    const doctorRes = await runCli(['--root', rootDir, 'doctor'], cvmDeadGithubOkFetch)
+    expect(doctorRes.code).toBe(0)
+    expect(doctorRes.stdout).toContain('更新代理检测:')
+    expect(doctorRes.stdout).toContain(`[WARN] 优先镜像更新源 (CVM)连通性: 无法连接 ${builtInMirror}`)
+    expect(doctorRes.stdout).not.toContain('GitHub: fetch failed')
+    expect(doctorRes.stdout).toContain('GitHub 更新源连通性: 可访问 dqrcsc/deepseek-harness (最新发版 v1.4.0)')
+
+    // 2. config set/get/list for proxy validates, persists, and redacts credentials.
+    const setProxy = await runCli(['--root', rootDir, 'config', 'set', 'proxy', 'http://alice:pw@127.0.0.1:7890/'])
+    expect(setProxy.code).toBe(0)
+    expect(setProxy.stdout).toContain('http://127.0.0.1:7890')
+    expect(setProxy.stdout).not.toContain('pw')
+    expect(readReinsConfig(paths.configFile).proxy).toBe('http://alice:pw@127.0.0.1:7890')
+    const setProxyOff = await runCli(['--root', rootDir, 'config', 'set', 'proxy', 'off'])
+    expect(setProxyOff.code).toBe(0)
+    expect(readReinsConfig(paths.configFile).proxy).toBe(PROXY_DISABLED)
+    const clearProxy = await runCli(['--root', rootDir, 'config', 'set', 'proxy', 'clear'])
+    expect(clearProxy.code).toBe(0)
+    expect(readReinsConfig(paths.configFile).proxy).toBeUndefined()
+
+    // 3. status surfaces last updater error diagnostics when no newer staged slot exists; with staged v1.3.3 it guides --staged.
+    writeReinsUpdateState(paths.updateStateFile, {
+      schemaVersion: 1,
+      phase: 'error',
+      currentVersion: 'v1.0.11',
+      updatedAt: '2026-12-15T06:00:00.000Z',
+      error: 'both CVM and GitHub unreachable',
+    })
+    const statusWithStaged = await runCli(['--root', rootDir, 'status'])
+    expect(statusWithStaged.code).toBe(0)
+    expect(statusWithStaged.stdout).toContain('待装更新 : v1.3.3')
+    expect(statusWithStaged.stdout).toContain('reins upgrade --staged')
+
+    // 4. Plain `reins upgrade` falls back offline to already-staged v1.3.3 when every remote source fails.
+    const allDeadFetch: FetchLike = async () => {
+      throw new Error('offline corporate network')
+    }
+    const offlineFallbackUpgrade = await runCli(['--root', rootDir, 'upgrade'], allDeadFetch)
+    expect(offlineFallbackUpgrade.code).toBe(0)
+    expect(offlineFallbackUpgrade.stdout).toContain('检测到本地已静默下载校验完成的更新版本 v1.3.3')
+    expect(offlineFallbackUpgrade.stdout).toContain('v1.0.11 -> v1.3.3 [本地已下载槽位]')
+    expect(readCurrentVersion(paths.currentFile)).toBe('v1.3.3')
+
+    // Now with no newer staged slot, status surfaces the recorded updater error and `--staged` reports up-to-date without network calls.
+    writeReinsUpdateState(paths.updateStateFile, {
+      schemaVersion: 1,
+      phase: 'error',
+      currentVersion: 'v1.3.3',
+      updatedAt: '2026-12-15T06:10:00.000Z',
+      error: 'CVM timed out on port 18080',
+    })
+    const statusErr = await runCli(['--root', rootDir, 'status'])
+    expect(statusErr.code).toBe(0)
+    expect(statusErr.stdout).toContain('更新诊断 : 最近一次后台检查失败 (CVM timed out on port 18080)')
+
+    let unexpectedNetworkCalls = 0
+    const stagedNone = await runCli(['--root', rootDir, 'upgrade', '--staged'], async () => {
+      unexpectedNetworkCalls += 1
+      return new Response('', { status: 500 })
+    })
+    expect(stagedNone.code).toBe(0)
+    expect(unexpectedNetworkCalls).toBe(0)
+    expect(stagedNone.stdout).toContain('本地暂无比当前版本 (v1.3.3) 更新的待装槽位')
+
+    // Seed v1.4.0 locally and verify `reins upgrade --staged` activates it completely offline.
+    seedSyntheticSlot(paths.releasesDir, 'v1.4.0', 'darwin-arm64', 'darwin', builtInMirror)
+    const stagedDirect = await runCli(['--root', rootDir, 'upgrade', '--staged'], async () => {
+      unexpectedNetworkCalls += 1
+      return new Response('', { status: 500 })
+    })
+    expect(stagedDirect.code).toBe(0)
+    expect(unexpectedNetworkCalls).toBe(0)
+    expect(stagedDirect.stdout).toContain('v1.3.3 -> v1.4.0 [本地已下载槽位]')
+    expect(readCurrentVersion(paths.currentFile)).toBe('v1.4.0')
+
+    await runCli(['--root', rootDir, 'stop'])
   })
 })

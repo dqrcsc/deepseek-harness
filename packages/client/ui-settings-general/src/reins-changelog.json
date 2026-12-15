@@ -2,6 +2,66 @@
   "schemaVersion": 1,
   "releases": [
     {
+      "version": "v1.4.1",
+      "date": "2026-12-15",
+      "title": {
+        "zh": "后台自动更新增强：系统代理自动适配、断点续传与离线激活",
+        "en": "Resilient background auto-updates: system proxy discovery, resumable downloads, and offline staged activation"
+      },
+      "summary": {
+        "zh": "解决办公网/代理环境下后台更新检查与下载失败问题：新增系统代理与环境变量自动发现、大安装包断点续传、Windows 解压防杀软锁文件重试、命令行离线激活本地待装版本，以及设置页更新诊断与首探自动恢复。",
+        "en": "Improves auto-update reliability behind corporate firewalls and proxies with automatic OS/environment proxy discovery, HTTP Range download resume, Windows antivirus-lock rename retries, offline activation of pre-staged slots in CLI upgrades, and resilient client update polling with error diagnostics."
+      },
+      "highlights": [
+        {
+          "id": "v1.4.1-proxy-auto-discovery",
+          "kind": "feature",
+          "title": {
+            "zh": "更新器自动适配 Windows / macOS 系统代理与智能直连回退",
+            "en": "Automatic OS and environment proxy discovery with smart direct fallback"
+          },
+          "description": {
+            "zh": "后台检查与命令行升级会自动发现系统代理与环境变量代理，并支持通过 reins config set proxy 手动指定或禁用；国内 CVM 镜像优先直连提速、受阻时自动切代理，GitHub 源自动走代理并在异常时回退直连。",
+            "en": "Update checks and CLI upgrades now detect Windows/macOS system proxies and proxy environment variables (or honor reins config set proxy), routing domestic CVM downloads direct-first with proxy failover and GitHub requests proxy-first with direct fallback."
+          },
+          "action": {
+            "kind": "open-settings",
+            "sectionId": "general",
+            "label": {
+              "zh": "打开通用设置",
+              "en": "Open General Settings"
+            }
+          }
+        },
+        {
+          "id": "v1.4.1-range-resume-windows-retry",
+          "kind": "improvement",
+          "title": {
+            "zh": "安装包下载支持断点续传与 Windows 杀软锁目录重试",
+            "en": "Resumable archive downloads and Windows directory-lock retries"
+          },
+          "description": {
+            "zh": "网络抖动、切换 Wi-Fi 或电脑休眠导致大安装包中途中断时，会保留已下载进度并在下次检查通过 HTTP Range 自动续传；Windows 解压切换版本槽位遇到杀毒软件短时占用时自动重试，不再白白重下整包。",
+            "en": "Interrupted archive downloads keep verified partial data and resume via HTTP Range headers on the next attempt, while Windows slot extraction retries transient EPERM/EBUSY directory locks held briefly by antivirus scanners."
+          },
+          "action": { "kind": "none" }
+        },
+        {
+          "id": "v1.4.1-offline-staged-and-diagnostics",
+          "kind": "fix",
+          "title": {
+            "zh": "支持离线激活本地待装版本、修复 doctor 误报与前端首探恢复",
+            "en": "Offline staged CLI activation, accurate doctor probes, and resilient client update UI"
+          },
+          "description": {
+            "zh": "新增 reins upgrade --staged 离线激活本地已校验的新版本槽位，普通 reins upgrade 断网时也会自动离线兜底；修复 reins doctor 检测 CVM 时混入 GitHub 的误报；修复前端首次探测更新状态临时失败后停止轮询的问题，并在设置页直接展示具体失败原因。",
+            "en": "Adds reins upgrade --staged and automatic offline fallback to verified local slots when remote sources are unreachable, separates CVM and GitHub probes in reins doctor, retries transient client status probe failures, and displays actionable error details in General Settings."
+          },
+          "action": { "kind": "none" }
+        }
+      ]
+    },
+    {
       "version": "v1.4.0",
       "date": "2026-12-14",
       "title": {

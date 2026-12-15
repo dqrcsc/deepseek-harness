@@ -19,9 +19,11 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { join } from 'node:path'
+import { createProxyAwareFetch } from './proxy.ts'
 import {
   compareVersions,
   isFallbackMirrorDisabled,
+  isJsonRecord,
   normalizeVersionTag,
   parseLatestReleaseManifest,
   parseReleaseManifest,
@@ -158,12 +160,14 @@ export function resolveEffectiveFallbackMirror(sources: {
  * @param repo - GitHub `owner/repo` slug.
  * @param mirror - Optional explicit primary mirror prefix or template.
  * @param fallbackMirrors - Optional ordered static release mirror URLs (CVM mirror).
+ * @param includeGitHubFallback - Append canonical GitHub Releases as the final fallback candidate (default `true`).
  * @returns Ordered non-empty candidate list.
  */
 export function resolveReleaseSources(
   repo: string,
   mirror?: string,
   fallbackMirrors?: readonly string[],
+  includeGitHubFallback = true,
 ): readonly ReleaseSourceCandidate[] {
   const trimmedPrimary = mirror?.trim().replace(/\/+$/u, '')
   const probePath = 'releases/latest/download/latest.json'
@@ -188,10 +192,12 @@ export function resolveReleaseSources(
     })
   }
 
-  rawCandidates.push({
-    label: 'GitHub',
-    buildUrl: (assetPath: string) => buildReleaseAssetUrl(repo, assetPath, undefined),
-  })
+  if (includeGitHubFallback || rawCandidates.length === 0) {
+    rawCandidates.push({
+      label: 'GitHub',
+      buildUrl: (assetPath: string) => buildReleaseAssetUrl(repo, assetPath, undefined),
+    })
+  }
 
   const candidates: ReleaseSourceCandidate[] = []
   const seenUrls = new Set<string>()
@@ -217,6 +223,8 @@ export interface FetchReleaseManifestOptions {
   readonly mirror?: string | undefined
   /** Optional ordered fallback mirror URLs tried when the primary source fails. */
   readonly fallbackMirrors?: readonly string[] | undefined
+  /** Whether to append canonical GitHub Releases as final fallback when explicit mirrors are given (default `true`). */
+  readonly includeGitHubFallback?: boolean | undefined
   /** Optional target version (`v1.2.0` or `reins-v1.2.0`); omit to query `releases/latest`. */
   readonly version?: string | undefined
   /** Optional uniform request timeout in milliseconds for every candidate. */
@@ -251,7 +259,12 @@ export async function fetchReleaseManifestWithSource(
   const assetPath = options.version !== undefined && options.version.trim() !== ''
     ? `releases/download/reins-${normalizeVersionTag(options.version)}/latest.json`
     : 'releases/latest/download/latest.json'
-  const sources = resolveReleaseSources(options.repo, options.mirror, options.fallbackMirrors)
+  const sources = resolveReleaseSources(
+    options.repo,
+    options.mirror,
+    options.fallbackMirrors,
+    options.includeGitHubFallback ?? true,
+  )
   const errors: Array<{ readonly label: string; readonly error: Error }> = []
 
   for (let i = 0; i < sources.length; i += 1) {
@@ -344,6 +357,82 @@ export function validateExtractedSlot(slot: ReleaseSlotPaths): ReleaseManifest {
   return parseReleaseManifest(JSON.parse(readFileSync(slot.releaseManifestFile, 'utf8')))
 }
 
+const TRANSIENT_FS_LOCK_CODES = new Set(['EPERM', 'EBUSY', 'EACCES', 'ENOTEMPTY'])
+
+/**
+ * Check whether a filesystem error code matches a transient Windows antivirus or indexer directory lock.
+ * @param error - Caught error value.
+ * @returns True when retrying the filesystem operation after a brief delay is safe.
+ */
+export function isTransientFsLockError(error: unknown): boolean {
+  if (!(error instanceof Error) || !('code' in error)) return false
+  const code = (error as NodeJS.ErrnoException).code
+  return typeof code === 'string' && TRANSIENT_FS_LOCK_CODES.has(code)
+}
+
+function sleepSyncMs(delayMs: number): void {
+  const signalBuffer = new Int32Array(new SharedArrayBuffer(4))
+  Atomics.wait(signalBuffer, 0, 0, delayMs)
+}
+
+/**
+ * Replace `destinationDir` with `sourceDir` while retrying transient `EPERM`/`EBUSY`/`EACCES` locks
+ * commonly held briefly by Windows Defender or search indexers after archive extraction.
+ * @param sourceDir - Newly extracted directory to move into place.
+ * @param destinationDir - Final target directory path.
+ * @param options - Optional retry budget and custom rename/remove hooks for deterministic tests.
+ */
+export function replaceDirectoryWithRetrySync(
+  sourceDir: string,
+  destinationDir: string,
+  options: {
+    readonly maxAttempts?: number
+    readonly baseDelayMs?: number
+    readonly removeImpl?: (target: string) => void
+    readonly renameImpl?: (from: string, to: string) => void
+    readonly sleepImpl?: (ms: number) => void
+  } = {},
+): void {
+  const maxAttempts = options.maxAttempts ?? 5
+  const baseDelayMs = options.baseDelayMs ?? 150
+  const removeImpl = options.removeImpl ?? ((target: string) => { rmSync(target, { recursive: true, force: true }) })
+  const renameImpl = options.renameImpl ?? ((from: string, to: string) => { renameSync(from, to) })
+  const sleepImpl = options.sleepImpl ?? sleepSyncMs
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      removeImpl(destinationDir)
+      renameImpl(sourceDir, destinationDir)
+      return
+    } catch (error) {
+      if (attempt >= maxAttempts || !isTransientFsLockError(error)) {
+        throw error
+      }
+      sleepImpl(baseDelayMs * attempt)
+    }
+  }
+}
+
+async function replaceDirectoryWithRetry(
+  sourceDir: string,
+  destinationDir: string,
+  maxAttempts = 5,
+  baseDelayMs = 200,
+): Promise<void> {
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      rmSync(destinationDir, { recursive: true, force: true })
+      renameSync(sourceDir, destinationDir)
+      return
+    } catch (error) {
+      if (attempt >= maxAttempts || !isTransientFsLockError(error)) {
+        throw error
+      }
+      await new Promise(resolveSleep => setTimeout(resolveSleep, baseDelayMs * attempt))
+    }
+  }
+}
+
 /**
  * Extract a `.tar.gz` or `.zip` release archive into `destinationDir` and strip macOS quarantine attributes.
  * @param archivePath - Local verified archive path.
@@ -408,8 +497,7 @@ export function extractReleaseArchive(
       if (existsSync(nodeBin)) chmodSync(nodeBin, 0o755)
     }
 
-    rmSync(destinationDir, { recursive: true, force: true })
-    renameSync(payloadRoot, destinationDir)
+    replaceDirectoryWithRetrySync(payloadRoot, destinationDir)
   } finally {
     rmSync(tempExtractDir, { recursive: true, force: true })
   }
@@ -538,6 +626,10 @@ export interface PerformUpgradeOptions {
   readonly mirrorOverride?: string | undefined
   /** Optional fallback mirror override (for example `REINS_FALLBACK_MIRROR` or `off`). */
   readonly fallbackMirrorOverride?: string | undefined
+  /** Optional HTTP(S) proxy override (for example `REINS_PROXY` or `off`). */
+  readonly proxyOverride?: string | undefined
+  /** Activate the highest locally staged release slot offline without contacting remote release sources. */
+  readonly applyStagedOnly?: boolean | undefined
   /** Optional platform-arch triple override for cross-platform unit tests. */
   readonly targetOverride?: ReleaseTarget | undefined
   /** Optional health-check timeout in milliseconds (defaults to 30,000 ms). */
@@ -548,6 +640,8 @@ export interface PerformUpgradeOptions {
   readonly platform?: NodeJS.Platform | undefined
   /** Optional diagnostic callback invoked whenever a source fails over to the next candidate. */
   readonly onFallback?: ((event: FallbackAttemptEvent) => void) | undefined
+  /** Optional diagnostic callback invoked when remote checks fail and a verified local staged slot is activated offline. */
+  readonly onOfflineStagedFallback?: ((event: { readonly targetVersion: string; readonly reason: string }) => void) | undefined
 }
 
 /** Outcome returned by `performUpgrade`. */
@@ -558,14 +652,85 @@ export interface UpgradeResult {
   readonly previousVersion?: string | undefined
   /** Target slot version evaluated or installed. */
   readonly targetVersion: string
-  /** Remote manifest used for the check or upgrade. */
-  readonly manifest: LatestReleaseManifest
+  /** Remote manifest used for the check or upgrade (omitted during offline staged activation). */
+  readonly manifest?: LatestReleaseManifest | undefined
   /** Obsolete slot names pruned after a successful upgrade. */
   readonly prunedSlots: readonly string[]
   /** Label of the release source that served the upgrade or check. */
   readonly resolvedSource?: string | undefined
   /** True when a fallback mirror served the upgrade or check. */
   readonly usedFallback?: boolean | undefined
+  /** True when activation used a pre-verified local staged slot offline (`--staged` or remote-failure fallback). */
+  readonly usedOfflineStaged?: boolean | undefined
+}
+
+interface PartialArchiveMetadata {
+  readonly expectedSha256: string
+  readonly expectedBytes?: number | undefined
+}
+
+function partialMetaPath(archiveFile: string): string {
+  return `${archiveFile}.meta.json`
+}
+
+function removePartialArchive(archiveFile: string): void {
+  rmSync(archiveFile, { force: true })
+  rmSync(partialMetaPath(archiveFile), { force: true })
+}
+
+function readPartialArchiveMetadata(archiveFile: string): PartialArchiveMetadata | undefined {
+  const metaFile = partialMetaPath(archiveFile)
+  if (!existsSync(metaFile)) return undefined
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(metaFile, 'utf8'))
+    if (!isJsonRecord(parsed) || typeof parsed.expectedSha256 !== 'string') return undefined
+    const expectedBytes = typeof parsed.expectedBytes === 'number' && Number.isFinite(parsed.expectedBytes) && parsed.expectedBytes > 0
+      ? parsed.expectedBytes
+      : undefined
+    return {
+      expectedSha256: parsed.expectedSha256.toLowerCase(),
+      ...(expectedBytes !== undefined ? { expectedBytes } : {}),
+    }
+  } catch (error) {
+    // Corrupt or mid-write partial metadata falls back to clean download.
+    void error
+    return undefined
+  }
+}
+
+function writePartialArchiveMetadata(archiveFile: string, expectedSha256: string, expectedBytes?: number): void {
+  const payload: PartialArchiveMetadata = {
+    expectedSha256: expectedSha256.toLowerCase(),
+    ...(expectedBytes !== undefined && expectedBytes > 0 ? { expectedBytes } : {}),
+  }
+  writeFileSync(partialMetaPath(archiveFile), `${JSON.stringify(payload)}\n`, 'utf8')
+}
+
+function parseContentRangeHeader(headerValue: string | null): {
+  readonly start: number
+  readonly end: number
+  readonly total?: number | undefined
+} | undefined {
+  if (headerValue === null) return undefined
+  const match = /^bytes\s+(\d+)-(\d+)\/(\d+|\*)$/iu.exec(headerValue.trim())
+  if (match === null) return undefined
+  const start = Number.parseInt(match[1] ?? '', 10)
+  const end = Number.parseInt(match[2] ?? '', 10)
+  const totalRaw = match[3] ?? '*'
+  const total = totalRaw === '*' ? undefined : Number.parseInt(totalRaw, 10)
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return undefined
+  if (total !== undefined && (!Number.isFinite(total) || total <= end)) return undefined
+  return { start, end, ...(total !== undefined ? { total } : {}) }
+}
+
+function pruneObsoletePartialArchives(releasesDir: string, keepVersions: ReadonlySet<string>): void {
+  if (!existsSync(releasesDir)) return
+  for (const entry of readdirSync(releasesDir, { withFileTypes: true })) {
+    if (!entry.isFile() || !entry.name.startsWith('.partial-')) continue
+    const matchesKept = [...keepVersions].some(ver => entry.name.startsWith(`.partial-${ver}--`))
+    if (matchesKept) continue
+    rmSync(join(releasesDir, entry.name), { force: true })
+  }
 }
 
 async function downloadVerifiedArchive(
@@ -584,109 +749,190 @@ async function downloadVerifiedArchive(
     readonly onVerifying?: (() => void) | undefined
   },
 ): Promise<void> {
-  const controller = new AbortController()
-  let connectTimer: ReturnType<typeof setTimeout> | undefined
-  let stallTimer: ReturnType<typeof setTimeout> | undefined
-  let totalTimer: ReturnType<typeof setTimeout> | undefined
+  const normalizedExpectedSha = expectedSha256.toLowerCase()
+  const expectedBytes = progress?.expectedBytes
+  mkdirSync(join(destinationFile, '..'), { recursive: true })
 
-  const armStallTimer = (): void => {
-    if (stallTimer !== undefined) clearTimeout(stallTimer)
-    stallTimer = setTimeout(() => {
-      controller.abort(new Error(`Download stalled for ${String(timeouts.stallTimeoutMs)}ms: ${url}`))
-    }, timeouts.stallTimeoutMs)
-  }
-
-  try {
-    connectTimer = setTimeout(() => {
-      controller.abort(new Error(`Connection timed out after ${String(timeouts.connectTimeoutMs)}ms: ${url}`))
-    }, timeouts.connectTimeoutMs)
-    totalTimer = setTimeout(() => {
-      controller.abort(new Error(`Download exceeded ${String(timeouts.totalTimeoutMs)}ms: ${url}`))
-    }, timeouts.totalTimeoutMs)
-
-    const response = await fetchFn(url, { signal: controller.signal })
-    clearTimeout(connectTimer)
-    connectTimer = undefined
-
-    if (!response.ok) {
-      throw new Error(`Failed to download release archive (${String(response.status)} ${response.statusText}): ${url}`)
-    }
-
-    const headerLength = Number.parseInt(response.headers.get('content-length') ?? '', 10)
-    const totalBytes = Number.isFinite(headerLength) && headerLength > 0
-      ? headerLength
-      : (progress?.expectedBytes ?? 0)
-    let downloadedBytes = 0
-    let lastReportedPercent = -1
-    const reportProgress = (): void => {
-      if (progress?.onProgress === undefined || totalBytes <= 0) return
-      const percent = Math.max(0, Math.min(100, Math.floor((downloadedBytes / totalBytes) * 100)))
-      if (percent !== lastReportedPercent) {
-        lastReportedPercent = percent
-        progress.onProgress(percent, downloadedBytes, totalBytes)
-      }
-    }
-
-    mkdirSync(join(destinationFile, '..'), { recursive: true })
-    if (response.body !== null) {
-      const writer = createWriteStream(destinationFile)
-      const streamState: { error: Error | undefined } = { error: undefined }
-      writer.on('error', (err) => {
-        streamState.error = err
-      })
-      const checkWriterError = (): void => {
-        if (streamState.error !== undefined) throw streamState.error
-      }
-      const reader = response.body.getReader()
-      try {
-        armStallTimer()
-        for (;;) {
-          checkWriterError()
-          const chunk = await reader.read()
-          if (chunk.done) break
-          armStallTimer()
-          if (chunk.value.byteLength > 0) {
-            downloadedBytes += chunk.value.byteLength
-            reportProgress()
-            if (!writer.write(chunk.value)) {
-              await once(writer, 'drain')
-            }
-          }
+  // Inspect any existing partial archive matching this exact SHA-256 so interrupted downloads resume cleanly.
+  let resumeOffset = 0
+  if (existsSync(destinationFile)) {
+    const existingMeta = readPartialArchiveMetadata(destinationFile)
+    const existingSize = statSync(destinationFile).size
+    if (existingMeta?.expectedSha256 === normalizedExpectedSha && existingSize > 0) {
+      if (expectedBytes !== undefined && expectedBytes > 0 && existingSize === expectedBytes) {
+        progress?.onVerifying?.()
+        const existingSha = await sha256File(destinationFile)
+        if (existingSha.toLowerCase() === normalizedExpectedSha) {
+          return
         }
-        checkWriterError()
-        writer.end()
-        await once(writer, 'finish')
-      } catch (streamError) {
-        writer.destroy()
-        await reader.cancel().catch((cancelError: unknown) => {
-          // Best-effort cancellation of an interrupted response body stream.
-          void cancelError
-        })
-        throw streamError
+        removePartialArchive(destinationFile)
+      } else if (expectedBytes === undefined || existingSize < expectedBytes) {
+        resumeOffset = existingSize
+      } else {
+        removePartialArchive(destinationFile)
       }
     } else {
-      armStallTimer()
-      const bytes = Buffer.from(await response.arrayBuffer())
-      downloadedBytes = bytes.byteLength
-      reportProgress()
-      writeFileSync(destinationFile, bytes)
+      removePartialArchive(destinationFile)
+    }
+  }
+
+  for (let rangeAttempt = 0; rangeAttempt < 2; rangeAttempt += 1) {
+    const controller = new AbortController()
+    let connectTimer: ReturnType<typeof setTimeout> | undefined
+    let stallTimer: ReturnType<typeof setTimeout> | undefined
+    let totalTimer: ReturnType<typeof setTimeout> | undefined
+
+    const armStallTimer = (): void => {
+      if (stallTimer !== undefined) clearTimeout(stallTimer)
+      stallTimer = setTimeout(() => {
+        controller.abort(new Error(`Download stalled for ${String(timeouts.stallTimeoutMs)}ms: ${url}`))
+      }, timeouts.stallTimeoutMs)
     }
 
-    progress?.onVerifying?.()
-    const actualSha256 = await sha256File(destinationFile)
-    if (actualSha256.toLowerCase() !== expectedSha256.toLowerCase()) {
-      rmSync(destinationFile, { force: true })
-      throw new Error(
-        `SHA-256 checksum mismatch for ${url}: expected ${expectedSha256.toLowerCase()}, got ${actualSha256}`,
-      )
+    try {
+      connectTimer = setTimeout(() => {
+        controller.abort(new Error(`Connection timed out after ${String(timeouts.connectTimeoutMs)}ms: ${url}`))
+      }, timeouts.connectTimeoutMs)
+      totalTimer = setTimeout(() => {
+        controller.abort(new Error(`Download exceeded ${String(timeouts.totalTimeoutMs)}ms: ${url}`))
+      }, timeouts.totalTimeoutMs)
+
+      const requestHeaders: Record<string, string> = resumeOffset > 0
+        ? { Range: `bytes=${String(resumeOffset)}-` }
+        : {}
+      const response = await fetchFn(url, {
+        signal: controller.signal,
+        ...(resumeOffset > 0 ? { headers: requestHeaders } : {}),
+      })
+      clearTimeout(connectTimer)
+      connectTimer = undefined
+
+      if (response.status === 416 && resumeOffset > 0 && rangeAttempt === 0) {
+        await response.body?.cancel().catch((cancelError: unknown) => {
+          // Best-effort cancellation before resetting an invalid partial range.
+          void cancelError
+        })
+        removePartialArchive(destinationFile)
+        resumeOffset = 0
+        continue
+      }
+
+      if (!response.ok) {
+        throw new Error(`Failed to download release archive (${String(response.status)} ${response.statusText}): ${url}`)
+      }
+
+      let appendMode = false
+      let totalBytes = expectedBytes ?? 0
+      if (resumeOffset > 0 && response.status === 206) {
+        const rangeInfo = parseContentRangeHeader(response.headers.get('content-range'))
+        if (rangeInfo !== undefined && rangeInfo.start === resumeOffset) {
+          appendMode = true
+          if (rangeInfo.total !== undefined) {
+            totalBytes = rangeInfo.total
+          } else {
+            const headerLen = Number.parseInt(response.headers.get('content-length') ?? '', 10)
+            if (Number.isFinite(headerLen) && headerLen > 0) {
+              totalBytes = resumeOffset + headerLen
+            }
+          }
+        } else {
+          // Server sent an unexpected 206 range offset; reset and retry cleanly from byte 0.
+          await response.body?.cancel().catch((cancelError: unknown) => {
+            // Best-effort cancellation before resetting mismatched 206 stream.
+            void cancelError
+          })
+          removePartialArchive(destinationFile)
+          resumeOffset = 0
+          if (rangeAttempt === 0) continue
+          throw new Error(`Invalid Content-Range response for ${url}`)
+        }
+      } else {
+        // Server returned 200 OK (no range support) or this is a fresh download.
+        resumeOffset = 0
+        const headerLength = Number.parseInt(response.headers.get('content-length') ?? '', 10)
+        if (Number.isFinite(headerLength) && headerLength > 0) {
+          totalBytes = headerLength
+        }
+      }
+
+      let downloadedBytes = appendMode ? resumeOffset : 0
+      let lastReportedPercent = -1
+      const reportProgress = (): void => {
+        if (progress?.onProgress === undefined || totalBytes <= 0) return
+        const percent = Math.max(0, Math.min(100, Math.floor((downloadedBytes / totalBytes) * 100)))
+        if (percent !== lastReportedPercent) {
+          lastReportedPercent = percent
+          progress.onProgress(percent, downloadedBytes, totalBytes)
+        }
+      }
+
+      writePartialArchiveMetadata(destinationFile, normalizedExpectedSha, totalBytes > 0 ? totalBytes : expectedBytes)
+      if (appendMode) {
+        reportProgress()
+      }
+
+      if (response.body !== null) {
+        const writer = createWriteStream(destinationFile, { flags: appendMode ? 'a' : 'w' })
+        const streamState: { error: Error | undefined } = { error: undefined }
+        writer.on('error', (err) => {
+          streamState.error = err
+        })
+        const checkWriterError = (): void => {
+          if (streamState.error !== undefined) throw streamState.error
+        }
+        const reader = response.body.getReader()
+        try {
+          armStallTimer()
+          for (;;) {
+            checkWriterError()
+            const chunk = await reader.read()
+            if (chunk.done) break
+            armStallTimer()
+            if (chunk.value.byteLength > 0) {
+              downloadedBytes += chunk.value.byteLength
+              reportProgress()
+              if (!writer.write(chunk.value)) {
+                await once(writer, 'drain')
+              }
+            }
+          }
+          checkWriterError()
+          writer.end()
+          await once(writer, 'finish')
+        } catch (streamError) {
+          writer.end()
+          await once(writer, 'close').catch((closeError: unknown) => {
+            // Best-effort wait so Windows releases file handles on partial archives before retry.
+            void closeError
+          })
+          await reader.cancel().catch((cancelError: unknown) => {
+            // Best-effort cancellation of an interrupted response body stream.
+            void cancelError
+          })
+          throw streamError
+        }
+      } else {
+        armStallTimer()
+        const bytes = Buffer.from(await response.arrayBuffer())
+        downloadedBytes = bytes.byteLength
+        reportProgress()
+        writeFileSync(destinationFile, bytes)
+      }
+
+      progress?.onVerifying?.()
+      const actualSha256 = await sha256File(destinationFile)
+      if (actualSha256.toLowerCase() !== normalizedExpectedSha) {
+        removePartialArchive(destinationFile)
+        throw new Error(
+          `SHA-256 checksum mismatch for ${url}: expected ${normalizedExpectedSha}, got ${actualSha256}`,
+        )
+      }
+      return
+    } finally {
+      if (connectTimer !== undefined) clearTimeout(connectTimer)
+      if (stallTimer !== undefined) clearTimeout(stallTimer)
+      if (totalTimer !== undefined) clearTimeout(totalTimer)
     }
-  } catch (error) {
-    rmSync(destinationFile, { force: true })
-    throw error
-  } finally {
-    if (connectTimer !== undefined) clearTimeout(connectTimer)
-    if (stallTimer !== undefined) clearTimeout(stallTimer)
-    if (totalTimer !== undefined) clearTimeout(totalTimer)
   }
 }
 
@@ -762,6 +1008,29 @@ export function isStagedReleaseSlotReady(
   }
 }
 
+/**
+ * Find the highest locally staged release slot strictly newer than `currentVersion` that passes integrity checks.
+ * @param paths - Resolved Reins installation paths.
+ * @param currentVersion - Currently active slot version, if any.
+ * @param platform - Active OS platform.
+ * @returns Highest verified upgradeable local slot version, or `undefined` when none exists.
+ */
+export function findReadyStagedUpgradeVersion(
+  paths: ReinsPaths,
+  currentVersion: string | undefined,
+  platform: NodeJS.Platform = process.platform,
+): string | undefined {
+  for (const candidate of listInstalledVersions(paths.releasesDir, platform)) {
+    if (currentVersion !== undefined && compareVersions(candidate, currentVersion) <= 0) {
+      continue
+    }
+    if (isStagedReleaseSlotReady(paths.releasesDir, candidate, platform)) {
+      return candidate
+    }
+  }
+  return undefined
+}
+
 /** Options controlling silent background check + staging (`stageReleaseUpdate`). */
 export interface StageReleaseUpdateOptions {
   /** Resolved installation paths. */
@@ -772,6 +1041,8 @@ export interface StageReleaseUpdateOptions {
   readonly mirrorOverride?: string | undefined
   /** Optional static fallback mirror override (`off` disables built-in mirror). */
   readonly fallbackMirrorOverride?: string | undefined
+  /** Optional HTTP(S) proxy override (`REINS_PROXY` or `off`). */
+  readonly proxyOverride?: string | undefined
   /** Optional platform-arch triple override for unit tests. */
   readonly targetOverride?: ReleaseTarget | undefined
   /** Optional fetch implementation override for unit tests. */
@@ -820,6 +1091,7 @@ async function pruneSupersededStagedSlots(
     }
   }
   await pruneReleaseSlots(paths, keep)
+  pruneObsoletePartialArchives(paths.releasesDir, keep)
 }
 
 /**
@@ -831,7 +1103,11 @@ async function pruneSupersededStagedSlots(
 export async function stageReleaseUpdate(options: StageReleaseUpdateOptions): Promise<StageReleaseUpdateResult> {
   const platform = options.platform ?? process.platform
   const mirror = options.mirrorOverride ?? options.config.mirror
-  const fetchFn: FetchLike = options.fetchImpl ?? fetch
+  const fetchFn: FetchLike = options.fetchImpl ?? createProxyAwareFetch({
+    configProxy: options.config.proxy,
+    proxyOverride: options.proxyOverride,
+    platform,
+  })
   const currentVersion = readCurrentVersion(options.paths.currentFile)
   const activeSlotManifest = currentVersion !== undefined
     ? readSlotReleaseManifest(resolveReleaseSlotPaths(options.paths.releasesDir, currentVersion, platform))
@@ -891,19 +1167,21 @@ export async function stageReleaseUpdate(options: StageReleaseUpdateOptions): Pr
   ]
 
   mkdirSync(options.paths.releasesDir, { recursive: true })
-  const tempArchive = join(options.paths.releasesDir, `.download-${randomUUID()}-${asset.file}`)
+  pruneObsoletePartialArchives(options.paths.releasesDir, new Set<string>([targetVersion]))
+  const partialArchive = join(options.paths.releasesDir, `.partial-${targetVersion}--${asset.file}`)
   const stagingSlotName = `.staging-${targetVersion}-${randomUUID()}`
   const stagingSlotDir = join(options.paths.releasesDir, stagingSlotName)
   const finalSlot = resolveReleaseSlotPaths(options.paths.releasesDir, targetVersion, platform)
 
   let archiveSource: ReleaseSourceCandidate
+  let archiveConsumed = false
   try {
     options.onProgress?.(0, targetVersion, manifestResult.source.label)
     archiveSource = await downloadVerifiedArchiveFromSources(
       preferredArchiveSources,
       `releases/download/${manifest.tag}/${asset.file}`,
       asset.sha256,
-      tempArchive,
+      partialArchive,
       fetchFn,
       options.onFallback,
       {
@@ -916,12 +1194,14 @@ export async function stageReleaseUpdate(options: StageReleaseUpdateOptions): Pr
         },
       },
     )
-    extractReleaseArchive(tempArchive, stagingSlotDir, platform)
+    extractReleaseArchive(partialArchive, stagingSlotDir, platform)
     validateExtractedSlot(resolveReleaseSlotPaths(options.paths.releasesDir, stagingSlotName, platform))
-    rmSync(finalSlot.slotDir, { recursive: true, force: true })
-    renameSync(stagingSlotDir, finalSlot.slotDir)
+    await replaceDirectoryWithRetry(stagingSlotDir, finalSlot.slotDir)
+    archiveConsumed = true
   } finally {
-    rmSync(tempArchive, { force: true })
+    if (archiveConsumed) {
+      removePartialArchive(partialArchive)
+    }
     rmSync(stagingSlotDir, { recursive: true, force: true })
   }
 
@@ -1016,6 +1296,7 @@ export async function activateStagedRelease(
   const keep = new Set<string>([targetVersion])
   if (previousVersion !== undefined) keep.add(previousVersion)
   const prunedSlots = await pruneReleaseSlots(options.paths, keep)
+  pruneObsoletePartialArchives(options.paths.releasesDir, keep)
 
   return {
     previousVersion,
@@ -1032,9 +1313,52 @@ export async function activateStagedRelease(
 export async function performUpgrade(options: PerformUpgradeOptions): Promise<UpgradeResult> {
   const platform = options.platform ?? process.platform
   const mirror = options.mirrorOverride ?? options.config.mirror
-  const fetchFn: FetchLike = options.fetchImpl ?? fetch
+  const fetchFn: FetchLike = options.fetchImpl ?? createProxyAwareFetch({
+    configProxy: options.config.proxy,
+    proxyOverride: options.proxyOverride,
+    platform,
+  })
   const healthTimeoutMs = options.healthTimeoutMs ?? DEFAULT_UPGRADE_HEALTH_TIMEOUT_MS
   const previousVersion = readCurrentVersion(options.paths.currentFile)
+
+  if (options.applyStagedOnly === true) {
+    const stagedTarget = options.requestedVersion !== undefined
+      ? normalizeVersionTag(options.requestedVersion)
+      : findReadyStagedUpgradeVersion(options.paths, previousVersion, platform)
+    if (
+      stagedTarget === undefined
+      || (previousVersion !== undefined && compareVersions(stagedTarget, previousVersion) <= 0 && options.force !== true)
+      || !isStagedReleaseSlotReady(options.paths.releasesDir, stagedTarget, platform)
+    ) {
+      return {
+        outcome: 'up-to-date',
+        previousVersion,
+        targetVersion: previousVersion ?? 'none',
+        prunedSlots: [],
+        resolvedSource: 'local-staged',
+        usedFallback: false,
+        usedOfflineStaged: true,
+      }
+    }
+    const activation = await activateStagedRelease({
+      paths: options.paths,
+      targetVersion: stagedTarget,
+      previousVersion,
+      hooks: options.hooks,
+      healthTimeoutMs,
+      platform,
+    })
+    return {
+      outcome: 'upgraded',
+      previousVersion: activation.previousVersion,
+      targetVersion: activation.targetVersion,
+      prunedSlots: activation.prunedSlots,
+      resolvedSource: 'local-staged',
+      usedFallback: false,
+      usedOfflineStaged: true,
+    }
+  }
+
   const activeSlotManifest = previousVersion !== undefined
     ? readSlotReleaseManifest(resolveReleaseSlotPaths(options.paths.releasesDir, previousVersion, platform))
     : undefined
@@ -1045,14 +1369,43 @@ export async function performUpgrade(options: PerformUpgradeOptions): Promise<Up
   })
   const fallbackMirrors = effectiveFallback !== undefined ? [effectiveFallback] : []
 
-  const manifestResult = await fetchReleaseManifestWithSource({
-    repo: options.config.repo,
-    mirror,
-    fallbackMirrors,
-    version: options.requestedVersion,
-    fetchImpl: fetchFn,
-    onFallback: options.onFallback,
-  })
+  let manifestResult: FetchReleaseManifestResult
+  try {
+    manifestResult = await fetchReleaseManifestWithSource({
+      repo: options.config.repo,
+      mirror,
+      fallbackMirrors,
+      version: options.requestedVersion,
+      fetchImpl: fetchFn,
+      onFallback: options.onFallback,
+    })
+  } catch (manifestError) {
+    if (options.checkOnly !== true && options.force !== true && options.requestedVersion === undefined) {
+      const offlineStaged = findReadyStagedUpgradeVersion(options.paths, previousVersion, platform)
+      if (offlineStaged !== undefined) {
+        const reason = manifestError instanceof Error ? manifestError.message : String(manifestError)
+        options.onOfflineStagedFallback?.({ targetVersion: offlineStaged, reason })
+        const activation = await activateStagedRelease({
+          paths: options.paths,
+          targetVersion: offlineStaged,
+          previousVersion,
+          hooks: options.hooks,
+          healthTimeoutMs,
+          platform,
+        })
+        return {
+          outcome: 'upgraded',
+          previousVersion: activation.previousVersion,
+          targetVersion: activation.targetVersion,
+          prunedSlots: activation.prunedSlots,
+          resolvedSource: 'local-staged',
+          usedFallback: true,
+          usedOfflineStaged: true,
+        }
+      }
+    }
+    throw manifestError
+  }
   const { manifest } = manifestResult
   const targetVersion = manifest.editionVersion
 
@@ -1124,24 +1477,30 @@ export async function performUpgrade(options: PerformUpgradeOptions): Promise<Up
   ]
 
   mkdirSync(options.paths.releasesDir, { recursive: true })
-  const tempArchive = join(options.paths.releasesDir, `.download-${randomUUID()}-${asset.file}`)
+  pruneObsoletePartialArchives(options.paths.releasesDir, new Set<string>([targetVersion]))
+  const partialArchive = join(options.paths.releasesDir, `.partial-${targetVersion}--${asset.file}`)
   const stagingSlotName = `.staging-${targetVersion}-${randomUUID()}`
   const stagingSlotDir = join(options.paths.releasesDir, stagingSlotName)
 
   let archiveSource: ReleaseSourceCandidate
+  let archiveConsumed = false
   try {
     archiveSource = await downloadVerifiedArchiveFromSources(
       preferredArchiveSources,
       `releases/download/${manifest.tag}/${asset.file}`,
       asset.sha256,
-      tempArchive,
+      partialArchive,
       fetchFn,
       options.onFallback,
+      { expectedBytes: asset.bytes },
     )
-    extractReleaseArchive(tempArchive, stagingSlotDir, platform)
+    extractReleaseArchive(partialArchive, stagingSlotDir, platform)
     validateExtractedSlot(resolveReleaseSlotPaths(options.paths.releasesDir, stagingSlotName, platform))
+    archiveConsumed = true
   } finally {
-    rmSync(tempArchive, { force: true })
+    if (archiveConsumed) {
+      removePartialArchive(partialArchive)
+    }
   }
 
   const wasRunning = options.hooks.isRunning()
@@ -1150,8 +1509,7 @@ export async function performUpgrade(options: PerformUpgradeOptions): Promise<Up
     if (wasRunning || previousVersion === targetVersion) {
       await options.hooks.stop()
     }
-    rmSync(finalSlot.slotDir, { recursive: true, force: true })
-    renameSync(stagingSlotDir, finalSlot.slotDir)
+    await replaceDirectoryWithRetry(stagingSlotDir, finalSlot.slotDir)
 
     writeCurrentVersion(options.paths.currentFile, targetVersion)
     options.hooks.syncShims()
@@ -1185,6 +1543,7 @@ export async function performUpgrade(options: PerformUpgradeOptions): Promise<Up
   const keep = new Set<string>([targetVersion])
   if (previousVersion !== undefined) keep.add(previousVersion)
   const prunedSlots = await pruneReleaseSlots(options.paths, keep)
+  pruneObsoletePartialArchives(options.paths.releasesDir, keep)
 
   return {
     outcome: 'upgraded',

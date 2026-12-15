@@ -6,6 +6,7 @@ import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeSync, closeSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { parseArgs } from 'node:util'
+import { createProxyAwareFetch } from './proxy.ts'
 import {
   DEFAULT_AUTO_UPDATE,
   DEFAULT_UPDATE_CHECK_INTERVAL_MINUTES,
@@ -376,10 +377,28 @@ export async function runSupervisor(options: SupervisorRunOptions = {}): Promise
           ...(beforeState?.checkedAt !== undefined ? { checkedAt: beforeState.checkedAt } : {}),
         })
       }
+      const loggedRoutes = new Set<string>()
+      const updateFetch = options.fetchImpl ?? createProxyAwareFetch({
+        configProxy: liveConfig.proxy,
+        proxyOverride: process.env.REINS_PROXY,
+        onRoute: (event) => {
+          if (event.mode === 'proxy' || event.reason !== undefined) {
+            const key = `${event.mode}:${event.proxyUrl ?? ''}:${event.reason ?? ''}`
+            if (loggedRoutes.has(key)) return
+            loggedRoutes.add(key)
+            const targetDesc = event.mode === 'proxy'
+              ? `proxy ${event.proxyUrl ?? '(auto)'}`
+              : 'direct'
+            const reasonPart = event.reason !== undefined ? ` (${event.reason})` : ''
+            logger.writeLine(`[${new Date().toISOString()}] updater: routing ${event.url} via ${targetDesc}${reasonPart}`)
+          }
+        },
+      })
       const staged = await stageReleaseUpdate({
         paths,
         config: liveConfig,
-        fetchImpl: options.fetchImpl,
+        fetchImpl: updateFetch,
+        proxyOverride: process.env.REINS_PROXY,
         targetOverride: options.updateTargetOverride,
         onFallback: (event) => {
           logger.writeLine(
