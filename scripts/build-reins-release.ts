@@ -5,6 +5,7 @@
  */
 
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { chmod, copyFile, cp, glob, mkdir, readdir, rm } from 'node:fs/promises'
 import { createServer } from 'node:net'
@@ -259,6 +260,48 @@ async function stageCuaNativeHelper(appDir: string, workDir: string, target: Rel
     throw new Error(`build-reins-release: macOS CUA helper executable missing at ${helperExe}`)
   }
   await chmod(helperExe, 0o755)
+}
+
+async function stageCuaAnimator(appDir: string, target: ReleaseTarget): Promise<void> {
+  const cuaAnimationsDir = join(appDir, 'node_modules', '@deepseek-ai', 'dsh-cua-animations')
+  if (!existsSync(cuaAnimationsDir)) return
+  const expectedPlatform: NodeJS.Platform = target === 'win32-x64' ? 'win32' : 'darwin'
+  if (process.platform !== expectedPlatform) {
+    console.warn(`build-reins-release: skipping CUA animator build for ${target} on ${process.platform} host`)
+    return
+  }
+  const arch = target === 'darwin-arm64' ? 'arm64' : 'x64'
+  const outDir = join(cuaAnimationsDir, 'native', 'bin', target)
+  const buildScript = join(repoRoot, 'packages', 'computer-use', 'cua-animations', 'native', 'build.mjs')
+  await rm(outDir, { recursive: true, force: true })
+  console.log(`build-reins-release: building CUA animator (${target})...`)
+  await runCommand(`build cua-animations (${target})`, process.execPath, [
+    buildScript,
+    '--arch',
+    arch,
+    '--output-directory',
+    outDir,
+  ])
+  const exePath = join(outDir, target === 'win32-x64' ? 'dsh-cua-animator.exe' : 'dsh-cua-animator')
+  if (!existsSync(exePath)) {
+    throw new Error(`build-reins-release: expected CUA animator executable is missing at ${exePath}`)
+  }
+  const recordPath = join(outDir, 'dsh-cua-animator.json')
+  if (!existsSync(recordPath)) {
+    throw new Error(`build-reins-release: CUA animator build record is missing at ${recordPath}`)
+  }
+  const record: unknown = JSON.parse(readFileSync(recordPath, 'utf8'))
+  const actualSha256 = createHash('sha256').update(readFileSync(exePath)).digest('hex')
+  if (!isJsonRecord(record) || record.platform !== target || record.sha256 !== actualSha256) {
+    throw new Error(`build-reins-release: invalid CUA animator build record in ${recordPath}`)
+  }
+  if (target !== 'win32-x64') {
+    const shaderPath = join(outDir, 'WindowBorder.metal')
+    if (!existsSync(shaderPath)) {
+      throw new Error(`build-reins-release: CUA animator shader source is missing at ${shaderPath}`)
+    }
+    await chmod(exePath, 0o755)
+  }
 }
 
 async function allocateEphemeralPort(): Promise<number> {
@@ -679,6 +722,7 @@ export async function buildReinsReleaseTarget(options: BuildReinsReleaseOptions)
     `build-reins-release: verified relative import closure across ${String(closureStats.checkedPackages)} package(s) and ${String(closureStats.checkedScripts)} script(s).`,
   )
   await stageCuaNativeHelper(appDir, workDir, options.target)
+  await stageCuaAnimator(appDir, options.target)
 
   const rootPkg = JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf8')) as { version: string }
   const commit = resolveGitCommitShort()

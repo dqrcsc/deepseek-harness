@@ -2,6 +2,72 @@
   "schemaVersion": 1,
   "releases": [
     {
+      "version": "v1.4.3",
+      "date": "2026-12-16",
+      "title": {
+        "zh": "同步上游 dsh-v0.3.0-rc.2 内核：IM 机器人、重启断点续跑与 CUA 正式版",
+        "en": "Upstream dsh-v0.3.0-rc.2 core sync: IM Connector, session auto-resume, and graduated Computer Use"
+      },
+      "summary": {
+        "zh": "全量吸收上游 DeepSeek Harness v0.3.0-rc.2 内核并保持 Reins 独立发行与全部自有功能：新增内置 IM Connector（飞书/QQ 机器人）与重启断点续跑插件、Computer Use 正式转正并打包窗口/指针操作动效，同时升级内置 Node 24.22.3 / Python 3.12.14 运行时与 CodeMirror 6 代码预览。",
+        "en": "Syncs the core engine to upstream DeepSeek Harness v0.3.0-rc.2 while preserving Reins independent distribution and all custom capabilities: adds built-in optional IM Connector (Feishu/QQ bots) and session auto-resume bundles, graduates Computer Use with native border/pointer animations, and upgrades the bundled Node 24.22.3 / Python 3.12.14 runtime and CodeMirror 6 code preview."
+      },
+      "highlights": [
+        {
+          "id": "v1.4.3-upstream-core-runtime",
+          "kind": "improvement",
+          "title": {
+            "zh": "内核升级至 dsh-v0.3.0-rc.2 与 CodeMirror 6 虚拟滚动代码预览",
+            "en": "Core upgrade to dsh-v0.3.0-rc.2 and CodeMirror 6 virtual-scroll code preview"
+          },
+          "description": {
+            "zh": "同步上游 1,610 项改进，完成 SessionStore / SessionData 架构拆分与长会话存储优化，内置运行时升级至 Node 24.22.3 与 Python 3.12.14，右侧栏源码预览升级为 CodeMirror 6 虚拟滚动语法高亮，同时完整保留 Reins 记忆、模型路由、批注审阅与本地代理等全部特性。",
+            "en": "Absorbs 1,610 upstream improvements including the SessionStore/SessionData split for faster long sessions, upgrades the bundled runtime to Node 24.22.3 and Python 3.12.14, upgrades right-sidebar source preview to virtual-scrolled CodeMirror 6 highlighting, and preserves all Reins custom features."
+          },
+          "action": { "kind": "none" }
+        },
+        {
+          "id": "v1.4.3-im-connector-bundle",
+          "kind": "feature",
+          "title": {
+            "zh": "内置 IM Connector 插件（飞书 / QQ 机器人）与统一连接器套件",
+            "en": "Built-in IM Connector bundle (Feishu / QQ bots) and unified connectors"
+          },
+          "description": {
+            "zh": "安装包新增可选插件 @deepseek-ai/dsh-im-bundle，支持在插件页按需开启飞书或 QQ 机器人会话桥接，并同步上游飞书、企业微信、Notion 与腾讯文档连接器的统一账号与诊断体验。",
+            "en": "Ships the optional @deepseek-ai/dsh-im-bundle so you can enable Feishu or QQ bot bridges from the Plugins page, alongside unified account flows and diagnostics across Feishu, WeCom, Notion, and Tencent Docs connectors."
+          },
+          "action": { "kind": "none" }
+        },
+        {
+          "id": "v1.4.3-session-auto-resume",
+          "kind": "feature",
+          "title": {
+            "zh": "内置重启断点续跑插件（Session Auto-Resume）",
+            "en": "Built-in Session Auto-Resume bundle for interrupted runs"
+          },
+          "description": {
+            "zh": "安装包新增可选插件 @deepseek-ai/dsh-session-auto-resume，开启后当 Host 意外或计划重启中断正在执行的任务时，自动提供 Web 恢复卡片继续未完成会话。",
+            "en": "Ships the optional @deepseek-ai/dsh-session-auto-resume bundle so interrupted sessions after a Host restart surface a Web recovery card and resume seamlessly."
+          },
+          "action": { "kind": "none" }
+        },
+        {
+          "id": "v1.4.3-cua-graduated-animations",
+          "kind": "improvement",
+          "title": {
+            "zh": "Computer Use 正式转正并内置操作边框与指针动效",
+            "en": "Graduated Computer Use with bundled border and pointer animations"
+          },
+          "description": {
+            "zh": "Computer Use 迁移至正式模块（cua-macos / cua-windows net48），并在 Reins 发行包中同步打包原生窗口高亮边框与虚拟指针动画器（dsh-cua-animations），自动操作过程更直观清晰。",
+            "en": "Graduates Computer Use to stable modules (cua-macos and net48 cua-windows) and bundles the native window-border and pointer animator (dsh-cua-animations) in Reins release archives for clear visual feedback."
+          },
+          "action": { "kind": "none" }
+        }
+      ]
+    },
+    {
       "version": "v1.4.2",
       "date": "2026-12-15",
       "title": {
