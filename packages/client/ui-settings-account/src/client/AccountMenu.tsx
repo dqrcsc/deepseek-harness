@@ -1,5 +1,5 @@
 /** Sidebar account launcher and locally authoritative sign-out action. */
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   Toast, Menu, Tooltip,
   IconDarkOutlineRegular, IconEllipsisOutlineMedium, IconLightOutlineRegular,
@@ -48,17 +48,29 @@ export function AccountMenu({
   const trigger = useRef<HTMLButtonElement>(null)
   const [busy, setBusy] = useState(false)
   const [signOutImpact, setSignOutImpact] = useState<boolean | 'unknown'>()
-  const requestSignOut = async () => {
+  const requestSignOut = useCallback(async (): Promise<void> => {
     setBusy(true)
     try { setSignOutImpact(await hasRunningAccountTasks()); setOpen(false) }
     catch (_error) { setSignOutImpact('unknown'); setOpen(false) }
     finally { setBusy(false) }
-  }
+  }, [hasRunningAccountTasks])
   // The plugin's start publishes `loginFailed` before it rejects, so the dialog owns the report.
-  const beginSignIn = (): void => { setOpen(false); void start().catch(() => undefined) }
+  const beginSignIn = useCallback((): void => { setOpen(false); void start().catch(() => undefined) }, [start])
+  const closeMenu = useCallback((): void => { setOpen(false) }, [])
+  const selectMenuItem = useCallback((id: string): void => {
+    if (id === 'settings') { setOpen(false); trigger.current?.focus(); openSettings() }
+    else if (id === 'contact') { setOpen(false); contactUs() }
+    else if (id === 'signin') beginSignIn()
+    else void requestSignOut()
+  }, [beginSignIn, contactUs, openSettings, requestSignOut])
+  const dismissSignInNotice = useCallback((): void => { setSignInNotice(0) }, [])
+  const dismissExpiryNotice = useCallback((): void => { setExpiryNotice(false) }, [])
+  const closeSignIn = useCallback((): void => { showLogin(false) }, [showLogin])
+  const signInWithApiKey = useCallback((): void => { showLogin(false); openOnboarding('deepseek-official') }, [openOnboarding, showLogin])
+  const closeSignOut = useCallback((): void => { setSignOutImpact(undefined) }, [])
   return <div className={css.root} data-inset={signedIn && wide}>
-    {signInNotice > 0 && <Toast key={signInNotice} text={t('modelSignInRequired')} onDone={() => { setSignInNotice(0) }} />}
-    {expiryNotice && <Toast text={t('sessionExpired')} onDone={() => { setExpiryNotice(false) }} />}
+    {signInNotice > 0 && <Toast key={signInNotice} text={t('modelSignInRequired')} onDone={dismissSignInNotice} />}
+    {expiryNotice && <Toast text={t('sessionExpired')} onDone={dismissExpiryNotice} />}
     <div className={css.dock} data-wide={wide} data-signed-out={!signedIn}>
       {wide && !signedIn && (
         <Tooltip disabled={open || settingsOpen} label={t('settings')} shortcutKeys={settingsShortcut?.keys} delayMs={500}>
@@ -91,13 +103,8 @@ export function AccountMenu({
           ...(signedIn ? [{ id: 'signout', label: t('signOut'), icon: <LogoutIcon />, disabled: busy }]
             : [{ id: 'signin', label: t('signIn'), icon: <IconUserOutlineRegular size={14} /> }]),
         ]}
-        onClose={() => { setOpen(false) }}
-        onSelect={(id) => {
-          if (id === 'settings') { setOpen(false); trigger.current?.focus(); openSettings() }
-          else if (id === 'contact') { setOpen(false); contactUs() }
-          else if (id === 'signin') beginSignIn()
-          else void requestSignOut()
-        }} />
+        onClose={closeMenu}
+        onSelect={selectMenuItem} />
       {wide && toggleTheme !== undefined && (
         <Tooltip disabled={open || settingsOpen} label={t(colorScheme === 'dark' ? 'switchToLight' : 'switchToDark')} delayMs={500}>
           <button
@@ -126,8 +133,8 @@ export function AccountMenu({
     </div>
     {account.loginVisible && !account.onboarding && <SignInDialog account={account} colorScheme={colorScheme}
       start={start} cancel={cancel} t={t}
-      close={() => { showLogin(false) }} useApiKey={() => { showLogin(false); openOnboarding('deepseek-official') }} />}
+      close={closeSignIn} useApiKey={signInWithApiKey} />}
     {signedIn && signOutImpact !== undefined && <SignOutDialog running={signOutImpact} signOut={signOut}
-      close={() => { setSignOutImpact(undefined) }} t={t} />}
+      close={closeSignOut} t={t} />}
   </div>
 }

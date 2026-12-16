@@ -3,8 +3,8 @@
  * for background auxiliary tasks (session titles, memory extraction, and
  * post-turn input suggestions) with optional per-task overrides.
  */
-import { useEffect, useId, useMemo, useState } from 'react'
-import type { ModelProviderGroup } from '@deepseek-ai/dsh-api-remotes/client'
+import { useCallback, useEffect, useId, useMemo, useState } from 'react'
+import type { ModelProviderGroup } from '@deepseek-ai/dsh-api-settings-controller/types'
 import type { ConfigForm } from '@deepseek-ai/dsh-client-ui-settings/client'
 import { createSnapshotStore, type SnapshotStore } from '@deepseek-ai/dsh-client-store'
 import { IconChevronDownOutlineRegular, Menu, type MenuEntry } from '@deepseek-ai/dsh-client-ui-primitives/client'
@@ -79,7 +79,7 @@ function flattenCatalog(groups: readonly ModelProviderGroup[]): AuxiliaryCatalog
 }
 
 /**
- * Controller bridging `auxiliary-model-selection` ConfigForm and `session.modelCatalog()`.
+ * Controller bridging `auxiliary-model-selection` ConfigForm and `models.catalog()`.
  */
 export class AuxiliaryModelsController {
   readonly store: SnapshotStore<AuxiliaryModelsState>
@@ -211,6 +211,17 @@ function RouteSelector({
     return list
   }, [inheritLabel, options])
 
+  const closeMenu = useCallback((): void => { setOpen(false) }, [])
+  const handleSelect = useCallback((key: string): void => {
+    setOpen(false)
+    if (key === '') {
+      onChange(undefined)
+      return
+    }
+    const matched = options.find(opt => opt.key === key)
+    if (matched !== undefined) onChange({ provider: matched.provider, model: matched.model })
+  }, [onChange, options])
+
   return (
     <div className={css.row}>
       <div className={css.labelGroup}>
@@ -223,18 +234,10 @@ function RouteSelector({
         autoFocus
         minWidthFromAnchor
         open={open}
-        onClose={() => { setOpen(false) }}
+        onClose={closeMenu}
         items={items}
         selectedId={selectedKey}
-        onSelect={(key) => {
-          setOpen(false)
-          if (key === '') {
-            onChange(undefined)
-            return
-          }
-          const matched = options.find(opt => opt.key === key)
-          if (matched !== undefined) onChange({ provider: matched.provider, model: matched.model })
-        }}
+        onSelect={handleSelect}
         anchor={(
           <button
             type="button"
@@ -272,6 +275,19 @@ export function AuxiliaryModelsCard({
     loadCatalog()
   }, [loadCatalog])
 
+  const handleDefaultChange = useCallback((route: AuxiliaryRouteValue | undefined) => {
+    setField('defaultRoute', route)
+  }, [setField])
+  const handleTitleChange = useCallback((route: AuxiliaryRouteValue | undefined) => {
+    setField('titleRoute', route)
+  }, [setField])
+  const handleMemoryChange = useCallback((route: AuxiliaryRouteValue | undefined) => {
+    setField('memoryExtractionRoute', route)
+  }, [setField])
+  const handleSuggestionChange = useCallback((route: AuxiliaryRouteValue | undefined) => {
+    setField('inputSuggestionRoute', route)
+  }, [setField])
+
   if (!state.ready) return null
   const disabled = !state.writable || state.saving
 
@@ -289,7 +305,7 @@ export function AuxiliaryModelsCard({
         value={state.settings.defaultRoute}
         options={state.options}
         disabled={disabled}
-        onChange={(route) => { setField('defaultRoute', route) }}
+        onChange={handleDefaultChange}
       />
 
       <button
@@ -310,7 +326,7 @@ export function AuxiliaryModelsCard({
             value={state.settings.titleRoute}
             options={state.options}
             disabled={disabled}
-            onChange={(route) => { setField('titleRoute', route) }}
+            onChange={handleTitleChange}
           />
           <RouteSelector
             label={t('auxiliary.memoryTask.label')}
@@ -319,7 +335,7 @@ export function AuxiliaryModelsCard({
             value={state.settings.memoryExtractionRoute}
             options={state.options}
             disabled={disabled}
-            onChange={(route) => { setField('memoryExtractionRoute', route) }}
+            onChange={handleMemoryChange}
           />
           <RouteSelector
             label={t('auxiliary.suggestionTask.label')}
@@ -328,7 +344,7 @@ export function AuxiliaryModelsCard({
             value={state.settings.inputSuggestionRoute}
             options={state.options}
             disabled={disabled}
-            onChange={(route) => { setField('inputSuggestionRoute', route) }}
+            onChange={handleSuggestionChange}
           />
         </div>
       )}

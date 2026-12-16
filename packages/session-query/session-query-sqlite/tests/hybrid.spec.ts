@@ -5,7 +5,9 @@ import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import EmbeddingRuntime, { EmbeddingError } from '@deepseek-ai/dsh-embedding'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
-import SessionStore, { SESSION_FORMAT_VERSION, SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
+import { createLiveSession, MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { SESSION_FORMAT_VERSION, SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import * as JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import { type SessionQueryErrorCode, type SessionSearchRequest } from '@deepseek-ai/dsh-session-query'
@@ -136,11 +138,12 @@ describe('SqliteSessionQueryEngine busy_timeout, lexical CJK, and hybrid RRF', (
   it('recalls Chinese compounds and multi-word queries in lexical and zero-config hybrid modes', async () => {
     const ctx = new Context()
     await ctx.plugin(SessionStore)
+    await ctx.plugin(MemorySessionDataService)
     await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(SqliteSessionQueryEngine, { path: ':memory:', openAt: 'first-search' })
 
     try {
-      const s1 = ctx.sessions.create(SessionId('zh-pool'), { meta: { cwd: '/projects/backend' } })
+      const s1 = await createLiveSession(ctx, { id: SessionId('zh-pool'), meta: { cwd: '/projects/backend' } })
       s1.append('user/message', createUserMessage({
         content: [{ type: 'text', text: '今天配置了PostgreSQL数据库连接池超时重试参数' }],
         source: { kind: 'user' },
@@ -150,7 +153,7 @@ describe('SqliteSessionQueryEngine busy_timeout, lexical CJK, and hybrid RRF', (
         source: { kind: 'user' },
       }), { surfaceOp: 'append' })
 
-      const s2 = ctx.sessions.create(SessionId('en-retry'), { meta: { cwd: '/projects/worker' } })
+      const s2 = await createLiveSession(ctx, { id: SessionId('en-retry'), meta: { cwd: '/projects/worker' } })
       s2.append('user/message', createUserMessage({
         content: [{ type: 'text', text: 'configured exponential retry backoff after socket timeout' }],
         source: { kind: 'user' },
@@ -206,6 +209,7 @@ describe('SqliteSessionQueryEngine busy_timeout, lexical CJK, and hybrid RRF', (
 
     const ctx = new Context()
     await ctx.plugin(SessionStore)
+    await ctx.plugin(MemorySessionDataService)
     await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(JsonlSessionPersistence, { root: sessionsDir })
     const embeddingFiber = await ctx.plugin(EmbeddingRuntime)
@@ -271,7 +275,7 @@ describe('SqliteSessionQueryEngine busy_timeout, lexical CJK, and hybrid RRF', (
       })
       await writerEmpty.close()
 
-      const liveLexicalOnly = ctx.sessions.create(SessionId('live-lexical'), { meta: { cwd: '/work/gamma' } })
+      const liveLexicalOnly = await createLiveSession(ctx, { id: SessionId('live-lexical'), meta: { cwd: '/work/gamma' } })
       liveLexicalOnly.append('user/message', createUserMessage({
         content: [{ type: 'text', text: 'swimming pool schedule for weekend' }],
         source: { kind: 'user' },
@@ -447,6 +451,7 @@ describe('SqliteSessionQueryEngine busy_timeout, lexical CJK, and hybrid RRF', (
 
     const ctx = new Context()
     await ctx.plugin(SessionStore)
+    await ctx.plugin(MemorySessionDataService)
     await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(JsonlSessionPersistence, { root: sessionsDir })
     await ctx.plugin(EmbeddingRuntime)
@@ -512,7 +517,7 @@ describe('SqliteSessionQueryEngine busy_timeout, lexical CJK, and hybrid RRF', (
         maxSemanticCandidates: LIVE_EMBEDDING_CACHE_LIMIT + 10,
       })
 
-      const liveSession = ctx.sessions.create(SessionId('live-many'))
+      const liveSession = await createLiveSession(ctx, { id: SessionId('live-many') })
       for (let i = 0; i < LIVE_EMBEDDING_CACHE_LIMIT + 2; i += 1) {
         liveSession.append('user/message', createUserMessage({
           content: [{ type: 'text', text: `live doc number ${String(i)}` }],
@@ -562,6 +567,7 @@ describe('SqliteSessionQueryEngine busy_timeout, lexical CJK, and hybrid RRF', (
 
     const ctx = new Context()
     await ctx.plugin(SessionStore)
+    await ctx.plugin(MemorySessionDataService)
     await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(EmbeddingRuntime)
     const firstFiber = await ctx.plugin(SqliteSessionQueryEngine, {
@@ -571,7 +577,7 @@ describe('SqliteSessionQueryEngine busy_timeout, lexical CJK, and hybrid RRF', (
     })
 
     try {
-      const sA = ctx.sessions.create(SessionId('live-a'), { meta: { cwd: '/a', createdAt: 10 } })
+      const sA = await createLiveSession(ctx, { id: SessionId('live-a'), meta: { cwd: '/a', createdAt: 10 } })
       sA.append('user/message', createUserMessage({
         content: [{ type: 'text', text: 'alpha target keyword' }],
         source: { kind: 'user' },
@@ -585,7 +591,7 @@ describe('SqliteSessionQueryEngine busy_timeout, lexical CJK, and hybrid RRF', (
         source: { kind: 'user' },
       }), { surfaceOp: 'append' })
 
-      const sB = ctx.sessions.create(SessionId('live-b'), { meta: { cwd: '/b', createdAt: 10 } })
+      const sB = await createLiveSession(ctx, { id: SessionId('live-b'), meta: { cwd: '/b', createdAt: 10 } })
       sB.append('user/message', createUserMessage({
         content: [{ type: 'text', text: 'semantic twin two' }],
         source: { kind: 'user' },

@@ -1,5 +1,5 @@
 /** Read-only spreadsheet surface backed by browser-parsed workbook data with interactive data exploration. */
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Workbook } from '@fortune-sheet/react'
 import { Button, IconWarningTriangleOutlineRegular, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import fortuneCss from '@fortune-sheet/react/dist/index.css?inline'
@@ -53,7 +53,6 @@ export function ExcelBody({ content, format, limits, resourceAddress, sessionId,
     observer.observe(element)
     return () => { observer.disconnect() }
   }, [state])
-
   const parsedValue = state !== undefined && state.data === data && state.format === format && 'value' in state
     ? state.value
     : undefined
@@ -74,21 +73,11 @@ export function ExcelBody({ content, format, limits, resourceAddress, sessionId,
     if (activeDisplaySheet === undefined || selectedCol === null) return undefined
     return computeColumnStats(activeDisplaySheet, selectedCol)
   }, [activeDisplaySheet, selectedCol])
-
-  if (data === undefined) return <p className={css.status} role="alert">{t('invalid')}</p>
-  if (state?.data !== data || state.format !== format) return loading
-  if ('error' in state) return <div className={css.status} role="alert">
-    <span>{t(state.error === 'tooLarge' || state.error === 'timeout' || state.error === 'encoding' ? state.error : 'invalid')}</span>
-    <Button size="sm" onClick={() => { setAttempt(value => value + 1) }}>{t('retry')}</Button>
-  </div>
-
-  const hasFormulas = state.value.sheets.some(sheet => sheet.celldata?.some(cell => cell.v?.f !== undefined))
+  const retry = useCallback(() => { setAttempt(value => value + 1) }, [])
   const filePath = hostFileOf(resourceAddress).path
   const activeSheetName = rawActiveSheet?.name ?? 'Sheet1'
   const selectedDescriptor = selectedCol === null ? undefined : columns.find(col => col.index === selectedCol)
-  const analysisActive = filterQuery.trim() !== '' || sortColumn !== null
-
-  const triggerSheetAnnotation = (): void => {
+  const triggerSheetAnnotation = useCallback((): void => {
     const range = selectedDescriptor === undefined ? undefined : `${selectedDescriptor.letter}:${selectedDescriptor.letter}`
     window.dispatchEvent(new CustomEvent('reins:add-annotation', {
       detail: {
@@ -101,7 +90,31 @@ export function ExcelBody({ content, format, limits, resourceAddress, sessionId,
         },
       },
     }))
-  }
+  }, [activeSheetName, filePath, selectedDescriptor, sessionId])
+  const toggleSortColumn = useCallback((): void => {
+    if (selectedCol === null) return
+    if (sortColumn !== selectedCol) {
+      setSortColumn(selectedCol)
+      setSortDirection('asc')
+    } else if (sortDirection === 'asc') {
+      setSortDirection('desc')
+    } else {
+      setSortColumn(null)
+    }
+  }, [selectedCol, sortColumn, sortDirection])
+  const resetAnalysis = useCallback((): void => {
+    setFilterQuery('')
+    setSortColumn(null)
+  }, [])
+  if (data === undefined) return <p className={css.status} role="alert">{t('invalid')}</p>
+  if (state?.data !== data || state.format !== format) return loading
+  if ('error' in state) return <div className={css.status} role="alert">
+    <span>{t(state.error === 'tooLarge' || state.error === 'timeout' || state.error === 'encoding' ? state.error : 'invalid')}</span>
+    <Button size="sm" onClick={retry}>{t('retry')}</Button>
+  </div>
+
+  const hasFormulas = state.value.sheets.some(sheet => sheet.celldata?.some(cell => cell.v?.f !== undefined))
+  const analysisActive = filterQuery.trim() !== '' || sortColumn !== null
 
   return <section className={css.body} data-excel-preview aria-label={t('title')}>
     <style>{scopedStyles}</style>
@@ -153,16 +166,7 @@ export function ExcelBody({ content, format, limits, resourceAddress, sessionId,
           <Button
             size="sm"
             variant={sortColumn === selectedCol ? 'primary' : 'outline'}
-            onClick={() => {
-              if (sortColumn !== selectedCol) {
-                setSortColumn(selectedCol)
-                setSortDirection('asc')
-              } else if (sortDirection === 'asc') {
-                setSortDirection('desc')
-              } else {
-                setSortColumn(null)
-              }
-            }}
+            onClick={toggleSortColumn}
           >
             {sortColumn === selectedCol
               ? (sortDirection === 'asc' ? t('analysis.sortAsc') : t('analysis.sortDesc'))
@@ -173,10 +177,7 @@ export function ExcelBody({ content, format, limits, resourceAddress, sessionId,
           <Button
             size="sm"
             variant="ghost"
-            onClick={() => {
-              setFilterQuery('')
-              setSortColumn(null)
-            }}
+            onClick={resetAnalysis}
           >
             {t('analysis.reset')}
           </Button>

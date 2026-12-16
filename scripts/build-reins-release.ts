@@ -188,8 +188,8 @@ async function stageCuaNativeHelper(appDir: string, workDir: string, target: Rel
     const cuaWindowsDir = join(appDir, 'node_modules', '@deepseek-ai', 'dsh-cua-windows')
     if (!existsSync(cuaWindowsDir)) return
     const outDir = join(cuaWindowsDir, 'native', 'bin', 'win-x64')
-    const slnxPath = join(repoRoot, 'packages', 'experimental', 'cua-windows', 'native', 'cua-windows.slnx')
-    const csprojPath = join(repoRoot, 'packages', 'experimental', 'cua-windows', 'native', 'entry', 'CuaWindows.csproj')
+    const slnxPath = join(repoRoot, 'packages', 'computer-use', 'cua-windows', 'native', 'cua-windows.slnx')
+    const csprojPath = join(repoRoot, 'packages', 'computer-use', 'cua-windows', 'native', 'entry', 'CuaWindows.csproj')
     await rm(outDir, { recursive: true, force: true })
     console.log('build-reins-release: building Windows CUA native helper (win-x64)...')
     await runCommand('dotnet restore cua-windows', 'dotnet', ['restore', slnxPath, '--locked-mode'])
@@ -222,7 +222,7 @@ async function stageCuaNativeHelper(appDir: string, workDir: string, target: Rel
   }
   const outDir = join(cuaMacosDir, 'native', 'bin', target)
   const scratchDir = join(workDir, `cua-macos-swift-${target}`)
-  const buildAppScript = join(repoRoot, 'packages', 'experimental', 'cua-macos', 'native', 'build_app.py')
+  const buildAppScript = join(repoRoot, 'packages', 'computer-use', 'cua-macos', 'native', 'build_app.py')
   const swiftArch = target === 'darwin-x64' ? 'x86_64' : 'arm64'
   await rm(outDir, { recursive: true, force: true })
   await rm(scratchDir, { recursive: true, force: true })

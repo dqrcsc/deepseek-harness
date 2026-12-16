@@ -110,6 +110,7 @@ export function PdfBody(props: PdfBodyProps & { readonly loading: ReactNode }): 
   const setPreference = useCallback((value: ZoomPreference): void => {
     actions.zoom(tab.id, value)
   }, [actions, tab.id])
+  const retry = useCallback(() => { setAttempt(value => value + 1) }, [])
 
   const handleSelectPage = useCallback((page: number): void => {
     const total = load?.kind === 'loaded' ? load.document.numPages : page
@@ -275,12 +276,15 @@ export function PdfBody(props: PdfBodyProps & { readonly loading: ReactNode }): 
     return () => { window.removeEventListener(REINS_PDF_JUMP_PAGE_EVENT, onJump) }
   }, [handleSelectPage, resourceAddress, totalPages])
 
+  const toggleThumbnails = useCallback((): void => { setShowThumbnails(value => !value) }, [])
+  const toggleBoxMode = useCallback((): void => { setBoxMode(value => !value) }, [])
+
   if (data === undefined) return <p className={css.status} role="alert">{t('unsupported')}</p>
   if (load === undefined) return props.loading
   if (load.kind === 'failed') {
     return <div className={css.status} role="alert">
       <span>{failureText(load.error, t)}</span>
-      <Button size="sm" onClick={() => { setAttempt(value => value + 1) }}>{t('retry')}</Button>
+      <Button size="sm" onClick={retry}>{t('retry')}</Button>
     </div>
   }
   const pages = <section
@@ -322,8 +326,8 @@ export function PdfBody(props: PdfBodyProps & { readonly loading: ReactNode }): 
       refreshing={refreshing}
       signal={tab.signal}
       annotationCounts={annotationCounts}
-      onToggleThumbnails={() => { setShowThumbnails(value => !value) }}
-      onToggleBoxMode={() => { setBoxMode(value => !value) }}
+      onToggleThumbnails={toggleThumbnails}
+      onToggleBoxMode={toggleBoxMode}
       onSelectPage={handleSelectPage}
       t={t}
     />
@@ -369,7 +373,6 @@ function PdfPage({
   const [state, setState] = useState<'loading' | 'ready'>('loading')
   const [failure, setFailure] = useState<{ readonly error: unknown }>()
   const [attempt, setAttempt] = useState(0)
-
   useEffect(() => {
     if (initiallyRequested) {
       setRequested(true)
@@ -377,6 +380,7 @@ function PdfPage({
     }
   }, [initiallyRequested])
 
+  const retry = useCallback(() => { setAttempt(value => value + 1) }, [])
   useEffect(() => {
     // A zoomed canvas can remain visible after its narrower page wrapper has
     // scrolled out horizontally. Observe the displayed page once it is ready.
@@ -461,7 +465,7 @@ function PdfPage({
       : <div className={css.placeholder} />)}
     {failure !== undefined && <div className={css.status} role="alert">
       <span>{failureText(failure.error, t)}</span>
-      <Button size="sm" onClick={() => { setAttempt(value => value + 1) }}>{t('retry')}</Button>
+      <Button size="sm" onClick={retry}>{t('retry')}</Button>
     </div>}
     <div className={`${css.surface} ${zoomSurfaceClass}`} data-document-zoom-surface
       style={{ '--document-zoom-width': `${width ?? 0}px` } as CSSProperties}

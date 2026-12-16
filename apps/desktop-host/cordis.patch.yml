@@ -1,0 +1,6 @@
+- insert:
+    # Reins ships as an independent distribution and does not poll DeepSeek's
+    # official remote-config endpoint (https://harness.deepseek.com/api/v0/config).
+    - id: remote-config
+      name: '@deepseek-ai/dsh-remote-config'
+      disabled: true

@@ -3,11 +3,11 @@
  * smart annotated-snapshot attachment with vision-modality downgrade,
  * and post-send pending-review verification (`draft -> sent -> resolved` / follow-up).
  */
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import clsx from 'clsx'
 import type { Context } from '@deepseek-ai/cordis'
 import type { ModelSelectionProjection } from '@deepseek-ai/dsh-agent/types'
-import type { ModelCatalog } from '@deepseek-ai/dsh-api-session-controller/types'
+import type { ModelCatalog } from '@deepseek-ai/dsh-api-settings-controller/types'
 import type { ImageAttachmentLimits } from '@deepseek-ai/dsh-attachment'
 import { Button, IconChevronDownOutlineRegular, IconChevronUpOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
@@ -120,27 +120,53 @@ export function ReviewAnnotationsDock({
     if (sentItems.length === 0) setPendingExpanded(false)
   }, [sentItems.length])
 
+  const effectiveAttachImages = attachImages && modelSupportsImages
+
+  const saveEdit = useCallback((): void => {
+    if (editingId === null || editingText.trim() === '') return
+    updateAnnotation(editingId, editingText)
+    setEditingId(null)
+    setEditingText('')
+  }, [editingId, editingText, updateAnnotation])
+
+  const cancelEdit = useCallback((): void => { setEditingId(null) }, [])
+
+  const startEdit = useCallback((id: string, comment: string): void => {
+    setEditingId(id)
+    setEditingText(comment)
+  }, [])
+
+  const submitFollowUp = useCallback((id: string): void => {
+    reopenAnnotation?.(id, followUpText.trim() === '' ? undefined : followUpText)
+    setFollowUpId(null)
+    setFollowUpText('')
+  }, [followUpText, reopenAnnotation])
+
+  const cancelFollowUp = useCallback((): void => { setFollowUpId(null) }, [])
+
+  const startFollowUp = useCallback((id: string, comment: string): void => {
+    setFollowUpId(id)
+    setFollowUpText(comment)
+  }, [])
+
+  const handleInsertDraft = useCallback((): void => {
+    sendAnnotations(draftItems, false, { attachImages: effectiveAttachImages })
+  }, [draftItems, effectiveAttachImages, sendAnnotations])
+
+  const handleSendAll = useCallback((): void => {
+    sendAnnotations(draftItems, true, { attachImages: effectiveAttachImages })
+  }, [draftItems, effectiveAttachImages, sendAnnotations])
+
+  const handleResolveAllSent = useCallback((): void => {
+    resolveAllSent?.()
+  }, [resolveAllSent])
+
   if (draftItems.length === 0 && sentItems.length === 0) return null
 
   const toggleAttachImages = (checked: boolean): void => {
     setAttachImages(checked)
     writeAttachImagesPref(checked)
   }
-
-  const saveEdit = (): void => {
-    if (editingId === null || editingText.trim() === '') return
-    updateAnnotation(editingId, editingText)
-    setEditingId(null)
-    setEditingText('')
-  }
-
-  const submitFollowUp = (id: string): void => {
-    reopenAnnotation?.(id, followUpText.trim() === '' ? undefined : followUpText)
-    setFollowUpId(null)
-    setFollowUpText('')
-  }
-
-  const effectiveAttachImages = attachImages && modelSupportsImages
 
   return (
     <section className={css.root} data-review-annotations-dock="" aria-label={t('annotations.dockTitle')}>
@@ -178,14 +204,14 @@ export function ReviewAnnotationsDock({
               <Button
                 size="sm"
                 variant="outline"
-                onClick={() => { sendAnnotations(draftItems, false, { attachImages: effectiveAttachImages }) }}
+                onClick={handleInsertDraft}
               >
                 {t('annotations.insertDraft')}
               </Button>
               <Button
                 size="sm"
                 variant="primary"
-                onClick={() => { sendAnnotations(draftItems, true, { attachImages: effectiveAttachImages }) }}
+                onClick={handleSendAll}
               >
                 {t('annotations.sendAll')}
               </Button>
@@ -201,63 +227,20 @@ export function ReviewAnnotationsDock({
           {expanded && (
             <ul className={css.list}>
               {draftItems.map(item => (
-                <li key={item.id} className={css.item} data-annotation-id={item.id}>
-                  <div className={css.itemMain}>
-                    <div className={css.itemMeta}>
-                      <span className={css.targetTag}>{item.targetLabel}</span>
-                      <button
-                        type="button"
-                        className={css.anchorButton}
-                        title={t('annotations.locate')}
-                        onClick={() => { focusAnnotation?.(item.id) }}
-                      >
-                        <span className={css.anchorTag} title={formatReviewAnchor(item.anchor, lang)}>
-                          {formatReviewAnchor(item.anchor, lang)}
-                        </span>
-                      </button>
-                    </div>
-                    {editingId === item.id ? (
-                      <div className={css.editRow}>
-                        <input
-                          type="text"
-                          className={css.editInput}
-                          value={editingText}
-                          aria-label={t('annotations.edit')}
-                          onChange={(e) => { setEditingText(e.target.value) }}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter') {
-                              e.preventDefault()
-                              saveEdit()
-                            } else if (e.key === 'Escape') {
-                              setEditingId(null)
-                            }
-                          }}
-                        />
-                        <Button size="sm" variant="primary" onClick={saveEdit}>{t('annotations.save')}</Button>
-                        <Button size="sm" variant="ghost" onClick={() => { setEditingId(null) }}>{t('templates.cancel')}</Button>
-                      </div>
-                    ) : (
-                      <p className={css.commentText}>{item.comment}</p>
-                    )}
-                  </div>
-                  {editingId !== item.id && (
-                    <div className={css.itemControls}>
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        onClick={() => {
-                          setEditingId(item.id)
-                          setEditingText(item.comment)
-                        }}
-                      >
-                        {t('annotations.edit')}
-                      </Button>
-                      <Button size="sm" variant="ghost" onClick={() => { removeAnnotation(item.id) }}>
-                        {t('annotations.remove')}
-                      </Button>
-                    </div>
-                  )}
-                </li>
+                <DraftAnnotationRow
+                  key={item.id}
+                  item={item}
+                  lang={lang}
+                  editing={editingId === item.id}
+                  editingText={editingText}
+                  onEditingTextChange={setEditingText}
+                  onStartEdit={startEdit}
+                  onSaveEdit={saveEdit}
+                  onCancelEdit={cancelEdit}
+                  onRemove={removeAnnotation}
+                  onFocus={focusAnnotation}
+                  t={t}
+                />
               ))}
             </ul>
           )}
@@ -283,7 +266,7 @@ export function ReviewAnnotationsDock({
               {pendingExpanded ? <IconChevronDownOutlineRegular size={14} /> : <IconChevronUpOutlineRegular size={14} />}
             </button>
             <div className={css.actions}>
-              <Button size="sm" variant="ghost" onClick={() => { resolveAllSent?.() }}>
+              <Button size="sm" variant="ghost" onClick={handleResolveAllSent}>
                 {t('annotations.resolveAll')}
               </Button>
             </div>
@@ -292,78 +275,178 @@ export function ReviewAnnotationsDock({
           {pendingExpanded && (
             <ul className={css.list} data-review-pending-list="">
               {sentItems.map(item => (
-                <li key={item.id} className={clsx(css.item, css.itemSent)} data-pending-annotation-id={item.id}>
-                  <div className={css.itemMain}>
-                    <div className={css.itemMeta}>
-                      <span className={css.targetTag}>{item.targetLabel}</span>
-                      {item.sentRound !== undefined && (
-                        <span className={css.roundTag}>
-                          {t('annotations.roundBadge', { round: item.sentRound })}
-                        </span>
-                      )}
-                      <button
-                        type="button"
-                        className={css.anchorButton}
-                        title={t('annotations.locate')}
-                        onClick={() => { focusAnnotation?.(item.id) }}
-                      >
-                        <span className={css.anchorTag} title={formatReviewAnchor(item.anchor, lang)}>
-                          {formatReviewAnchor(item.anchor, lang)}
-                        </span>
-                      </button>
-                    </div>
-                    {followUpId === item.id ? (
-                      <div className={css.editRow}>
-                        <input
-                          type="text"
-                          className={css.editInput}
-                          value={followUpText}
-                          aria-label={t('annotations.followUp')}
-                          onChange={(e) => { setFollowUpText(e.target.value) }}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter') {
-                              e.preventDefault()
-                              submitFollowUp(item.id)
-                            } else if (e.key === 'Escape') {
-                              setFollowUpId(null)
-                            }
-                          }}
-                        />
-                        <Button size="sm" variant="primary" onClick={() => { submitFollowUp(item.id) }}>
-                          {t('annotations.save')}
-                        </Button>
-                        <Button size="sm" variant="ghost" onClick={() => { setFollowUpId(null) }}>
-                          {t('templates.cancel')}
-                        </Button>
-                      </div>
-                    ) : (
-                      <p className={css.commentText}>{item.comment}</p>
-                    )}
-                  </div>
-                  {followUpId !== item.id && (
-                    <div className={css.itemControls}>
-                      <Button size="sm" variant="ghost" onClick={() => { resolveAnnotation?.(item.id) }}>
-                        {t('annotations.resolve')}
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        onClick={() => {
-                          setFollowUpId(item.id)
-                          setFollowUpText(item.comment)
-                        }}
-                      >
-                        {t('annotations.followUp')}
-                      </Button>
-                    </div>
-                  )}
-                </li>
+                <PendingAnnotationRow
+                  key={item.id}
+                  item={item}
+                  lang={lang}
+                  followingUp={followUpId === item.id}
+                  followUpText={followUpText}
+                  onFollowUpTextChange={setFollowUpText}
+                  onStartFollowUp={startFollowUp}
+                  onSubmitFollowUp={submitFollowUp}
+                  onCancelFollowUp={cancelFollowUp}
+                  onResolve={resolveAnnotation}
+                  onFocus={focusAnnotation}
+                  t={t}
+                />
               ))}
             </ul>
           )}
         </>
       )}
     </section>
+  )
+}
+
+function DraftAnnotationRow({
+  item, lang, editing, editingText, onEditingTextChange, onStartEdit, onSaveEdit, onCancelEdit, onRemove, onFocus, t,
+}: {
+  readonly item: ReviewAnnotationItem
+  readonly lang: string
+  readonly editing: boolean
+  readonly editingText: string
+  readonly onEditingTextChange: (value: string) => void
+  readonly onStartEdit: (id: string, comment: string) => void
+  readonly onSaveEdit: () => void
+  readonly onCancelEdit: () => void
+  readonly onRemove: (id: string) => void
+  readonly onFocus: ((id: string) => void) | undefined
+  readonly t: ReviewAnnotationsDockProps['t']
+}): ReactNode {
+  const handleEdit = useCallback(() => { onStartEdit(item.id, item.comment) }, [item.comment, item.id, onStartEdit])
+  const handleRemove = useCallback(() => { onRemove(item.id) }, [item.id, onRemove])
+  return (
+    <li className={css.item} data-annotation-id={item.id}>
+      <div className={css.itemMain}>
+        <div className={css.itemMeta}>
+          <span className={css.targetTag}>{item.targetLabel}</span>
+          <button
+            type="button"
+            className={css.anchorButton}
+            title={t('annotations.locate')}
+            onClick={() => { onFocus?.(item.id) }}
+          >
+            <span className={css.anchorTag} title={formatReviewAnchor(item.anchor, lang)}>
+              {formatReviewAnchor(item.anchor, lang)}
+            </span>
+          </button>
+        </div>
+        {editing ? (
+          <div className={css.editRow}>
+            <input
+              type="text"
+              className={css.editInput}
+              value={editingText}
+              aria-label={t('annotations.edit')}
+              onChange={(e) => { onEditingTextChange(e.target.value) }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault()
+                  onSaveEdit()
+                } else if (e.key === 'Escape') {
+                  onCancelEdit()
+                }
+              }}
+            />
+            <Button size="sm" variant="primary" onClick={onSaveEdit}>{t('annotations.save')}</Button>
+            <Button size="sm" variant="ghost" onClick={onCancelEdit}>{t('templates.cancel')}</Button>
+          </div>
+        ) : (
+          <p className={css.commentText}>{item.comment}</p>
+        )}
+      </div>
+      {!editing && (
+        <div className={css.itemControls}>
+          <Button size="sm" variant="ghost" onClick={handleEdit}>
+            {t('annotations.edit')}
+          </Button>
+          <Button size="sm" variant="ghost" onClick={handleRemove}>
+            {t('annotations.remove')}
+          </Button>
+        </div>
+      )}
+    </li>
+  )
+}
+
+function PendingAnnotationRow({
+  item, lang, followingUp, followUpText, onFollowUpTextChange, onStartFollowUp, onSubmitFollowUp, onCancelFollowUp, onResolve, onFocus, t,
+}: {
+  readonly item: ReviewAnnotationItem
+  readonly lang: string
+  readonly followingUp: boolean
+  readonly followUpText: string
+  readonly onFollowUpTextChange: (value: string) => void
+  readonly onStartFollowUp: (id: string, comment: string) => void
+  readonly onSubmitFollowUp: (id: string) => void
+  readonly onCancelFollowUp: () => void
+  readonly onResolve: ((id: string) => void) | undefined
+  readonly onFocus: ((id: string) => void) | undefined
+  readonly t: ReviewAnnotationsDockProps['t']
+}): ReactNode {
+  const handleSubmit = useCallback(() => { onSubmitFollowUp(item.id) }, [item.id, onSubmitFollowUp])
+  const handleResolve = useCallback(() => { onResolve?.(item.id) }, [item.id, onResolve])
+  const handleStartFollowUp = useCallback(() => { onStartFollowUp(item.id, item.comment) }, [item.comment, item.id, onStartFollowUp])
+  return (
+    <li className={clsx(css.item, css.itemSent)} data-pending-annotation-id={item.id}>
+      <div className={css.itemMain}>
+        <div className={css.itemMeta}>
+          <span className={css.targetTag}>{item.targetLabel}</span>
+          {item.sentRound !== undefined && (
+            <span className={css.roundTag}>
+              {t('annotations.roundBadge', { round: item.sentRound })}
+            </span>
+          )}
+          <button
+            type="button"
+            className={css.anchorButton}
+            title={t('annotations.locate')}
+            onClick={() => { onFocus?.(item.id) }}
+          >
+            <span className={css.anchorTag} title={formatReviewAnchor(item.anchor, lang)}>
+              {formatReviewAnchor(item.anchor, lang)}
+            </span>
+          </button>
+        </div>
+        {followingUp ? (
+          <div className={css.editRow}>
+            <input
+              type="text"
+              className={css.editInput}
+              value={followUpText}
+              aria-label={t('annotations.followUp')}
+              onChange={(e) => { onFollowUpTextChange(e.target.value) }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault()
+                  onSubmitFollowUp(item.id)
+                } else if (e.key === 'Escape') {
+                  onCancelFollowUp()
+                }
+              }}
+            />
+            <Button size="sm" variant="primary" onClick={handleSubmit}>
+              {t('annotations.save')}
+            </Button>
+            <Button size="sm" variant="ghost" onClick={onCancelFollowUp}>
+              {t('templates.cancel')}
+            </Button>
+          </div>
+        ) : (
+          <p className={css.commentText}>{item.comment}</p>
+        )}
+      </div>
+      {!followingUp && (
+        <div className={css.itemControls}>
+          <Button size="sm" variant="ghost" onClick={handleResolve}>
+            {t('annotations.resolve')}
+          </Button>
+          <Button size="sm" variant="ghost" onClick={handleStartFollowUp}>
+            {t('annotations.followUp')}
+          </Button>
+        </div>
+      )}
+    </li>
   )
 }
 
@@ -394,9 +477,9 @@ export function createReviewAnnotationsDockEntry(service: ReviewAnnotationsServi
       const loadCatalog = (): Promise<ModelCatalog | undefined> => {
         if (cachedCatalog !== undefined) return Promise.resolve(cachedCatalog)
         if (catalogPromise !== undefined) return catalogPromise
-        const remote = ctx.get('remote') as { readonly session?: { readonly modelCatalog?: () => Promise<{ readonly ok: boolean; readonly value?: ModelCatalog }> } } | undefined
-        if (remote?.session?.modelCatalog === undefined) return Promise.resolve(undefined)
-        catalogPromise = remote.session.modelCatalog().then((res) => {
+        const remote = ctx.get('remote') as { readonly models?: { readonly catalog?: () => Promise<{ readonly ok: boolean; readonly value?: ModelCatalog }> } } | undefined
+        if (remote?.models?.catalog === undefined) return Promise.resolve(undefined)
+        catalogPromise = remote.models.catalog().then((res) => {
           if (res.ok && res.value !== undefined) cachedCatalog = res.value
           return cachedCatalog
         }).catch(() => undefined)

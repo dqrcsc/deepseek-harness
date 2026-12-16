@@ -108,6 +108,14 @@ declare module '@deepseek-ai/cordis' {
      * @mode emit
      */
     'workspace/archive-followup-settled'(sessionId: SessionId): void
+    /**
+     * Announce the Sessions one Workspace archive action archived. The action's own notice reports
+     * only the count; listeners own any per-Session follow-up and report failures through
+     * `workspace/archive-followup-failed`.
+     * @param sessionIds - Sessions this action archived, in Workspace order; never empty.
+     * @mode emit
+     */
+    'workspace/sessions-archived'(sessionIds: readonly SessionId[]): void
   }
 }
 
@@ -391,8 +399,8 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
   ): void => {
     const workspace = workspaces.list.getSnapshot().items.find(row => row.workspaceId === workspaceId)
     if (workspace === undefined) return
-    if (action !== 'reference-packs'
-      && !ctx.remoteAccess.source('workspace', workspaceId, `workspace/${action}`).getSnapshot()) return
+    const accessAction = action === 'reference-packs' ? 'workspace/referencePacks' : `workspace/${action}`
+    if (!ctx.remoteAccess.source('workspace', workspaceId, accessAction).getSnapshot()) return
     workspaceActionRequest.set({ action, workspaceId, displayTitle, storedTitle: workspace.title, path: workspace.path })
   }
   ctx.slots.inject('contextMenu.icon', function* () {
@@ -411,12 +419,14 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
   }), 'workspace: rename menu action')
   ctx.effect(() => ctx.contextMenus.register({
     id: 'workspace.referencePacks', target: 'workspace', order: 200,
-    resolve: ({ workspaceId, displayTitle }) => [{
-      id: 'reference-packs',
-      label: ctx.locale.bind(NS)('refPacks.menu'),
-      icon: { key: 'workspace.copy' },
-      run: () => { requestWorkspaceAction(workspaceId, displayTitle, 'reference-packs') },
-    }],
+    resolve: ({ workspaceId, displayTitle }) => ctx.remoteAccess.source('workspace', workspaceId, 'workspace/referencePacks').getSnapshot()
+      ? [{
+        id: 'reference-packs',
+        label: ctx.locale.bind(NS)('refPacks.menu'),
+        icon: { key: 'workspace.copy' },
+        run: () => { requestWorkspaceAction(workspaceId, displayTitle, 'reference-packs') },
+      }]
+      : [],
   }), 'workspace: reference-packs menu action')
   ctx.effect(() => ctx.contextMenus.register({
     id: 'workspace.delete', target: 'workspace', order: 300,
@@ -424,6 +434,37 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
       ? [{ id: 'delete', label: ctx.locale.bind(NS)('delete.workspace'), icon: { key: 'workspace.delete' }, danger: true, separatorBefore: true,
         run: () => { requestWorkspaceAction(workspaceId, displayTitle, 'delete') } }] : [],
   }), 'workspace: delete menu action')
+  // Archives every unarchived Session of the Workspace regardless of the current
+  // list filter; a Host refusal for running work archives none of them.
+  const archiveAllSessions = (workspaceId: WorkspaceId): void => {
+    uiWorkspace.archiveAllSessions(workspaceId).then((archived) => {
+      notify({ kind: 'workspaceSessionsArchived', count: archived.length })
+      if (archived.length > 0) ctx.emit('workspace/sessions-archived', archived)
+    }).catch((reason: unknown) => {
+      // Client plugin bundles do not share error-class identity, so the check goes by name.
+      const failure = reason instanceof Error && reason.name === 'WorkspaceArchiveError'
+        ? (reason as WorkspaceArchiveError).rpcError
+        : undefined
+      if (failure?.code === 'workspace/sessions-active') {
+        notify({ kind: 'workspaceSessionsActive', count: failure.details.sessions.length })
+        return
+      }
+      console.warn('workspace sessions archive rejected:', reason)
+      notify({ kind: 'workspaceSessionsArchiveFailed' })
+    })
+  }
+  ctx.effect(() => ctx.contextMenus.register({
+    id: 'workspace.archiveAllSessions', target: 'workspace', order: 250,
+    resolve: ({ workspaceId }) => {
+      if (!ctx.remoteAccess.source('workspace', workspaceId, 'workspace/archiveAllSessions').getSnapshot()) return []
+      const snapshot = workspaces.list.getSnapshot()
+      const archived = new Set(snapshot.archivedSessionIds)
+      const members = snapshot.items.find(row => row.workspaceId === workspaceId)?.sessionIds ?? []
+      return [{ id: 'archiveAllSessions', label: ctx.locale.bind(NS)('menu.archiveAllSessions'),
+        icon: { key: 'workspace.archive' }, disabled: members.every(id => archived.has(id)),
+        run: () => { archiveAllSessions(workspaceId) } }]
+    },
+  }), 'workspace: archive sessions menu action')
   const browserInjected = (): WorkspaceBrowserInjected => ({
     settleWorkspaceAction: () => { workspaceActionRequest.set(null) },
     // Explicit group actions keep their target; unscoped New Session inherits

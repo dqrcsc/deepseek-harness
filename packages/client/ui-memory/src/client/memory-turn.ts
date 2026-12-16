@@ -11,7 +11,7 @@ import type {
   TurnLocation,
 } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { MemoryCitationItem } from '@deepseek-ai/dsh-memory/client'
-import { isAppendSurfaceEvent } from '@deepseek-ai/dsh-session/surface'
+import { isAppendSurfaceEvent } from '@deepseek-ai/dsh-session'
 
 /** Cited memories published against one Turn in `ConversationTurnDataMap`. */
 export interface MemoryTurnData {

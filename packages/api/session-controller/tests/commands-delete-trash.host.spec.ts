@@ -1,7 +1,9 @@
 import { Context } from '@deepseek-ai/cordis'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
+import { MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { brandString } from '@deepseek-ai/dsh-brand'
-import SessionStore, { SESSION_FORMAT_VERSION, type SessionHeader, type SessionId } from '@deepseek-ai/dsh-session'
+import { SESSION_FORMAT_VERSION, type SessionHeader, type SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
 import { SessionAlreadyOwnedError } from '@deepseek-ai/dsh-session-persistence'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import TypertRegistry from '@deepseek-ai/dsh-typert-registry'
@@ -9,7 +11,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { ApiSessionAgentController } from '../src/agent.ts'
 import { SessionCommandController } from '../src/commands.ts'
 import { underArchivedSession } from '../src/archived-session-gate.ts'
-import { installSessionReadTestServices } from './test-remote.ts'
+import { createServiceBackedSession, installSessionReadTestServices } from './test-remote.ts'
 
 function sid(id: string): SessionId {
   return brandString<SessionId>(id)
@@ -29,6 +31,7 @@ function makeHeader(id: string, extras: Partial<SessionHeader> = {}): SessionHea
 async function setupDeleteTest(headers: SessionHeader[], trashed: SessionId[], ownedIds = new Set<SessionId>()) {
   const ctx = new Context()
   await ctx.plugin(TypertRegistry)
+  await ctx.plugin(MemorySessionDataService)
   await ctx.plugin(SessionStore)
   await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(AgentRegistry)
@@ -151,12 +154,12 @@ describe('Session delete and emptyTrash commands', () => {
   it('gates trashed sessions and their subagent descendants in ArchivedSessionGate', async () => {
     const h = await setupDeleteTest([], [sid('trashed-root')])
     try {
-      const rootSession = h.ctx.sessions.create(sid('trashed-root'), { meta: { cwd: '/workspace' } })
-      const childSession = h.ctx.sessions.create(sid('trashed-child'), {
-        meta: { cwd: '/workspace', origin: 'subagent', parentSession: rootSession.id },
+      const rootSession = await createServiceBackedSession(h.ctx, sid('trashed-root'), { cwd: '/workspace' })
+      const childSession = await createServiceBackedSession(h.ctx, sid('trashed-child'), {
+        cwd: '/workspace', origin: 'subagent', parentSession: rootSession.id,
       })
-      const forkSession = h.ctx.sessions.create(sid('independent-fork'), {
-        meta: { cwd: '/workspace', parentSession: rootSession.id },
+      const forkSession = await createServiceBackedSession(h.ctx, sid('independent-fork'), {
+        cwd: '/workspace', parentSession: rootSession.id,
       })
       expect(underArchivedSession(h.ctx, { id: rootSession.id, session: rootSession } as never)).toBe(true)
       expect(underArchivedSession(h.ctx, { id: childSession.id, session: childSession } as never)).toBe(true)

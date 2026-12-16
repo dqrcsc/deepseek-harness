@@ -26,6 +26,7 @@ import {
   parseInputSuggestion,
 } from '../src/input-suggestion.ts'
 import type { HistoryController } from '../src/history/controller.ts'
+import { observationData } from './test-remote.ts'
 
 function sessionId(value: string): SessionId {
   return brandString<SessionId>(value)
@@ -209,6 +210,7 @@ describe('InputSuggestionController', () => {
       inheritedEventCount: SessionLogOffset(0),
       events,
       cursor: events.length > 0 ? SessionSeq(events.length - 1) : -1,
+      ...observationData(header),
       retain: () => observation,
       [Symbol.dispose]: () => {},
     }

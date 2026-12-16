@@ -1,6 +1,6 @@
 /** Complete image bytes rendered in a shared zoom viewport. */
 import type { ContextMenuTriggerProps } from '@deepseek-ai/dsh-client-ui-context-menu/client'
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type SyntheticEvent } from 'react'
 import { Button, DraggableImage } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { bindImagePan } from './pan.ts'
 import type { PropsLocale, PropsStore } from '@deepseek-ai/dsh-client-ui-slots/client'
@@ -160,6 +160,12 @@ function LoadedImage({
   const getSnapshotSource = useCallback(() => imageNodeRef.current, [])
   const [state, setState] = useState<'loading' | 'ready' | 'failed'>('loading')
   const [width, setWidth] = useState<number>()
+  const handleLoad = useCallback((event: SyntheticEvent<HTMLImageElement>): void => {
+    setWidth(event.currentTarget.naturalWidth)
+    setState('ready')
+  }, [])
+  const handleError = useCallback((): void => { setState('failed') }, [])
+  const toggleBoxMode = useCallback((): void => { setBoxMode(v => !v) }, [])
   return <div className={css.shell}>
     <div className={css.toolbar}>
       <Button
@@ -167,7 +173,7 @@ function LoadedImage({
         variant={boxMode ? 'primary' : 'ghost'}
         aria-pressed={boxMode}
         data-image-box-toggle=""
-        onClick={() => { setBoxMode(v => !v) }}
+        onClick={toggleBoxMode}
       >
         {t('boxAnnotate')}
       </Button>
@@ -199,8 +205,8 @@ function LoadedImage({
               name={name}
               original={file}
               referrerPolicy="no-referrer"
-              onLoad={(event) => { setWidth(event.currentTarget.naturalWidth); setState('ready') }}
-              onError={() => { setState('failed') }}
+              onLoad={handleLoad}
+              onError={handleError}
             />
             {state === 'ready' && (
               <RegionOverlay

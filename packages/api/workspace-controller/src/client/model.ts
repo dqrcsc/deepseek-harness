@@ -7,6 +7,8 @@ import type { RemoteFailure, RemoteResult, TypertClientRemote } from '@deepseek-
 import type {
   WorkspaceArchiveSessionRequest,
   WorkspaceArchiveValue,
+  WorkspaceArchiveAllSessionsRequest,
+  WorkspaceArchiveAllSessionsValue,
   WorkspaceBaseline,
   WorkspaceCreateRequest,
   WorkspaceCreateValue,
@@ -234,6 +236,27 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
   }
 
   /**
+   * Archive every unarchived Session of one Workspace and install the returned
+   * complete archive set. A reply superseded by a later archive request or a
+   * pushed set installs nothing.
+   * @param workspaceId - Workspace whose Sessions are archived.
+   * @returns generated Remote result.
+   */
+  async archiveAllSessions(
+    workspaceId: WorkspaceArchiveAllSessionsRequest['workspaceId'],
+  ): Promise<RemoteResult<WorkspaceArchiveAllSessionsValue>> {
+    const requestSeq = ++this.archiveRequestSeq
+    const result = await this.remote.archiveAllSessions({ workspaceId })
+    if (result.ok && requestSeq === this.archiveRequestSeq) {
+      this.installArchived(result.value.archivedSessionIds)
+      // The Host drops the archived Sessions' pins in the same durable write.
+      const archived = new Set(result.value.newlyArchivedSessionIds)
+      this.installPinned(this.pinnedSessionIds.filter(id => !archived.has(id)))
+    }
+    return result
+  }
+
+  /**
    * Pin one Session and install the returned complete pin set.
    * A reply superseded by a later pin request or a pushed set installs nothing.
    * @param sessionId - Session to pin.
@@ -431,7 +454,7 @@ export class ClientWorkspaceModel implements WorkspaceFollowSink {
     this.invalidate()
   }
 
-  private installTrashed(trashedSessionIds: WorkspaceTrashValue['trashedSessionIds']): void {
+  private installTrashed(trashedSessionIds: WorkspaceTrashValue['trashedSessionIds'] = []): void {
     if (trashedSessionIds.length === this.trashedSessionIds.length
       && trashedSessionIds.every((id, index) => id === this.trashedSessionIds[index])) return
     this.trashedSessionIds = [...trashedSessionIds]

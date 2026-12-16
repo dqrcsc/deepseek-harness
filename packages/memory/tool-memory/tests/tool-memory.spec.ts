@@ -2,7 +2,9 @@ import { Context } from '@deepseek-ai/cordis'
 import AgentRegistry, { type Agent } from '@deepseek-ai/dsh-agent'
 import { HarnessError, ToolCallId } from '@deepseek-ai/dsh-llm'
 import MemoryService from '@deepseek-ai/dsh-memory'
-import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
+import { createLiveSession, MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import Storage from '@deepseek-ai/dsh-storage'
 import * as storageDomainPlugin from '@deepseek-ai/dsh-storage-domain'
@@ -49,6 +51,7 @@ describe('dsh-tool-memory', () => {
     await ctx.plugin(storageSqlitePlugin, { path: ':memory:' })
     await ctx.plugin(storageDomainPlugin, { backend: 'sqlite' })
     await ctx.plugin(SessionStore)
+    await ctx.plugin(MemorySessionDataService)
     await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(AgentRegistry)
     await ctx.plugin(ToolRegistry)
@@ -78,7 +81,7 @@ describe('dsh-tool-memory', () => {
       await expect(saveTool.execute({ content: 'A', category: 'fact' }, makeExec())).rejects.toThrow(HarnessError)
 
       // Subagent write forbidden, subagent read allowed.
-      const subSess = ctx.sessions.create(SessionId('s-sub'), { meta: { origin: 'subagent', delegationDepth: 1 } })
+      const subSess = await createLiveSession(ctx, { id: SessionId('s-sub'), meta: { origin: 'subagent', delegationDepth: 1 } })
       const subAgent = { session: subSess } as Agent
       await expect(saveTool.execute({ content: 'A', category: 'fact' }, makeExec(subAgent))).rejects.toThrow(
         'Delegated subagent sessions cannot mutate',
@@ -88,13 +91,13 @@ describe('dsh-tool-memory', () => {
       )
       expect(await listTool.execute({}, makeExec(subAgent))).toBe('No stored memories matched the filter.')
 
-      const depthOnlySess = ctx.sessions.create(SessionId('s-depth'), { meta: { delegationDepth: 1 } })
+      const depthOnlySess = await createLiveSession(ctx, { id: SessionId('s-depth'), meta: { delegationDepth: 1 } })
       await expect(
         saveTool.execute({ content: 'A', category: 'fact' }, makeExec({ session: depthOnlySess } as Agent)),
       ).rejects.toThrow('Delegated subagent sessions cannot mutate')
 
       // Root session without workspace rejects scope="workspace", accepts global.
-      const noWsSess = ctx.sessions.create(SessionId('s-nows'))
+      const noWsSess = await createLiveSession(ctx, { id: SessionId('s-nows') })
       const noWsAgent = { session: noWsSess } as Agent
       const promptIncluded = (await ctx.systemPrompt.assemble({ scope: noWsAgent }))
         .sections.map(s => s.text).join('\n')
@@ -115,7 +118,7 @@ describe('dsh-tool-memory', () => {
       expect(listedWithPin).toContain('pinned')
 
       // Root session with workspace saves workspace memory and supersedes with explicit pinned=false override.
-      const wsSess = ctx.sessions.create(SessionId('s-ws'), { meta: { cwd: '/projects/demo' } })
+      const wsSess = await createLiveSession(ctx, { id: SessionId('s-ws'), meta: { cwd: '/projects/demo' } })
       const wsAgent = { session: wsSess } as Agent
       const savedWsText = await saveTool.execute(
         { content: 'Use pnpm offline in demo.', category: 'workflow', scope: 'workspace' },
@@ -179,6 +182,7 @@ describe('dsh-tool-memory', () => {
     await ctx.plugin(storageSqlitePlugin, { path: ':memory:' })
     await ctx.plugin(storageDomainPlugin, { backend: 'sqlite' })
     await ctx.plugin(SessionStore)
+    await ctx.plugin(MemorySessionDataService)
     await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(AgentRegistry)
     await ctx.plugin(ToolRegistry)
@@ -188,7 +192,7 @@ describe('dsh-tool-memory', () => {
     await ctx.plugin(toolMemoryPlugin)
     try {
       const listTool = getTool(ctx, 'memory_list')
-      const sess = ctx.sessions.create(SessionId('s-plain'))
+      const sess = await createLiveSession(ctx, { id: SessionId('s-plain') })
       expect(await listTool.execute({}, makeExec({ session: sess } as Agent))).toBe(
         'No stored memories matched the filter.',
       )

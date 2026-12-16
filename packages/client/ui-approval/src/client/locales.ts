@@ -11,6 +11,8 @@ export const zh = {
   allowAlways: '始终允许',
   rememberSession: '本会话允许 {pattern}',
   rememberWorkspace: '本工作区记住 {pattern}',
+  rememberChoice: '记住我的选择',
+  rememberChoiceForApp: '记住对此应用的选择',
 } satisfies Record<string, string>
 
 /** Approval dictionary key union. */
@@ -27,6 +29,8 @@ export const en = {
   allowAlways: 'Always allow',
   rememberSession: 'Allow {pattern} this session',
   rememberWorkspace: 'Remember {pattern} in workspace',
+  rememberChoice: 'Remember my choice',
+  rememberChoiceForApp: 'Remember my choice for this app',
 } satisfies Record<ApprovalKey, string>
 
 /** Japanese copy, checked against the English keys. */
@@ -40,6 +44,8 @@ export const ja = {
   'allowAlways': '常に許可',
   'rememberSession': 'このセッションで {pattern} を許可',
   'rememberWorkspace': 'ワークスペースで {pattern} を記憶',
+  'rememberChoice': '選択を記憶する',
+  'rememberChoiceForApp': 'このアプリの選択を記憶する',
 } satisfies Record<keyof typeof en, string>
 
 /** Spanish dictionary, checked against the English keys. */
@@ -53,6 +59,8 @@ export const es = {
   allowAlways: 'Permitir siempre',
   rememberSession: 'Permitir {pattern} en esta sesión',
   rememberWorkspace: 'Recordar {pattern} en el espacio',
+  rememberChoice: 'Recordar mi elección',
+  rememberChoiceForApp: 'Recordar mi elección para esta aplicación',
 } satisfies Record<keyof typeof en, string>
 
 /** French dictionary, checked against the English keys. */
@@ -66,6 +74,8 @@ export const fr = {
   allowAlways: 'Toujours autoriser',
   rememberSession: 'Autoriser {pattern} pour cette session',
   rememberWorkspace: "Mémoriser {pattern} dans l'espace",
+  rememberChoice: 'Mémoriser mon choix',
+  rememberChoiceForApp: 'Mémoriser mon choix pour cette application',
 } satisfies Record<keyof typeof en, string>
 
 /** German dictionary, checked against the English keys. */
@@ -79,6 +89,8 @@ export const de = {
   allowAlways: 'Immer zulassen',
   rememberSession: '{pattern} für diese Sitzung zulassen',
   rememberWorkspace: '{pattern} im Arbeitsbereich merken',
+  rememberChoice: 'Meine Auswahl merken',
+  rememberChoiceForApp: 'Meine Auswahl für diese App merken',
 } satisfies Record<keyof typeof en, string>
 
 /** Russian dictionary, checked against the English keys. */
@@ -92,6 +104,8 @@ export const ru = {
   allowAlways: 'Всегда разрешать',
   rememberSession: 'Разрешить {pattern} в этой сессии',
   rememberWorkspace: 'Запомнить {pattern} для рабочей области',
+  rememberChoice: 'Запомнить мой выбор',
+  rememberChoiceForApp: 'Запомнить мой выбор для этого приложения',
 } satisfies Record<keyof typeof en, string>
 
 /** Portuguese dictionary, checked against the English keys. */
@@ -105,4 +119,6 @@ export const pt = {
   allowAlways: 'Sempre permitir',
   rememberSession: 'Permitir {pattern} nesta sessão',
   rememberWorkspace: 'Lembrar {pattern} no workspace',
+  rememberChoice: 'Lembrar minha escolha',
+  rememberChoiceForApp: 'Lembrar minha escolha para este aplicativo',
 } satisfies Record<keyof typeof en, string>

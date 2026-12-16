@@ -91,7 +91,6 @@ async function renderChat(events: readonly SessionEventLikeEntry[]) {
   runtime.ctx.provide('resources', { register: vi.fn(() => () => {}) } as never)
   runtime.remote.provideNamespaces({
     session: {
-      openWorkspacePath: vi.fn(),
       searchEvents: vi.fn(async () => ({ ok: true, value: { items: [], hasMore: false } })),
     },
   })

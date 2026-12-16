@@ -11,7 +11,7 @@ import { newEnglishPage, saveFailureShot } from './support.ts'
 
 const TURNS = 64
 const SEED_ID = 'search-jump-and-find-web-e2e'
-const FIXTURE = createChatScrollFixture({
+const FIXTURE = await createChatScrollFixture({
   markerPrefix: 'SEARCHJUMP',
   title: 'Search jump and in-session find',
   turns: TURNS,

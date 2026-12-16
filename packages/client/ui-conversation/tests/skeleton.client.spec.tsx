@@ -154,6 +154,8 @@ function mount(
     entryActions?: boolean
     /** Isolate header capability checks from the composer's required layout observers. */
     headerOnly?: boolean
+    /** Render the content as an embedded occurrence instead of the main one. */
+    embedded?: boolean
   } = {},
 ) {
   const sessionId = 'sessionId' in options ? options.sessionId : SID
@@ -222,6 +224,7 @@ function mount(
       frameOwners.push(owner as HeroFrameOwnerProps)
       return <div data-testid="hero-frame">{opts?.children}</div>
     }
+    if (key === 'conversation.hero.headline') return <span data-testid="hero-headline">{opts?.children}</span>
     if (key === 'conversation.session.header.views.actions') {
       actionsOwner = owner as ConversationViewActionsOwnerProps
       return <button type="button" role="menuitem" onClick={actionsOwner.onDismiss}>Header view action</button>
@@ -398,7 +401,9 @@ function mount(
     )) as ConversationContentProps['useFactorySlot']
     return (
       <FactoryViewsTestContext.Provider value={common}>
-        <ConversationContent {...({ ...common, ...runtimeProps, ...input, useFactorySlot })} />
+        <ConversationContent
+          {...({ ...common, ...runtimeProps, ...input, ...options.embedded === true && { variant: 'embedded' as const }, useFactorySlot })}
+        />
       </FactoryViewsTestContext.Provider>
     )
   }) as ConversationSlotProps['renderFactorySlot']
@@ -446,7 +451,7 @@ describe('Hero chrome', () => {
       )
       const view = render(<HeroShell t={makeTranslate(en, commonEn)} renderSlot={renderSlot as never} />)
       expect(view.getByText('Into the Unknown')).toBeTruthy()
-      expect(view.getByText('Preview')).toBeTruthy()
+      expect(view.queryByText('Preview')).toBeNull()
       expect(renderSlot).toHaveBeenCalledTimes(2)
       expect(renderSlot.mock.calls[0]?.[0]).toBe('conversation.hero.brand.mark')
       expect(renderSlot.mock.calls[1]?.[0]).toBe('conversation.hero.brand.headline')
@@ -474,6 +479,23 @@ describe('Hero chrome', () => {
     expect(view.getByText('Review demo #42')).toBeTruthy()
     expect(view.queryByText('Into the Unknown')).toBeNull()
     expect(view.queryByText('Preview')).toBeNull()
+  })
+
+  it('renders what a headline layer returns in place of the default headline without a preview badge', () => {
+    const renderSlot = (key: string) => key === 'conversation.hero.headline' ? <span>Good morning</span> : null
+    const view = render(<HeroShell t={makeTranslate(en, commonEn)} renderSlot={renderSlot as never} standalone />)
+    expect(view.queryByText('Into the Unknown')).toBeNull()
+    expect(view.getByText('Good morning')).toBeTruthy()
+    expect(view.queryByText('Preview')).toBeNull()
+  })
+
+  it('keeps an owner headline out of the headline slot', () => {
+    const renderSlot = vi.fn<(key: string) => ReactNode>(() => null)
+    const view = render(
+      <HeroShell t={makeTranslate(en, commonEn)} renderSlot={renderSlot as never} headline="Review demo #42" standalone />,
+    )
+    expect(view.getByText('Review demo #42')).toBeTruthy()
+    expect(renderSlot.mock.calls.map(([key]) => key)).not.toContain('conversation.hero.headline')
   })
 })
 
@@ -741,6 +763,20 @@ describe('ConversationRoot resident composer', () => {
     expect(scroll?.parentElement).toBe(b.view.getByTestId('hero-frame'))
   })
 
+  it('passes the main home headline text to headline layers without a preview badge', () => {
+    const b = mount(sessionSnapshotOf({ blank: true }))
+    const headline = b.view.getByTestId('hero-headline')
+    expect(headline.textContent).toBe('探索未至之境')
+    expect(b.view.queryByText('预览版')).toBeNull()
+  })
+
+  it('keeps an embedded home headline out of the headline slot', () => {
+    const b = mount(sessionSnapshotOf({ blank: true }), undefined, undefined, { embedded: true })
+    expect(b.view.getByText('探索未至之境')).toBeTruthy()
+    expect(b.view.queryByTestId('hero-headline')).toBeNull()
+    expect(b.slotCalls).not.toContain('conversation.hero.headline')
+  })
+
   it('keeps the Chat fallback selected by id when a view is inserted before it', () => {
     const viewTabs: ViewTab[] = [
       { id: 'chat', label: 'Chat' },
@@ -982,6 +1018,12 @@ describe('ConversationRoot resident composer', () => {
     expect(b.view.queryByRole('button', { name: 'Retry' })).toBeNull()
   })
 
+  it('marks the body with its occurrence variant for stylesheets scoped to the main Conversation', () => {
+    const b = mount(sessionSnapshotOf())
+    const content = b.view.container.querySelector('[data-conversation-content]') as HTMLElement
+    expect(content.getAttribute('data-conversation-variant')).toBe('main')
+  })
+
   it('publishes the column width as a px variable on the body for the shared width axis', () => {
     const b = mount(sessionSnapshotOf())
     const content = b.view.container.querySelector('[data-conversation-content]') as HTMLElement
@@ -1097,12 +1139,25 @@ describe('ConversationRoot resident composer', () => {
     expect(scrollport.style.getPropertyValue('--dsh-conversation-viewport-height')).toBe('480px')
     expect(body.style.getPropertyValue('--dsh-conversation-viewport-width')).toBe('1153px')
     expect(scrollport.style.getPropertyValue('--dsh-conversation-viewport-width')).toBe('')
-    // A report at the same width, as when only the composer grows, leaves the body's property alone.
+    // A report of the same boxes, which the observer delivers whenever either is laid out again, publishes nothing:
+    // a repeated registered length would restyle every inheritor of it.
+    const publish = vi.spyOn(scrollport.style, 'setProperty')
     const write = vi.spyOn(body.style, 'setProperty')
     fireResize(seat)
+    expect(publish).not.toHaveBeenCalled()
     expect(write).not.toHaveBeenCalled()
+    // Each measurement is republished on its own change only; a report at the same width, as when only the
+    // composer grows, leaves the body's property alone.
+    Object.defineProperty(seat, 'offsetHeight', { value: 180, configurable: true })
+    fireResize(seat)
+    expect(publish.mock.calls).toEqual([['--dsh-composer-height', '180px']])
+    expect(write).not.toHaveBeenCalled()
+    Object.defineProperty(scrollport, 'clientHeight', { value: 452, configurable: true })
     Object.defineProperty(scrollport, 'clientWidth', { value: 993, configurable: true })
     fireResize(seat)
+    expect(publish.mock.calls).toEqual([
+      ['--dsh-composer-height', '180px'], ['--dsh-conversation-viewport-height', '452px'],
+    ])
     expect(write.mock.calls).toEqual([['--dsh-conversation-viewport-width', '993px']])
   })
 

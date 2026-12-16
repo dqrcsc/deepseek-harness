@@ -227,7 +227,7 @@ export interface ApprovalCardInput {
   subject?: { name: string; icon?: string }
   /** Optional tool-owned detail rendered through the existing child slot. */
   callId?: ToolCallId
-  /** Caller-specific scope label; ordinary approvals use Allow once. */
+  /** Caller-specific scope label; ordinary approvals use Allow once and rememberable approvals use Allow. */
   allowLabel?: string
   /** Whether the caller still accepts an answer. */
   canAnswer: () => boolean
@@ -239,4 +239,11 @@ export interface ApprovalCardInput {
   onAlways?: () => Promise<void>
   /** Optional safe prefix-remember choices rendered beside Allow once. */
   extraActions?: readonly ApprovalRememberAction[]
+  /** Persistent choices paired with the remember checkbox; absent when the caller cannot save decisions. */
+  remember?: {
+    /** Grant persistently when the remember checkbox is checked. */
+    onAllow: () => Promise<void>
+    /** Refuse persistently when the remember checkbox is checked. */
+    onReject: () => Promise<void>
+  }
 }

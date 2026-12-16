@@ -108,7 +108,6 @@ async function bench() {
   } as never)
   runtime.remote.provideNamespaces({
     session: {
-      openWorkspacePath: async () => ({ ok: true, value: { opened: true } }),
       searchEvents: async () => ({ ok: true, value: { items: [], hasMore: false } }),
     },
   })

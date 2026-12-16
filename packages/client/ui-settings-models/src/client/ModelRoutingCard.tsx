@@ -3,7 +3,7 @@
  * cooldown management, and 7d/30d cross-session model usage summary.
  */
 import { useCallback, useEffect, useState } from 'react'
-import type { ModelProviderGroup } from '@deepseek-ai/dsh-api-remotes/client'
+import type { ModelProviderGroup } from '@deepseek-ai/dsh-api-settings-controller/types'
 import type { InjectFace, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { en } from './locales.ts'
 import css from './ModelRoutingCard.module.css'

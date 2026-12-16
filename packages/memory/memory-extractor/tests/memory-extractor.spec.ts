@@ -9,7 +9,9 @@ import LlmRuntime, {
   type StreamChunk,
 } from '@deepseek-ai/dsh-llm'
 import MemoryService from '@deepseek-ai/dsh-memory'
-import SessionStore, { SessionId, type Session } from '@deepseek-ai/dsh-session'
+import { createLiveSession, MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { SessionId, type Session } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
 import Storage from '@deepseek-ai/dsh-storage'
 import * as storageDomainPlugin from '@deepseek-ai/dsh-storage-domain'
 import * as storageSqlitePlugin from '@deepseek-ai/dsh-storage-sqlite'
@@ -103,6 +105,7 @@ describe('dsh-memory-extractor plugin', () => {
     const badCtx1 = new Context()
     await badCtx1.plugin(LlmRuntime)
     await badCtx1.plugin(SessionStore)
+    await badCtx1.plugin(MemorySessionDataService)
     expect(() => {
       extractorPlugin.apply(badCtx1, { provider: 'only-provider' })
     }).toThrow('provider and model must be supplied together')
@@ -121,8 +124,9 @@ describe('dsh-memory-extractor plugin', () => {
     const noMemCtx = new Context()
     await noMemCtx.plugin(LlmRuntime)
     await noMemCtx.plugin(SessionStore)
+    await noMemCtx.plugin(MemorySessionDataService)
     extractorPlugin.apply(noMemCtx)
-    const sNoMem = noMemCtx.sessions.create(SessionId('s-nomem'))
+    const sNoMem = await createLiveSession(noMemCtx, { id: SessionId('s-nomem') })
     sNoMem.append('turn/start', { turn: 1 })
     sNoMem.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
     await noMemCtx.fiber.dispose()
@@ -135,6 +139,7 @@ describe('dsh-memory-extractor plugin', () => {
     await ctx.plugin(storageDomainPlugin, { backend: 'sqlite' })
     await ctx.plugin(LlmRuntime)
     await ctx.plugin(SessionStore)
+    await ctx.plugin(MemorySessionDataService)
     await ctx.plugin(MemoryService, { maxEntries: 3 })
 
     const adapter = new ScriptedAdapter(
@@ -163,15 +168,15 @@ describe('dsh-memory-extractor plugin', () => {
       })
 
       // Subagent sessions are ignored.
-      const subSess = ctx.sessions.create(SessionId('s-sub'), { meta: { origin: 'subagent', delegationDepth: 1 } })
+      const subSess = await createLiveSession(ctx, { id: SessionId('s-sub'), meta: { origin: 'subagent', delegationDepth: 1 } })
       subSess.append('turn/start', { turn: 1 })
       subSess.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
 
-      const depthSess = ctx.sessions.create(SessionId('s-depth'), { meta: { delegationDepth: 1 } })
+      const depthSess = await createLiveSession(ctx, { id: SessionId('s-depth'), meta: { delegationDepth: 1 } })
       depthSess.append('turn/start', { turn: 1 })
 
       // Unopened turn/end and short prompts are ignored.
-      const sess = ctx.sessions.create(SessionId('s-main'), { meta: { cwd: '/ws/proj' } })
+      const sess = await createLiveSession(ctx, { id: SessionId('s-main'), meta: { cwd: '/ws/proj' } })
       sess.append('turn/end', { turn: 0, reason: { kind: 'completed' } })
 
       sess.append('turn/start', { turn: 1 })
@@ -290,6 +295,7 @@ describe('dsh-memory-extractor plugin', () => {
     await ctx.plugin(storageDomainPlugin, { backend: 'sqlite' })
     await ctx.plugin(LlmRuntime)
     await ctx.plugin(SessionStore)
+    await ctx.plugin(MemorySessionDataService)
     await ctx.plugin(MemoryService)
 
     const adapter = new ScriptedAdapter(() => chunksFromText('', 'max-tokens'))
@@ -311,7 +317,7 @@ describe('dsh-memory-extractor plugin', () => {
     }
 
     try {
-      const s1 = ctx.sessions.create(SessionId('s-pinned'))
+      const s1 = await createLiveSession(ctx, { id: SessionId('s-pinned') })
 
       // 1) max-tokens finish is ignored.
       emitTurn(s1, 1, 'First turn with max-tokens')
@@ -396,7 +402,7 @@ describe('dsh-memory-extractor plugin', () => {
       await wait(18)
       emitTurn(s1, 101, 'Slow turn two superseding one')
       await wait(18)
-      const s2 = ctx.sessions.create(SessionId('s-timer-stop'))
+      const s2 = await createLiveSession(ctx, { id: SessionId('s-timer-stop') })
       emitTurn(s2, 1, 'Pending timer turn on stop')
     } finally {
       await ctx.fiber.dispose()

@@ -3,8 +3,10 @@ import AgentRegistry from '@deepseek-ai/dsh-agent'
 import type { Agent, PreStepDecision } from '@deepseek-ai/dsh-agent'
 import { createUserMessage, type UserMessage } from '@deepseek-ai/dsh-llm'
 import MemoryService from '@deepseek-ai/dsh-memory'
-import SessionRegistry, { SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
+import { createLiveSession, MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
 import type { Session } from '@deepseek-ai/dsh-session'
+import SessionRegistry from '@deepseek-ai/dsh-session-store'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import Storage from '@deepseek-ai/dsh-storage'
 import * as storageDomainPlugin from '@deepseek-ai/dsh-storage-domain'
@@ -18,6 +20,7 @@ async function createContextHarness(options: { withMemory?: boolean } = {}) {
   await ctx.plugin(storageSqlitePlugin, { path: ':memory:' })
   await ctx.plugin(storageDomainPlugin, { backend: 'sqlite' })
   await ctx.plugin(SessionRegistry)
+  await ctx.plugin(MemorySessionDataService)
   await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(AgentRegistry)
   if (options.withMemory !== false) await ctx.plugin(MemoryService)
@@ -58,7 +61,8 @@ describe('dsh-memory-context', () => {
   it('injects on turn 1, skips unchanged digests on turn 2, re-injects after memory edit or compaction replace, and skips ineligible steps', async () => {
     const ctx = await createContextHarness({ withMemory: true })
     try {
-      const session = ctx.sessions.create(SessionId('sess-ctx-1'), {
+      const session = await createLiveSession(ctx, {
+        id: SessionId('sess-ctx-1'),
         meta: { cwd: '/workspace/demo' },
       })
       const agent = makeAgentStub(session)
@@ -123,7 +127,8 @@ describe('dsh-memory-context', () => {
       })
       expect(emptyMessages.kind === 'enter' && emptyMessages.messages).toHaveLength(0)
 
-      const subagentSession = ctx.sessions.create(SessionId('sess-sub'), {
+      const subagentSession = await createLiveSession(ctx, {
+        id: SessionId('sess-sub'),
         meta: { origin: 'subagent', delegationDepth: 1 },
       })
       const subDecision = await runPreStep(ctx, {
@@ -134,7 +139,8 @@ describe('dsh-memory-context', () => {
       })
       expect(subDecision.kind === 'enter' && subDecision.messages).toHaveLength(1)
 
-      const depthOnlySession = ctx.sessions.create(SessionId('sess-depth'), {
+      const depthOnlySession = await createLiveSession(ctx, {
+        id: SessionId('sess-depth'),
         meta: { delegationDepth: 1 },
       })
       const depthDecision = await runPreStep(ctx, {
@@ -235,7 +241,7 @@ describe('dsh-memory-context', () => {
   it('operates without workspace or without memory service and respects mid-select cancellation', async () => {
     const noMemCtx = await createContextHarness({ withMemory: false })
     try {
-      const session = noMemCtx.sessions.create(SessionId('sess-nomem'))
+      const session = await createLiveSession(noMemCtx, { id: SessionId('sess-nomem') })
       const promptMsg = createUserMessage({
         content: [{ type: 'text', text: 'Hello' }],
         source: { kind: 'user' },
@@ -258,7 +264,7 @@ describe('dsh-memory-context', () => {
         category: 'profile',
         scope: { kind: 'global' },
       })
-      const session = noWdCtx.sessions.create(SessionId('sess-nowd'))
+      const session = await createLiveSession(noWdCtx, { id: SessionId('sess-nowd') })
       const promptMsg = createUserMessage({
         content: [{ type: 'text', text: 'Hi' }],
         source: { kind: 'user' },
@@ -279,7 +285,7 @@ describe('dsh-memory-context', () => {
         abortController.abort()
         return result
       }
-      const abortedSession = noWdCtx.sessions.create(SessionId('sess-abort'))
+      const abortedSession = await createLiveSession(noWdCtx, { id: SessionId('sess-abort') })
       const abortedRes = await runPreStep(noWdCtx, {
         agent: makeAgentStub(abortedSession),
         turn: 1,

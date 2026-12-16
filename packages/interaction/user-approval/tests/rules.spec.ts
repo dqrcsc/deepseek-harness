@@ -4,9 +4,11 @@ import { join } from 'node:path'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
+import { createLiveSession, MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { createUserMessage, type ToolCallId } from '@deepseek-ai/dsh-llm'
-import SessionStore from '@deepseek-ai/dsh-session'
+import type { SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import ApprovalService, { type ApprovalOutcome, setApprovalPolicy } from '@deepseek-ai/dsh-user-approval'
 import ApprovalRulesService, {
@@ -21,6 +23,7 @@ import ApprovalRulesService, {
 async function mountWithRules(storageDir?: string): Promise<Context> {
   const ctx = new Context()
   onTestFinished(() => ctx.fiber.dispose())
+  await ctx.plugin(MemorySessionDataService)
   await ctx.plugin(SessionStore)
   await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(ApprovalService)
@@ -28,11 +31,12 @@ async function mountWithRules(storageDir?: string): Promise<Context> {
   return ctx
 }
 
-function createTurnAgent(ctx: Context, cwd?: string): {
+async function createTurnAgent(ctx: Context, sessionName: string, cwd?: string): Promise<{
   readonly agent: Agent
   readonly audit: { readonly type: string; readonly outcome?: unknown }[]
-} {
-  const session = cwd === undefined ? ctx.sessions.create() : ctx.sessions.create(undefined, { meta: { cwd } })
+}> {
+  const id = brandString<SessionId>(sessionName)
+  const session = await createLiveSession(ctx, cwd === undefined ? { id } : { id, meta: { cwd } })
   session.append('turn/start', { turn: 1 })
   session.append('user/message', createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'run' }] }), { surfaceOp: 'append' })
   const audit: { readonly type: string; readonly outcome?: unknown }[] = []
@@ -146,7 +150,7 @@ describe('command-prefix safety validator (WP2)', () => {
 describe('ApprovalRulesService waterfall and persistence (WP2)', () => {
   it('auto-approves matching session rules while preserving asked/decided audit events and sandbox ceiling', async () => {
     const ctx = await mountWithRules()
-    const { agent, audit } = createTurnAgent(ctx)
+    const { agent, audit } = await createTurnAgent(ctx, 'rules-auto-approve')
     const fallbackAnswerer = vi.fn<() => Promise<ApprovalOutcome>>(() => Promise.resolve('rejected'))
     ctx.on('approval/request', () => fallbackAnswerer())
 
@@ -193,7 +197,7 @@ describe('ApprovalRulesService waterfall and persistence (WP2)', () => {
 
   it('strictly obeys session "never" policy even when a matching rule exists', async () => {
     const ctx = await mountWithRules()
-    const { agent } = createTurnAgent(ctx)
+    const { agent } = await createTurnAgent(ctx, 'rules-never-policy')
     setApprovalPolicy(agent.session, 'never')
 
     await ctx.approvalRules.addRule({
@@ -251,8 +255,8 @@ describe('ApprovalRulesService waterfall and persistence (WP2)', () => {
 
     // Fresh instance reloads persisted rule from disk.
     const ctx = await mountWithRules(dir)
-    const { agent: agentA } = createTurnAgent(ctx, wsA)
-    const { agent: agentB } = createTurnAgent(ctx, wsB)
+    const { agent: agentA } = await createTurnAgent(ctx, 'rules-ws-a', wsA)
+    const { agent: agentB } = await createTurnAgent(ctx, 'rules-ws-b', wsB)
 
     const callA = appendBashCall(agentA, 'call-a', { command: 'libreoffice --headless --convert-to pdf a.pptx', sandbox_permissions: 'workspace-write' })
     const callB = appendBashCall(agentB, 'call-b', { command: 'libreoffice --headless --convert-to pdf b.pptx', sandbox_permissions: 'workspace-write' })

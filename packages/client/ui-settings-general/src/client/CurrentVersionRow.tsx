@@ -1,5 +1,5 @@
 /** Installed release version in General Settings, with hidden 5-click unlock in Desktop. */
-import { useState } from 'react'
+import { useCallback, useState, type MouseEvent } from 'react'
 import { Button, Modal } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { DesktopChannelSource } from './desktop-channel-source.ts'
@@ -29,6 +29,17 @@ export function CurrentVersionRow({ t, useChannel, unlock, openChangelog }: Curr
   const snapshot = useChannel(value => value)
   const [clicks, setClicks] = useState(0)
   const [confirming, setConfirming] = useState(false)
+  const dismiss = useCallback((): void => { setConfirming(false) }, [])
+  const confirmUnlock = useCallback((): void => {
+    setConfirming(false)
+    /* v8 ignore next -- the confirmation renders only behind a channel state that carries the injected unlock */
+    if (unlock === undefined) return
+    void unlock()
+  }, [unlock])
+  const handleOpenChangelog = useCallback((event: MouseEvent): void => {
+    event.stopPropagation()
+    openChangelog?.()
+  }, [openChangelog])
   const version = process.env.DSH_CLIENT_VERSION
   if (version === undefined) return null
   const state = snapshot.state
@@ -39,7 +50,6 @@ export function CurrentVersionRow({ t, useChannel, unlock, openChangelog }: Curr
     && state.error === undefined
     && snapshot.pending === undefined
     && !snapshot.failed
-  const dismiss = (): void => { setConfirming(false) }
   return (
     <>
       <div
@@ -60,10 +70,7 @@ export function CurrentVersionRow({ t, useChannel, unlock, openChangelog }: Curr
             variant="outline"
             size="sm"
             data-reins-version-changelog=""
-            onClick={(event) => {
-              event.stopPropagation()
-              openChangelog()
-            }}
+            onClick={handleOpenChangelog}
           >
             {t('reins.changelog.button')}
           </Button>
@@ -85,10 +92,7 @@ export function CurrentVersionRow({ t, useChannel, unlock, openChangelog }: Curr
               </Button>
               <Button
                 variant="primary"
-                onClick={() => {
-                  setConfirming(false)
-                  void unlock()
-                }}
+                onClick={confirmUnlock}
               >
                 {t('desktop.channel.unlock.confirm')}
               </Button>

@@ -1,13 +1,13 @@
 /** Shared approval presentation; each caller retains its decision policy and answer channel. */
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
-import { Button, StateDot } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { Button, Checkbox, StateDot } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { FactoryComponentPropsOf } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type {} from './contract/slots.ts'
 import css from './ApprovalPanel.module.css'
 import { ApprovalWarning } from './ApprovalWarning.tsx'
 
 /**
- * Render one decision with caller-owned actions and an optional persistent choice.
+ * Render one decision with caller-owned actions and an optional remember toggle.
  * @param props Request identity, copy, actions and correlated detail.
  * @returns The shared approval card, reset for each request.
  */
@@ -16,10 +16,14 @@ export function ApprovalCard(props: FactoryComponentPropsOf<'conversation.approv
 }
 
 function ApprovalFlow(props: FactoryComponentPropsOf<'conversation.approval.card'>) {
-  const { requestKey, title, description, subject, warning, allowLabel, canAnswer, onAllow, onReject, onAlways, extraActions, t } = props
+  const {
+    requestKey, title, description, subject, warning, allowLabel, canAnswer,
+    onAllow, onReject, onAlways, extraActions, remember, t,
+  } = props
   const detail = props.callId === undefined ? null : props.renderSlot('conversation.approval.detail', { callId: props.callId })
   const Portal = props.useDocumentPortal()
   const [answered, setAnswered] = useState(false)
+  const [remembered, setRemembered] = useState(false)
   const waiting = useRef(false)
   const active = useRef(true)
   const composing = useRef(false)
@@ -28,7 +32,9 @@ function ApprovalFlow(props: FactoryComponentPropsOf<'conversation.approval.card
     active.current = true
     return () => { active.current = false }
   }, [])
-  const answer = (send: () => Promise<void>): void => {
+  const currentAllow = remembered && remember !== undefined ? remember.onAllow : onAllow
+  const currentReject = remembered && remember !== undefined ? remember.onReject : onReject
+  const answer = useCallback((send: () => Promise<void>): void => {
     if (waiting.current || !canAnswer()) return
     waiting.current = true
     setAnswered(true)
@@ -37,7 +43,7 @@ function ApprovalFlow(props: FactoryComponentPropsOf<'conversation.approval.card
       waiting.current = false
       setAnswered(false)
     })
-  }
+  }, [canAnswer])
   const keydown = (event: KeyboardEvent<HTMLDivElement>): void => {
     const element = event.target as Element
     if (event.defaultPrevented || !event.currentTarget.contains(document.activeElement)
@@ -49,15 +55,20 @@ function ApprovalFlow(props: FactoryComponentPropsOf<'conversation.approval.card
     event.stopPropagation()
     // oxlint-disable-next-line typescript/no-deprecated -- IME 229 covers engines without isComposing.
     if (event.repeat || composing.current || compositionEnded.current || event.nativeEvent.isComposing || event.keyCode === 229) return
-    answer(event.key === 'Enter' ? onAllow : onReject)
+    answer(event.key === 'Enter' ? currentAllow : currentReject)
   }
+  const answerReject = useCallback(() => { answer(currentReject) }, [answer, currentReject])
+  const answerAllow = useCallback(() => { answer(currentAllow) }, [answer, currentAllow])
+  const answerAlways = useCallback(() => {
+    if (onAlways !== undefined) answer(onAlways)
+  }, [answer, onAlways])
   return (
     <div className={css.root} data-approval-key={requestKey} aria-busy={answered}
       onKeyDown={keydown}
       onKeyUpCapture={() => { compositionEnded.current = false }}
       onCompositionStartCapture={() => { composing.current = true }}
       onCompositionEndCapture={() => { composing.current = false; compositionEnded.current = true }}>
-      <div className={subject === undefined ? css.card : `${css.card} ${css.withSubject}`}>
+      <div className={[css.card, subject !== undefined && css.withSubject, remember !== undefined && css.withRemember].filter(Boolean).join(' ')}>
         <div className={css.strip}><StateDot state={answered ? 'ongoing' : 'warning'} />{t('waiting')}</div>
         <div
           className={css.body}
@@ -78,28 +89,53 @@ function ApprovalFlow(props: FactoryComponentPropsOf<'conversation.approval.card
           {detail !== null && <div className={css.command}>{detail}</div>}
         </div>
         <div className={css.actionRow}>
-          <Button variant="outline" className={css.reject} disabled={answered} onClick={() => { answer(onReject) }}>
-            {t('reject')}
-          </Button>
-          {extraActions?.map(action => (
-            <Button
-              key={action.id}
-              variant="outline"
+          {remember !== undefined && (
+            <Checkbox
+              className={css.remember}
+              checked={remembered}
               disabled={answered}
-              data-approval-remember={action.id}
-              onClick={() => { answer(action.onSelect) }}
-            >
-              {action.label}
+              label={subject === undefined ? t('rememberChoice') : t('rememberChoiceForApp')}
+              onChange={setRemembered}
+            />
+          )}
+          <div className={css.actions}>
+            <Button variant="outline" className={css.reject} disabled={answered} onClick={answerReject}>
+              {t('reject')}
             </Button>
-          ))}
-          <Button variant={onAlways === undefined ? 'primary' : 'outline'} disabled={answered} onClick={() => { answer(onAllow) }}>
-            {allowLabel ?? t('allowOnce')}
-          </Button>
-          {onAlways !== undefined && <Button variant="primary" disabled={answered} onClick={() => { answer(onAlways) }}>
-            {t('allowAlways')}
-          </Button>}
+            {extraActions?.map(action => (
+              <ExtraApprovalButton key={action.id} action={action} disabled={answered} onAnswer={answer} />
+            ))}
+            <Button variant={onAlways === undefined ? 'primary' : 'outline'} disabled={answered} onClick={answerAllow}>
+              {allowLabel ?? t(remember === undefined ? 'allowOnce' : 'allow')}
+            </Button>
+            {onAlways !== undefined && <Button variant="primary" disabled={answered} onClick={answerAlways}>
+              {t('allowAlways')}
+            </Button>}
+          </div>
         </div>
       </div>
     </div>
+  )
+}
+
+function ExtraApprovalButton({
+  action,
+  disabled,
+  onAnswer,
+}: {
+  readonly action: NonNullable<FactoryComponentPropsOf<'conversation.approval.card'>['extraActions']>[number]
+  readonly disabled: boolean
+  readonly onAnswer: (send: () => Promise<void>) => void
+}) {
+  const handleClick = useCallback(() => { onAnswer(action.onSelect) }, [action.onSelect, onAnswer])
+  return (
+    <Button
+      variant="outline"
+      disabled={disabled}
+      data-approval-remember={action.id}
+      onClick={handleClick}
+    >
+      {action.label}
+    </Button>
   )
 }

@@ -79,7 +79,7 @@ export function refreshIfLoaded(controller: ModelsSettingsStore): void {
  * constrained; registration depends on each slot through `slots.inject()`.
  */
 export const inject = [
-  'slots', 'locale', 'remote', 'remote.credentials', 'remote.llm', 'remote.settings', 'remote.session',
+  'slots', 'locale', 'remote', 'remote.credentials', 'remote.llm', 'remote.settings', 'remote.models',
   'configForms', 'settingsSchema',
 ]
 
@@ -130,8 +130,8 @@ export function apply(ctx: ClientContext, config: SyncedConfig<ModelsConfig>): v
   })
   const auxiliaryController = new AuxiliaryModelsController(
     ctx.configForms.get<AuxiliaryModelSettingsValue>(AUXILIARY_MODELS_NS),
-    async () => (typeof ctx.remote.session.modelCatalog === 'function'
-      ? ctx.remote.session.modelCatalog()
+    async () => (typeof ctx.remote.models.catalog === 'function'
+      ? ctx.remote.models.catalog()
       : { ok: false as const }),
   )
   const auxiliaryInjected = (): AuxiliaryModelsCardInjected => ({
@@ -145,8 +145,8 @@ export function apply(ctx: ClientContext, config: SyncedConfig<ModelsConfig>): v
       readonly openUsage?: () => void
     } | undefined
     return {
-      fetchCatalog: async () => (typeof ctx.remote.session.modelCatalog === 'function'
-        ? ctx.remote.session.modelCatalog()
+      fetchCatalog: async () => (typeof ctx.remote.models.catalog === 'function'
+        ? ctx.remote.models.catalog()
         : { ok: false as const }),
       ...(typeof usageNavigation?.openUsage === 'function'
         ? { onOpenUsage: () => { usageNavigation.openUsage?.() } }

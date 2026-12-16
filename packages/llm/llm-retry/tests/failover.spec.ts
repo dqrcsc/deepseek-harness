@@ -13,7 +13,9 @@ import LlmRuntime, {
   type LlmResolvedModelInfo,
   type StreamChunk,
 } from '@deepseek-ai/dsh-llm'
-import SessionStore, { type SessionEvent, type SessionId } from '@deepseek-ai/dsh-session'
+import { MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { type SessionEvent, type SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
@@ -84,6 +86,7 @@ async function mountFailoverHarness(adapter: MultiRouteAdapter, storageDir?: str
   const ctx = new Context()
   onTestFinished(() => ctx.fiber.dispose())
   await ctx.plugin(LlmRuntime)
+  await ctx.plugin(MemorySessionDataService)
   await ctx.plugin(SessionStore)
   await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SystemPrompt)
@@ -92,7 +95,7 @@ async function mountFailoverHarness(adapter: MultiRouteAdapter, storageDir?: str
   await ctx.plugin(AgentRegistry)
   await ctx.plugin(retry)
   await ctx.plugin(ModelRoutingService, storageDir === undefined ? {} : { storageDir })
-  await ctx.plugin(AgentLoop, { agents: [] })
+  await ctx.plugin(AgentLoop)
   ctx.llm.registerAdapter(['primary', 'backup-text', 'backup-vision', 'planner'], adapter)
   return ctx
 }

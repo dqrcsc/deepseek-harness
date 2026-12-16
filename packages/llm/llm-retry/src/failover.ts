@@ -13,7 +13,8 @@ import { Context, Service } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import type { Agent, ModelSelection, RequestErrorAction } from '@deepseek-ai/dsh-agent'
 import type { GenerateOptions, StreamChunk, TokenUsage } from '@deepseek-ai/dsh-llm'
-import { appendPluginRecord, type Session } from '@deepseek-ai/dsh-session'
+import type { Session } from '@deepseek-ai/dsh-session'
+import { appendPluginRecord } from '@deepseek-ai/dsh-session-store'
 
 /** Ignorable session plugin record logged whenever a request fails over to a backup model. */
 export interface ModelFailoverRecord {

@@ -22,6 +22,9 @@
       "path": "../../api/session-controller/tsconfig.client.json"
     },
     {
+      "path": "../../api/settings-controller"
+    },
+    {
       "path": "../ui-session-status/tsconfig.client.json"
     },
     {
@@ -62,6 +65,9 @@
     },
     {
       "path": "../../core/session"
+    },
+    {
+      "path": "../../core/session-store"
     },
     {
       "path": "../../interaction/commands"

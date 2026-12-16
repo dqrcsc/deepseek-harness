@@ -139,6 +139,18 @@ export const InputBar = memo(function InputBar({
     getPastedSnippets,
   )
   const [editingSnippet, setEditingSnippet] = useState<PastedTextSnippet | null>(null)
+  const closeEditingSnippet = useCallback((): void => { setEditingSnippet(null) }, [])
+  const expandEditingSnippet = useCallback((): void => {
+    if (editingSnippet === null) return
+    keyboard?.paste(editingSnippet.text)
+    keyboard?.removePastedSnippet?.(editingSnippet.id)
+    setEditingSnippet(null)
+  }, [editingSnippet, keyboard])
+  const saveEditingSnippet = useCallback((): void => {
+    if (editingSnippet === null) return
+    keyboard?.updatePastedSnippet?.(editingSnippet.id, editingSnippet.text)
+    setEditingSnippet(null)
+  }, [editingSnippet, keyboard])
   useEffect(() => {
     setEditingSnippet(null)
   }, [sessionId])
@@ -440,13 +452,13 @@ export const InputBar = memo(function InputBar({
 
   // The no-session Workspace trigger: the resident editable div acts as the
   // picker trigger for keyboard users (no editor is bound in this state).
-  const onWorkspaceKeyDown = (e: KeyboardEvent<HTMLDivElement>): void => {
+  const onWorkspaceKeyDown = useCallback((e: KeyboardEvent<HTMLDivElement>): void => {
     if (!workspaceTrigger) return
     if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault()
       onRequestWorkspace()
     }
-  }
+  }, [onRequestWorkspace, workspaceTrigger])
 
   // A running composer keeps Stop while its draft is empty or the owner blocks
   // input; an actionable draft gets the busy Send action, delivered through
@@ -600,7 +612,7 @@ export const InputBar = memo(function InputBar({
           <Modal
             open
             closeLabel={t('templates.cancel')}
-            onClose={() => { setEditingSnippet(null) }}
+            onClose={closeEditingSnippet}
             title={t('pasted.modalTitle', {
               lines: editingSnippet.lines,
               size: formatSnippetBytes(editingSnippet.bytes),
@@ -620,11 +632,7 @@ export const InputBar = memo(function InputBar({
                   size="sm"
                   variant="ghost"
                   disabled={locked || machineBusy}
-                  onClick={() => {
-                    keyboard?.paste(editingSnippet.text)
-                    keyboard?.removePastedSnippet?.(editingSnippet.id)
-                    setEditingSnippet(null)
-                  }}
+                  onClick={expandEditingSnippet}
                 >
                   {t('pasted.expandInline')}
                 </Button>
@@ -632,10 +640,7 @@ export const InputBar = memo(function InputBar({
                   size="sm"
                   variant="primary"
                   disabled={locked || machineBusy}
-                  onClick={() => {
-                    keyboard?.updatePastedSnippet?.(editingSnippet.id, editingSnippet.text)
-                    setEditingSnippet(null)
-                  }}
+                  onClick={saveEditingSnippet}
                 >
                   {t('pasted.save')}
                 </Button>
