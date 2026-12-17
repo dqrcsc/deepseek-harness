@@ -107,6 +107,131 @@ export interface UsageChartScale {
   readonly ticks: readonly number[]
 }
 
+/** Task/session grouping mode supported by `/api/models.usageBreakdown`. */
+export type ClientUsageGroupBy = 'task' | 'session'
+
+/** Row source classification returned by `/api/models.usageBreakdown`. */
+export type ClientUsageItemKind = 'schedule' | 'session' | 'subagent' | 'side' | 'unattributed'
+
+/** Kind filter accepted by `/api/models.usageBreakdown`. */
+export type ClientUsageKindFilter = 'all' | ClientUsageItemKind
+
+/** Sort metric accepted by `/api/models.usageBreakdown`. */
+export type ClientUsageSortKey =
+  | 'totalTokens'
+  | 'inputTokens'
+  | 'outputTokens'
+  | 'requests'
+  | 'cacheHitRate'
+  | 'lastActiveAt'
+
+/** One individual session contributing to a task or standalone session breakdown row. */
+export interface ClientUsageLinkedSession extends ClientUsageCounters {
+  readonly sessionId: string
+  readonly title: string
+  readonly origin: string | null
+  readonly parentSessionId: string | null
+  readonly workspaceId: string | null
+  readonly workspaceTitle: string | null
+  readonly scheduleId: string | null
+  readonly scheduleTitle: string | null
+  readonly openable: boolean
+  readonly lastActiveAt: number | null
+  readonly models: readonly ClientUsageModelRow[]
+  readonly purposes: readonly ClientUsagePurposeRow[]
+}
+
+/** One task-grouped or session-level breakdown row from `/api/models.usageBreakdown`. */
+export interface ClientUsageBreakdownItem extends ClientUsageCounters {
+  readonly id: string
+  readonly groupKind: ClientUsageItemKind
+  readonly title: string
+  readonly primarySessionId: string | null
+  readonly primarySessionOpenable: boolean
+  readonly workspaceId: string | null
+  readonly workspaceTitle: string | null
+  readonly workspacePath: string | null
+  readonly scheduleId: string | null
+  readonly scheduleTitle: string | null
+  readonly scheduleStatus: 'active' | 'paused' | 'ended' | null
+  readonly origin: string | null
+  readonly parentSessionId: string | null
+  readonly sessionCount: number
+  readonly subagentCount: number
+  readonly sidechatCount: number
+  readonly lastActiveAt: number | null
+  readonly models: readonly ClientUsageModelRow[]
+  readonly purposes: readonly ClientUsagePurposeRow[]
+  readonly sessions: readonly ClientUsageLinkedSession[]
+}
+
+/** Filter dropdown facet option with matching counts and token total. */
+export interface ClientUsageFacetOption {
+  readonly id: string
+  readonly label: string
+  readonly count: number
+  readonly totalTokens: number
+}
+
+/** Available filter facets returned by `/api/models.usageBreakdown`. */
+export interface ClientUsageBreakdownFacets {
+  readonly workspaces: readonly ClientUsageFacetOption[]
+  readonly models: readonly ClientUsageFacetOption[]
+  readonly kinds: readonly ClientUsageFacetOption[]
+}
+
+/** Validated response payload from `GET /api/models.usageBreakdown`. */
+export interface ClientUsageBreakdownReport {
+  readonly days: number
+  readonly date: string | null
+  readonly scope: UsageScopeFilter
+  readonly tzOffset: number
+  readonly todayKey: string
+  readonly groupBy: ClientUsageGroupBy
+  readonly sort: ClientUsageSortKey
+  readonly backfillStatus: 'idle' | 'running' | 'completed'
+  readonly totalCount: number
+  readonly matchedCount: number
+  readonly limit: number
+  readonly offset: number
+  readonly filteredTotals: ClientUsageCounters
+  readonly facets: ClientUsageBreakdownFacets
+  readonly items: readonly ClientUsageBreakdownItem[]
+}
+
+/** One conversation turn's token usage breakdown inside a session. */
+export interface ClientUsageTurnDetail extends ClientUsageCounters {
+  readonly turn: number
+  readonly startedAt: number | null
+  readonly promptPreview: string
+  readonly steps: number
+  readonly toolCalls: number
+  readonly models: readonly ClientUsageModelRow[]
+}
+
+/** Validated response payload from `GET /api/models.usageSessionDetail`. */
+export interface ClientUsageSessionDetailReport {
+  readonly sessionId: string
+  readonly title: string
+  readonly origin: string | null
+  readonly parentSessionId: string | null
+  readonly workspaceId: string | null
+  readonly workspaceTitle: string | null
+  readonly scheduleId: string | null
+  readonly scheduleTitle: string | null
+  readonly scheduleStatus: 'active' | 'paused' | 'ended' | null
+  readonly openable: boolean
+  readonly available: boolean
+  readonly days: number
+  readonly date: string | null
+  readonly tzOffset: number
+  readonly truncated: boolean
+  readonly turns: readonly ClientUsageTurnDetail[]
+  readonly byModel: readonly ClientUsageModelRow[]
+  readonly byPurpose: readonly ClientUsagePurposeRow[]
+  readonly totals: ClientUsageCounters
+}
+
 const DATE_KEY_RE = /^\d{4}-\d{2}-\d{2}$/u
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -407,5 +532,367 @@ export function serializeDailyUsageCsv(report: ClientDailyUsageReport): string {
  * @returns Indented JSON string with trailing newline.
  */
 export function serializeDailyUsageJson(report: ClientDailyUsageReport): string {
+  return `${JSON.stringify(report, null, 2)}\n`
+}
+
+function nullableString(value: unknown): string | null {
+  return typeof value === 'string' && value.length > 0 ? value : null
+}
+
+function nullableTimestamp(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null
+}
+
+function parseItemKind(raw: unknown): ClientUsageItemKind {
+  if (
+    raw === 'schedule'
+    || raw === 'session'
+    || raw === 'subagent'
+    || raw === 'side'
+    || raw === 'unattributed'
+  ) {
+    return raw
+  }
+  return 'session'
+}
+
+function parseScheduleStatus(raw: unknown): 'active' | 'paused' | 'ended' | null {
+  if (raw === 'active' || raw === 'paused' || raw === 'ended') return raw
+  return null
+}
+
+function parseSortKey(raw: unknown): ClientUsageSortKey {
+  if (
+    raw === 'inputTokens'
+    || raw === 'outputTokens'
+    || raw === 'requests'
+    || raw === 'cacheHitRate'
+    || raw === 'lastActiveAt'
+  ) {
+    return raw
+  }
+  return 'totalTokens'
+}
+
+function parseFacetList(raw: unknown): ClientUsageFacetOption[] {
+  if (!Array.isArray(raw)) return []
+  const list: ClientUsageFacetOption[] = []
+  for (const item of raw) {
+    if (!isRecord(item)) continue
+    if (typeof item.id !== 'string' || item.id.length === 0) continue
+    const label = typeof item.label === 'string' && item.label.length > 0 ? item.label : item.id
+    list.push({
+      id: item.id,
+      label,
+      count: nonNegNum(item.count),
+      totalTokens: nonNegNum(item.totalTokens),
+    })
+  }
+  return list
+}
+
+function parseLinkedSession(raw: unknown): ClientUsageLinkedSession | undefined {
+  if (!isRecord(raw)) return undefined
+  if (typeof raw.sessionId !== 'string' || raw.sessionId.length === 0) return undefined
+  const counters = parseCounters(raw)
+  if (counters === undefined) return undefined
+  const models: ClientUsageModelRow[] = []
+  if (Array.isArray(raw.models)) {
+    for (const entry of raw.models) {
+      const parsed = parseModelRow(entry)
+      if (parsed !== undefined) models.push(parsed)
+    }
+  }
+  const purposes: ClientUsagePurposeRow[] = []
+  if (Array.isArray(raw.purposes)) {
+    for (const entry of raw.purposes) {
+      const parsed = parsePurposeRow(entry)
+      if (parsed !== undefined) purposes.push(parsed)
+    }
+  }
+  return {
+    sessionId: raw.sessionId,
+    title: typeof raw.title === 'string' && raw.title.length > 0 ? raw.title : raw.sessionId,
+    origin: nullableString(raw.origin),
+    parentSessionId: nullableString(raw.parentSessionId),
+    workspaceId: nullableString(raw.workspaceId),
+    workspaceTitle: nullableString(raw.workspaceTitle),
+    scheduleId: nullableString(raw.scheduleId),
+    scheduleTitle: nullableString(raw.scheduleTitle),
+    openable: raw.openable === true,
+    lastActiveAt: nullableTimestamp(raw.lastActiveAt),
+    ...counters,
+    models,
+    purposes,
+  }
+}
+
+function parseBreakdownItem(raw: unknown): ClientUsageBreakdownItem | undefined {
+  if (!isRecord(raw)) return undefined
+  if (typeof raw.id !== 'string' || raw.id.length === 0) return undefined
+  const counters = parseCounters(raw)
+  if (counters === undefined) return undefined
+  const models: ClientUsageModelRow[] = []
+  if (Array.isArray(raw.models)) {
+    for (const entry of raw.models) {
+      const parsed = parseModelRow(entry)
+      if (parsed !== undefined) models.push(parsed)
+    }
+  }
+  const purposes: ClientUsagePurposeRow[] = []
+  if (Array.isArray(raw.purposes)) {
+    for (const entry of raw.purposes) {
+      const parsed = parsePurposeRow(entry)
+      if (parsed !== undefined) purposes.push(parsed)
+    }
+  }
+  const sessions: ClientUsageLinkedSession[] = []
+  if (Array.isArray(raw.sessions)) {
+    for (const entry of raw.sessions) {
+      const parsed = parseLinkedSession(entry)
+      if (parsed !== undefined) sessions.push(parsed)
+    }
+  }
+  return {
+    id: raw.id,
+    groupKind: parseItemKind(raw.groupKind),
+    title: typeof raw.title === 'string' && raw.title.length > 0 ? raw.title : raw.id,
+    primarySessionId: nullableString(raw.primarySessionId),
+    primarySessionOpenable: raw.primarySessionOpenable === true,
+    workspaceId: nullableString(raw.workspaceId),
+    workspaceTitle: nullableString(raw.workspaceTitle),
+    workspacePath: nullableString(raw.workspacePath),
+    scheduleId: nullableString(raw.scheduleId),
+    scheduleTitle: nullableString(raw.scheduleTitle),
+    scheduleStatus: parseScheduleStatus(raw.scheduleStatus),
+    origin: nullableString(raw.origin),
+    parentSessionId: nullableString(raw.parentSessionId),
+    sessionCount: nonNegNum(raw.sessionCount),
+    subagentCount: nonNegNum(raw.subagentCount),
+    sidechatCount: nonNegNum(raw.sidechatCount),
+    lastActiveAt: nullableTimestamp(raw.lastActiveAt),
+    ...counters,
+    models,
+    purposes,
+    sessions,
+  }
+}
+
+/**
+ * Validate and normalize an untrusted JSON payload from `GET /api/models.usageBreakdown`.
+ * @param raw - Untrusted response body.
+ * @returns Validated {@link ClientUsageBreakdownReport}, or `undefined` when malformed.
+ */
+export function parseUsageBreakdownReport(raw: unknown): ClientUsageBreakdownReport | undefined {
+  if (!isRecord(raw)) return undefined
+  if (typeof raw.days !== 'number' || !Number.isFinite(raw.days) || raw.days < 1) return undefined
+  if (typeof raw.todayKey !== 'string' || !DATE_KEY_RE.test(raw.todayKey)) return undefined
+  const filteredTotals = parseCounters(raw.filteredTotals)
+  if (filteredTotals === undefined || !Array.isArray(raw.items)) return undefined
+
+  const scope: UsageScopeFilter = raw.scope === 'conversation' || raw.scope === 'auxiliary' ? raw.scope : 'all'
+  const tzOffset = typeof raw.tzOffset === 'number' && Number.isFinite(raw.tzOffset) ? Math.trunc(raw.tzOffset) : 0
+  const date = typeof raw.date === 'string' && DATE_KEY_RE.test(raw.date) ? raw.date : null
+  const groupBy: ClientUsageGroupBy = raw.groupBy === 'session' ? 'session' : 'task'
+  const sort = parseSortKey(raw.sort)
+  const backfillStatus = raw.backfillStatus === 'running' || raw.backfillStatus === 'completed'
+    ? raw.backfillStatus
+    : 'idle'
+
+  const rawFacets = isRecord(raw.facets) ? raw.facets : {}
+  const facets: ClientUsageBreakdownFacets = {
+    workspaces: parseFacetList(rawFacets.workspaces),
+    models: parseFacetList(rawFacets.models),
+    kinds: parseFacetList(rawFacets.kinds),
+  }
+
+  const items: ClientUsageBreakdownItem[] = []
+  for (const entry of raw.items) {
+    const parsed = parseBreakdownItem(entry)
+    if (parsed !== undefined) items.push(parsed)
+  }
+
+  return {
+    days: Math.trunc(raw.days),
+    date,
+    scope,
+    tzOffset,
+    todayKey: raw.todayKey,
+    groupBy,
+    sort,
+    backfillStatus,
+    totalCount: nonNegNum(raw.totalCount),
+    matchedCount: nonNegNum(raw.matchedCount),
+    limit: Math.max(1, Math.trunc(nonNegNum(raw.limit) || 50)),
+    offset: Math.trunc(nonNegNum(raw.offset)),
+    filteredTotals,
+    facets,
+    items,
+  }
+}
+
+function parseTurnDetail(raw: unknown): ClientUsageTurnDetail | undefined {
+  if (!isRecord(raw)) return undefined
+  if (typeof raw.turn !== 'number' || !Number.isFinite(raw.turn) || raw.turn < 1) return undefined
+  const counters = parseCounters(raw)
+  if (counters === undefined) return undefined
+  const models: ClientUsageModelRow[] = []
+  if (Array.isArray(raw.models)) {
+    for (const entry of raw.models) {
+      const parsed = parseModelRow(entry)
+      if (parsed !== undefined) models.push(parsed)
+    }
+  }
+  return {
+    turn: Math.trunc(raw.turn),
+    startedAt: nullableTimestamp(raw.startedAt),
+    promptPreview: typeof raw.promptPreview === 'string' ? raw.promptPreview : '',
+    steps: nonNegNum(raw.steps),
+    toolCalls: nonNegNum(raw.toolCalls),
+    ...counters,
+    models,
+  }
+}
+
+/**
+ * Validate and normalize an untrusted JSON payload from `GET /api/models.usageSessionDetail`.
+ * @param raw - Untrusted response body.
+ * @returns Validated {@link ClientUsageSessionDetailReport}, or `undefined` when malformed.
+ */
+export function parseUsageSessionDetailReport(raw: unknown): ClientUsageSessionDetailReport | undefined {
+  if (!isRecord(raw)) return undefined
+  if (typeof raw.sessionId !== 'string' || raw.sessionId.length === 0) return undefined
+  if (typeof raw.days !== 'number' || !Number.isFinite(raw.days) || raw.days < 1) return undefined
+  const totals = parseCounters(raw.totals)
+  if (totals === undefined || !Array.isArray(raw.turns)) return undefined
+
+  const turns: ClientUsageTurnDetail[] = []
+  for (const entry of raw.turns) {
+    const parsed = parseTurnDetail(entry)
+    if (parsed !== undefined) turns.push(parsed)
+  }
+  const byModel: ClientUsageModelRow[] = []
+  if (Array.isArray(raw.byModel)) {
+    for (const entry of raw.byModel) {
+      const parsed = parseModelRow(entry)
+      if (parsed !== undefined) byModel.push(parsed)
+    }
+  }
+  const byPurpose: ClientUsagePurposeRow[] = []
+  if (Array.isArray(raw.byPurpose)) {
+    for (const entry of raw.byPurpose) {
+      const parsed = parsePurposeRow(entry)
+      if (parsed !== undefined) byPurpose.push(parsed)
+    }
+  }
+  const tzOffset = typeof raw.tzOffset === 'number' && Number.isFinite(raw.tzOffset) ? Math.trunc(raw.tzOffset) : 0
+  const date = typeof raw.date === 'string' && DATE_KEY_RE.test(raw.date) ? raw.date : null
+
+  return {
+    sessionId: raw.sessionId,
+    title: typeof raw.title === 'string' && raw.title.length > 0 ? raw.title : raw.sessionId,
+    origin: nullableString(raw.origin),
+    parentSessionId: nullableString(raw.parentSessionId),
+    workspaceId: nullableString(raw.workspaceId),
+    workspaceTitle: nullableString(raw.workspaceTitle),
+    scheduleId: nullableString(raw.scheduleId),
+    scheduleTitle: nullableString(raw.scheduleTitle),
+    scheduleStatus: parseScheduleStatus(raw.scheduleStatus),
+    openable: raw.openable === true,
+    available: raw.available === true,
+    days: Math.trunc(raw.days),
+    date,
+    tzOffset,
+    truncated: raw.truncated === true,
+    turns,
+    byModel,
+    byPurpose,
+    totals,
+  }
+}
+
+/**
+ * Format an epoch ms timestamp into a compact local `MM-DD HH:mm` string, or `"—"` when absent.
+ * @param epochMs - Unix epoch timestamp in milliseconds, or `null`.
+ * @returns Compact local date-time label.
+ */
+export function formatCompactDateTime(epochMs: number | null): string {
+  if (epochMs === null || !Number.isFinite(epochMs) || epochMs <= 0) return '—'
+  const date = new Date(epochMs)
+  const mm = String(date.getMonth() + 1).padStart(2, '0')
+  const dd = String(date.getDate()).padStart(2, '0')
+  const hh = String(date.getHours()).padStart(2, '0')
+  const min = String(date.getMinutes()).padStart(2, '0')
+  return `${mm}-${dd} ${hh}:${min}`
+}
+
+/**
+ * Serialize a task/session breakdown report into a UTF-8 BOM CSV spreadsheet.
+ * @param report - Loaded breakdown report.
+ * @returns CSV document ready for browser download.
+ */
+export function serializeUsageBreakdownCsv(report: ClientUsageBreakdownReport): string {
+  const header = [
+    'group_kind',
+    'title',
+    'id',
+    'primary_session_id',
+    'workspace',
+    'schedule',
+    'session_count',
+    'subagent_count',
+    'sidechat_count',
+    'requests',
+    'input_tokens',
+    'cache_read_tokens',
+    'cache_write_tokens',
+    'total_input_tokens',
+    'output_tokens',
+    'reasoning_tokens',
+    'total_tokens',
+    'cache_hit_rate',
+    'failovers',
+    'top_model',
+    'last_active_at',
+  ].join(',')
+
+  const lines = [header]
+  for (const item of report.items) {
+    const topModel = item.models[0] === undefined ? '' : `${item.models[0].provider}/${item.models[0].model}`
+    const cacheRate = item.cacheHitRate === null ? '' : item.cacheHitRate.toFixed(4)
+    const lastActive = item.lastActiveAt === null ? '' : new Date(item.lastActiveAt).toISOString()
+    lines.push([
+      item.groupKind,
+      escapeCsvCell(item.title),
+      escapeCsvCell(item.id),
+      escapeCsvCell(item.primarySessionId ?? ''),
+      escapeCsvCell(item.workspaceTitle ?? ''),
+      escapeCsvCell(item.scheduleTitle ?? ''),
+      String(item.sessionCount),
+      String(item.subagentCount),
+      String(item.sidechatCount),
+      String(item.requests),
+      String(item.inputTokens),
+      String(item.cacheReadTokens),
+      String(item.cacheWriteTokens),
+      String(item.totalInputTokens),
+      String(item.outputTokens),
+      String(item.reasoningTokens),
+      String(item.totalTokens),
+      cacheRate,
+      String(item.failovers),
+      escapeCsvCell(topModel),
+      lastActive,
+    ].join(','))
+  }
+  return `\uFEFF${lines.join('\n')}\n`
+}
+
+/**
+ * Serialize a task/session breakdown report into pretty-printed JSON for download.
+ * @param report - Loaded breakdown report.
+ * @returns Indented JSON string with trailing newline.
+ */
+export function serializeUsageBreakdownJson(report: ClientUsageBreakdownReport): string {
   return `${JSON.stringify(report, null, 2)}\n`
 }

@@ -140,7 +140,7 @@ describe('ModelRoutingService failover, Plan Mode routing, and usage rollup (WP1
     expect(headers[1]?.data.header.config.model).toBe('m-backup')
 
     // Ignorable plugin failover audit event recorded.
-    const failoverRecord = observed.find(event => String(event.type) === 'plugin:model-routing/failover')
+    const failoverRecord = observed.find(event => (event.type as string) === 'plugin:model-routing/failover')
     expect(failoverRecord).toMatchObject({
       type: 'plugin:model-routing/failover',
       ignorable: true,
@@ -479,5 +479,519 @@ describe('ModelRoutingService failover, Plan Mode routing, and usage rollup (WP1
     const second = await ctx.modelRouting.getDailyUsageReport({ days: 7, tzOffset: 0, now })
     expect(second.totals.totalTokens).toBe(1_100)
     expect(openCalls).toBe(2)
+  })
+
+  it('persists session-attributed usage in usage-sessions.json across restart without losing earlier hours', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'dsh-usage-sessions-persist-'))
+    onTestFinished(async () => { await rm(dir, { recursive: true, force: true }) })
+
+    const now = Date.now()
+    const yesterdayHour = new Date(now - 24 * 60 * 60 * 1000).toISOString().slice(0, 13)
+    await writeFile(join(dir, 'usage-sessions.json'), JSON.stringify({
+      version: 1,
+      ledgerStartedAt: now - 48 * 60 * 60 * 1000,
+      backfillCompleted: true,
+      backfilledSessionIds: [],
+      sessionLastActive: { 'sess-prev': now - 24 * 60 * 60 * 1000 },
+      hours: {
+        [yesterdayHour]: {
+          'sess-prev\u0000primary\u0000m-primary\u0000conversation': {
+            requests: 2,
+            inputTokens: 600,
+            outputTokens: 200,
+            cacheReadTokens: 1_200,
+            cacheWriteTokens: 0,
+            reasoningTokens: 100,
+            failovers: 0,
+          },
+        },
+      },
+    }), 'utf8')
+
+    const adapter = new MultiRouteAdapter()
+    adapter.setRoute('primary', 'm-primary', () => okChunks('fresh session turn', 300, 100, 100))
+
+    const ctx = await mountFailoverHarness(adapter, dir)
+    const msg = createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'hello' }] })
+    for await (const chunk of ctx.llm.stream({
+      provider: 'primary',
+      model: 'm-primary',
+      sessionId: brandString<SessionId>('sess-live'),
+      messages: [msg],
+    })) {
+      void chunk
+    }
+
+    const breakdown = await ctx.modelRouting.getUsageBreakdown({ days: 7, tzOffset: 0, groupBy: 'session' })
+    expect(breakdown.totalCount).toBe(2)
+    expect(breakdown.filteredTotals.totalTokens).toBe(2_500)
+    expect(breakdown.items.map(item => `${item.id}:${String(item.totalTokens)}`)).toEqual([
+      'sess-prev:2000',
+      'sess-live:500',
+    ])
+
+    await ctx.fiber.dispose()
+    const persisted = JSON.parse(await readFile(join(dir, 'usage-sessions.json'), 'utf8')) as {
+      readonly version: number
+      readonly hours: Record<string, Record<string, { readonly requests: number }>>
+    }
+    expect(persisted.version).toBe(1)
+    expect(persisted.hours[yesterdayHour]?.['sess-prev\u0000primary\u0000m-primary\u0000conversation']?.requests).toBe(2)
+  })
+
+  it('groups main sessions with subagents/sidechats and scheduled tasks, supports search/facets/pagination/date lock, and splits session view', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'dsh-usage-breakdown-'))
+    onTestFinished(async () => { await rm(dir, { recursive: true, force: true }) })
+
+    const now = Date.parse('2026-12-12T10:00:00Z')
+    await writeFile(join(dir, 'usage-sessions.json'), JSON.stringify({
+      version: 1,
+      ledgerStartedAt: Date.parse('2026-12-01T00:00:00Z'),
+      backfillCompleted: true,
+      backfilledSessionIds: [],
+      sessionLastActive: {
+        'sess-main': Date.parse('2026-12-12T08:30:00Z'),
+        'sess-sub': Date.parse('2026-12-12T08:35:00Z'),
+        'sess-side': Date.parse('2026-12-12T08:40:00Z'),
+        'sess-sched-1': Date.parse('2026-12-11T09:00:00Z'),
+        'sess-sched-2': Date.parse('2026-12-12T09:00:00Z'),
+        'sess-sched-sub': Date.parse('2026-12-12T09:05:00Z'),
+        'sess-creator': Date.parse('2026-12-11T07:00:00Z'),
+        '__unattributed__': Date.parse('2026-12-12T06:00:00Z'),
+      },
+      hours: {
+        '2026-12-12T08': {
+          'sess-main\u0000primary\u0000m-main\u0000conversation': {
+            requests: 4,
+            inputTokens: 1_000,
+            outputTokens: 500,
+            cacheReadTokens: 2_500,
+            cacheWriteTokens: 0,
+            reasoningTokens: 200,
+            failovers: 1,
+          },
+          'sess-main\u0000backup-text\u0000m-aux\u0000memory-extract': {
+            requests: 1, inputTokens: 200, outputTokens: 100, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, failovers: 0,
+          },
+          'sess-sub\u0000primary\u0000m-main\u0000conversation': {
+            requests: 3,
+            inputTokens: 400,
+            outputTokens: 300,
+            cacheReadTokens: 1_000,
+            cacheWriteTokens: 0,
+            reasoningTokens: 50,
+            failovers: 0,
+          },
+          'sess-side\u0000primary\u0000m-main\u0000conversation': {
+            requests: 1, inputTokens: 100, outputTokens: 50, cacheReadTokens: 150, cacheWriteTokens: 0, reasoningTokens: 0, failovers: 0,
+          },
+        },
+        '2026-12-11T09': {
+          'sess-sched-1\u0000planner\u0000m-cron\u0000conversation': {
+            requests: 2, inputTokens: 600, outputTokens: 200, cacheReadTokens: 200, cacheWriteTokens: 0, reasoningTokens: 0, failovers: 0,
+          },
+        },
+        '2026-12-12T09': {
+          'sess-sched-2\u0000planner\u0000m-cron\u0000conversation': {
+            requests: 2, inputTokens: 900, outputTokens: 300, cacheReadTokens: 800, cacheWriteTokens: 0, reasoningTokens: 0, failovers: 0,
+          },
+          'sess-sched-sub\u0000planner\u0000m-cron\u0000conversation': {
+            requests: 1, inputTokens: 300, outputTokens: 100, cacheReadTokens: 100, cacheWriteTokens: 0, reasoningTokens: 0, failovers: 0,
+          },
+        },
+        '2026-12-11T07': {
+          'sess-creator\u0000primary\u0000m-main\u0000conversation': {
+            requests: 1, inputTokens: 250, outputTokens: 50, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, failovers: 0,
+          },
+        },
+        '2026-12-12T06': {
+          '__unattributed__\u0000backup-text\u0000m-aux\u0000session-title': {
+            requests: 1, inputTokens: 80, outputTokens: 20, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, failovers: 0,
+          },
+        },
+      },
+    }), 'utf8')
+
+    const ctx = await mountFailoverHarness(new MultiRouteAdapter(), dir)
+    const provider = ctx.reflect as { provide(name: string, value: unknown): () => void }
+    provider.provide('sessionPersistence', {
+      list: async () => [
+        { header: { id: 'sess-main', cwd: '/repo/alpha', createdAt: Date.parse('2026-12-12T08:00:00Z') } },
+        { header: { id: 'sess-sub', origin: 'subagent', parentSession: 'sess-main', cwd: '/repo/alpha' } },
+        { header: { id: 'sess-side', origin: 'side', parentSession: 'sess-main', cwd: '/repo/alpha' } },
+        { header: { id: 'sess-sched-1', cwd: '/repo/beta' } },
+        { header: { id: 'sess-sched-2', cwd: '/repo/beta' } },
+        { header: { id: 'sess-sched-sub', origin: 'subagent', parentSession: 'sess-sched-2', cwd: '/repo/beta' } },
+        { header: { id: 'sess-creator', cwd: '/repo/beta' } },
+      ],
+    })
+    provider.provide('sessionProjectionCache', {
+      checkpointRowsForHeader: (header: { readonly id: string }) => {
+        const titles: Record<string, string> = {
+          'sess-main': 'Refactor usage analytics',
+          'sess-sub': 'Inspect API routes',
+          'sess-side': 'Quick SQL check',
+          'sess-sched-1': 'Morning digest run #1',
+          'sess-sched-2': 'Morning digest run #2',
+          'sess-sched-sub': 'Fetch feed helper',
+          'sess-creator': 'Configure cron reminders',
+        }
+        return { title: { val: { title: titles[header.id] } } }
+      },
+    })
+    provider.provide('workspaceRegistry', {
+      list: () => [
+        { id: 'ws-alpha', title: 'Alpha Core', path: '/repo/alpha', sessionIds: ['sess-main', 'sess-sub', 'sess-side'] },
+        { id: 'ws-beta', title: 'Beta Ops', path: '/repo/beta', sessionIds: ['sess-sched-1', 'sess-sched-2', 'sess-sched-sub', 'sess-creator'] },
+      ],
+    })
+    provider.provide('schedule', {
+      list: async () => ({
+        items: [
+          {
+            id: 'sched-digest',
+            title: 'Daily Briefing Digest',
+            status: 'active',
+            target: { kind: 'new' },
+            lastDelivery: { targetSessionId: 'sess-sched-2' },
+            // involvedSessionIds includes sess-creator, which must NOT be misclassified under the schedule.
+            involvedSessionIds: ['sess-creator', 'sess-sched-1', 'sess-sched-2'],
+          },
+        ],
+      }),
+      history: async () => ({
+        records: [
+          { targetSessionId: 'sess-sched-1' },
+          { targetSessionId: 'sess-sched-2' },
+        ],
+      }),
+    })
+
+    // 1. Default task view rolls up main + subagent + sidechat (6300 tokens) and schedule + 2 runs + subagent (3500 tokens).
+    const taskView = await ctx.modelRouting.getUsageBreakdown({ days: 7, tzOffset: 0, now })
+    expect(taskView.groupBy).toBe('task')
+    expect(taskView.totalCount).toBe(4)
+    expect(taskView.matchedCount).toBe(4)
+    expect(taskView.items.map(item => `${item.id}:${item.groupKind}:${String(item.totalTokens)}`)).toEqual([
+      'session:sess-main:session:6300',
+      'schedule:sched-digest:schedule:3500',
+      'session:sess-creator:session:300',
+      '__unattributed__:unattributed:100',
+    ])
+
+    const mainTask = taskView.items[0]
+    expect(mainTask?.title).toBe('Refactor usage analytics')
+    expect(mainTask?.sessionCount).toBe(3)
+    expect(mainTask?.subagentCount).toBe(1)
+    expect(mainTask?.sidechatCount).toBe(1)
+    expect(mainTask?.primarySessionId).toBe('sess-main')
+    expect(mainTask?.primarySessionOpenable).toBe(true)
+    expect(mainTask?.failovers).toBe(1)
+
+    const schedTask = taskView.items[1]
+    expect(schedTask?.title).toBe('Daily Briefing Digest')
+    expect(schedTask?.scheduleStatus).toBe('active')
+    expect(schedTask?.sessionCount).toBe(3)
+    expect(schedTask?.subagentCount).toBe(1)
+    expect(schedTask?.sessions.map(s => s.sessionId)).toEqual(['sess-sched-2', 'sess-sched-1', 'sess-sched-sub'])
+
+    // 2. Search matches child session titles, schedule titles, workspaces, and models.
+    const bySubagentQuery = await ctx.modelRouting.getUsageBreakdown({ days: 7, tzOffset: 0, now, q: 'Inspect API' })
+    expect(bySubagentQuery.matchedCount).toBe(1)
+    expect(bySubagentQuery.items[0]?.id).toBe('session:sess-main')
+    expect(bySubagentQuery.filteredTotals.totalTokens).toBe(6_300)
+
+    const byWorkspaceAndModel = await ctx.modelRouting.getUsageBreakdown({
+      days: 7,
+      tzOffset: 0,
+      now,
+      workspaceId: 'ws-beta',
+      model: 'planner/m-cron',
+    })
+    expect(byWorkspaceAndModel.matchedCount).toBe(1)
+    expect(byWorkspaceAndModel.items[0]?.id).toBe('schedule:sched-digest')
+
+    // 3. Kind='subagent' in task mode matches tasks containing subagents; single-day date lock narrows tokens to 2026-12-11.
+    const withSubagents = await ctx.modelRouting.getUsageBreakdown({ days: 7, tzOffset: 0, now, kind: 'subagent' })
+    expect(withSubagents.items.map(item => item.id)).toEqual(['session:sess-main', 'schedule:sched-digest'])
+
+    const day11 = await ctx.modelRouting.getUsageBreakdown({ days: 7, tzOffset: 0, now, date: '2026-12-11' })
+    expect(day11.date).toBe('2026-12-11')
+    expect(day11.items.map(item => `${item.id}:${String(item.totalTokens)}`)).toEqual([
+      'schedule:sched-digest:1000',
+      'session:sess-creator:300',
+    ])
+
+    // 4. Pagination & sort by lastActiveAt.
+    const page2 = await ctx.modelRouting.getUsageBreakdown({
+      days: 7,
+      tzOffset: 0,
+      now,
+      sort: 'lastActiveAt',
+      limit: 2,
+      offset: 2,
+    })
+    expect(page2.matchedCount).toBe(4)
+    expect(page2.items.map(item => item.id)).toEqual(['__unattributed__', 'session:sess-creator'])
+
+    // 5. Session view lists all 8 sessions individually.
+    const sessionView = await ctx.modelRouting.getUsageBreakdown({ days: 7, tzOffset: 0, now, groupBy: 'session' })
+    expect(sessionView.totalCount).toBe(8)
+    expect(sessionView.items.find(item => item.id === 'sess-sub')?.groupKind).toBe('subagent')
+    expect(sessionView.items.find(item => item.id === 'sess-side')?.groupKind).toBe('side')
+    expect(sessionView.items.find(item => item.id === 'sess-creator')?.groupKind).toBe('session')
+  })
+
+  it('backfills session ledger idempotently while skipping fork-inherited prefixes and cutoff overlap', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'dsh-usage-session-backfill-'))
+    onTestFinished(async () => { await rm(dir, { recursive: true, force: true }) })
+
+    const cutoff = Date.parse('2026-12-11T00:00:00Z')
+    await writeFile(join(dir, 'usage-sessions.json'), JSON.stringify({
+      version: 1,
+      ledgerStartedAt: cutoff,
+      backfillCompleted: false,
+      backfilledSessionIds: [],
+      sessionLastActive: {},
+      hours: {
+        '2026-12-11T05': {
+          'sess-root\u0000primary\u0000m-primary\u0000conversation': {
+            requests: 1, inputTokens: 100, outputTokens: 50, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, failovers: 0,
+          },
+        },
+      },
+    }), 'utf8')
+
+    const ctx = await mountFailoverHarness(new MultiRouteAdapter(), dir)
+    let openCalls = 0
+    const rootEvents = [
+      {
+        type: 'assistant/message',
+        seq: 0,
+        time: Date.parse('2026-12-10T04:00:00Z'),
+        data: {
+          message: { source: { provider: 'primary', model: 'm-primary' } },
+          usage: { inputTokens: 200, outputTokens: 100, cacheReadTokens: 300 },
+        },
+      },
+      // At/after ledgerStartedAt -> must not duplicate live ledger entry.
+      {
+        type: 'assistant/message',
+        seq: 1,
+        time: Date.parse('2026-12-11T05:00:00Z'),
+        data: {
+          message: { source: { provider: 'primary', model: 'm-primary' } },
+          usage: { inputTokens: 999, outputTokens: 999 },
+        },
+      },
+    ]
+    const forkEvents = [
+      ...rootEvents,
+      {
+        type: 'assistant/message',
+        seq: 2,
+        time: Date.parse('2026-12-10T06:00:00Z'),
+        data: {
+          message: { source: { provider: 'backup-text', model: 'm-fork' } },
+          usage: { inputTokens: 70, outputTokens: 30 },
+        },
+      },
+    ]
+
+    ;(ctx.reflect as { provide(name: string, value: unknown): () => void }).provide('sessionPersistence', {
+      list: async () => [
+        { header: { id: 'sess-root' } },
+        { header: { id: 'sess-fork', origin: 'rewind', parentSession: 'sess-root' } },
+      ],
+      open: async (id: string) => {
+        openCalls += 1
+        const isFork = id === 'sess-fork'
+        const events = isFork ? forkEvents : rootEvents
+        return {
+          inheritedEventCount: isFork ? 2 : 0,
+          read: async (offset = 0) => ({ events: events.slice(offset) }),
+          close: async () => {},
+        }
+      },
+    })
+
+    const now = Date.parse('2026-12-12T02:00:00Z')
+    const first = await ctx.modelRouting.getUsageBreakdown({ days: 7, tzOffset: 0, now, groupBy: 'session' })
+    expect(first.backfillStatus).toBe('completed')
+    // sess-root: 150 (live) + 600 (seq 0) = 750; sess-fork: 100 (seq 2 only).
+    expect(first.items.map(item => `${item.id}:${String(item.totalTokens)}`)).toEqual([
+      'sess-root:750',
+      'sess-fork:100',
+    ])
+
+    const second = await ctx.modelRouting.getUsageBreakdown({ days: 7, tzOffset: 0, now, groupBy: 'session' })
+    expect(second.filteredTotals.totalTokens).toBe(850)
+    expect(openCalls).toBe(2)
+  })
+
+  it('extracts lazy per-turn session details, handles deleted sessions gracefully, and serves breakdown HTTP endpoints', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'dsh-usage-detail-http-'))
+    onTestFinished(async () => { await rm(dir, { recursive: true, force: true }) })
+
+    const now = Date.now()
+    const recentTs = now - 60 * 60 * 1000
+    const recentHour = new Date(recentTs).toISOString().slice(0, 13)
+    const earlierTs = now - 2 * 60 * 60 * 1000
+    const earlierHour = new Date(earlierTs).toISOString().slice(0, 13)
+    await writeFile(join(dir, 'usage-sessions.json'), JSON.stringify({
+      version: 1,
+      ledgerStartedAt: now - 48 * 60 * 60 * 1000,
+      backfillCompleted: true,
+      backfilledSessionIds: [],
+      sessionLastActive: {
+        'sess-detail': recentTs,
+        'sess-purged': earlierTs,
+      },
+      hours: {
+        [recentHour]: {
+          'sess-detail\u0000primary\u0000m-main\u0000conversation': {
+            requests: 2, inputTokens: 300, outputTokens: 150, cacheReadTokens: 600, cacheWriteTokens: 0, reasoningTokens: 40, failovers: 0,
+          },
+          'sess-detail\u0000backup-text\u0000m-aux\u0000session-title': {
+            requests: 1, inputTokens: 50, outputTokens: 10, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, failovers: 0,
+          },
+        },
+        [earlierHour]: {
+          'sess-purged\u0000primary\u0000m-main\u0000conversation': {
+            requests: 1, inputTokens: 100, outputTokens: 50, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0, failovers: 0,
+          },
+        },
+      },
+    }), 'utf8')
+
+    const routes = new Map<string, (request: Request) => Promise<Response> | Response>()
+    const ctx = new Context()
+    onTestFinished(() => ctx.fiber.dispose())
+    const provider = ctx.reflect as { provide(name: string, value: unknown): () => void }
+    provider.provide('connection', {
+      fetch: {
+        register: (entry: { readonly path: string; readonly fetch: (req: Request) => Promise<Response> | Response }) => {
+          routes.set(entry.path, entry.fetch)
+          return () => { routes.delete(entry.path) }
+        },
+      },
+    })
+    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(MemorySessionDataService)
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(SessionProjectionRegistry)
+    await ctx.plugin(SystemPrompt)
+    await ctx.plugin(ToolRuntime)
+    await ctx.plugin(NativeToolRegistry)
+    await ctx.plugin(AgentRegistry)
+    await ctx.plugin(retry)
+    await ctx.plugin(ModelRoutingService, { storageDir: dir })
+
+    provider.provide('sessionPersistence', {
+      list: async () => [{ header: { id: 'sess-detail' } }],
+      open: async (id: string) => {
+        if (id === 'sess-purged') throw new Error('ENOENT')
+        return {
+          inheritedEventCount: 0,
+          read: async () => ({
+            events: [
+              {
+                type: 'turn/start',
+                time: recentTs,
+                data: { turn: 1 },
+              },
+              {
+                type: 'user/message',
+                time: recentTs + 1_000,
+                data: createUserMessage({
+                  source: { kind: 'user' },
+                  content: [{ type: 'text', text: 'Summarize the Q4 release checklist' }],
+                }),
+              },
+              {
+                type: 'assistant/message',
+                time: recentTs + 10_000,
+                data: {
+                  turn: 1,
+                  message: {
+                    source: { provider: 'primary', model: 'm-main' },
+                    content: [
+                      { type: 'tool-call', id: 'tc-1', name: 'read_file' },
+                      { type: 'tool-call', id: 'tc-2', name: 'grep' },
+                    ],
+                  },
+                  usage: { inputTokens: 120, outputTokens: 60, cacheReadTokens: 200, reasoningTokens: 20 },
+                },
+              },
+              {
+                type: 'assistant/message',
+                time: recentTs + 25_000,
+                data: {
+                  turn: 1,
+                  message: {
+                    source: { provider: 'primary', model: 'm-main' },
+                    content: [{ type: 'text', text: 'Here is the summary.' }],
+                  },
+                  usage: { inputTokens: 180, outputTokens: 90, cacheReadTokens: 400, reasoningTokens: 20 },
+                },
+              },
+            ],
+          }),
+          close: async () => {},
+        }
+      },
+    })
+
+    const detail = await ctx.modelRouting.getSessionUsageDetail({ sessionId: 'sess-detail', days: 7, tzOffset: 0, now })
+    expect(detail.available).toBe(true)
+    expect(detail.openable).toBe(true)
+    expect(detail.turns).toHaveLength(1)
+    expect(detail.turns[0]).toMatchObject({
+      turn: 1,
+      promptPreview: 'Summarize the Q4 release checklist',
+      steps: 2,
+      toolCalls: 2,
+      inputTokens: 300,
+      outputTokens: 150,
+      cacheReadTokens: 600,
+      totalTokens: 1_050,
+    })
+    expect(detail.byPurpose.map(row => `${row.purpose}:${String(row.totalTokens)}`)).toEqual([
+      'conversation:1050',
+      'session-title:60',
+    ])
+
+    // Purged session degrades cleanly while preserving ledger totals.
+    const purged = await ctx.modelRouting.getSessionUsageDetail({ sessionId: 'sess-purged', days: 7, tzOffset: 0, now })
+    expect(purged.available).toBe(false)
+    expect(purged.openable).toBe(false)
+    expect(purged.turns).toEqual([])
+    expect(purged.totals.totalTokens).toBe(150)
+
+    // HTTP endpoints return breakdown JSON and reject missing sessionId with 400.
+    const breakdownRoute = routes.get('/api/models.usageBreakdown')
+    const detailRoute = routes.get('/api/models.usageSessionDetail')
+    expect(breakdownRoute).toBeDefined()
+    expect(detailRoute).toBeDefined()
+
+    const badRes = await detailRoute!(new Request('http://127.0.0.1/api/models.usageSessionDetail'))
+    expect(badRes.status).toBe(400)
+
+    const okBreakdownRes = await breakdownRoute!(new Request('http://127.0.0.1/api/models.usageBreakdown?days=30&groupBy=session&tzOffset=0'))
+    expect(okBreakdownRes.status).toBe(200)
+    const okBreakdownBody = await okBreakdownRes.json() as { readonly groupBy: string; readonly totalCount: number }
+    expect(okBreakdownBody.groupBy).toBe('session')
+    expect(okBreakdownBody.totalCount).toBe(2)
+
+    const okDetailRes = await detailRoute!(new Request('http://127.0.0.1/api/models.usageSessionDetail?sessionId=sess-detail&days=30&tzOffset=0'))
+    expect(okDetailRes.status).toBe(200)
+    const okDetailBody = await okDetailRes.json() as {
+      readonly sessionId: string
+      readonly available: boolean
+      readonly turns: readonly unknown[]
+    }
+    expect(okDetailBody.sessionId).toBe('sess-detail')
+    expect(okDetailBody.available).toBe(true)
+    expect(okDetailBody.turns).toHaveLength(1)
   })
 })

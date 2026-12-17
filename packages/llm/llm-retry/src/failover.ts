@@ -15,6 +15,48 @@ import type { Agent, ModelSelection, RequestErrorAction } from '@deepseek-ai/dsh
 import type { GenerateOptions, StreamChunk, TokenUsage } from '@deepseek-ai/dsh-llm'
 import type { Session } from '@deepseek-ai/dsh-session'
 import { appendPluginRecord } from '@deepseek-ai/dsh-session-store'
+import {
+  UNATTRIBUTED_SESSION_ID,
+  buildUsageBreakdownReport,
+  createEmptyUsageBucket,
+  extractSessionTurnDetails,
+  finalizeModelMap,
+  finalizePurposeMap,
+  finalizeUsageBucket,
+  mergeUsageBucket,
+  normalizeOptionalDateKey,
+  normalizeUsageGroupBy,
+  normalizeUsageKindFilter,
+  normalizeUsageSessionId,
+  normalizeUsageSortKey,
+  parseSessionBucketKey,
+  sessionBucketKey,
+  type PersistedSessionRollupFileV1,
+  type ResolvedScheduleMeta,
+  type ResolvedSessionMeta,
+  type UsageBreakdownQueryOptions,
+  type UsageBreakdownReport,
+  type UsageSessionDetailQueryOptions,
+  type UsageSessionDetailReport,
+  type UsageTurnDetailRow,
+} from './usage-drilldown.ts'
+
+export {
+  UNATTRIBUTED_SESSION_ID,
+  type UsageBreakdownFacetOption,
+  type UsageBreakdownFacets,
+  type UsageBreakdownItem,
+  type UsageBreakdownQueryOptions,
+  type UsageBreakdownReport,
+  type UsageGroupBy,
+  type UsageItemKind,
+  type UsageKindFilter,
+  type UsageLinkedSessionRow,
+  type UsageSessionDetailQueryOptions,
+  type UsageSessionDetailReport,
+  type UsageSortKey,
+  type UsageTurnDetailRow,
+} from './usage-drilldown.ts'
 
 /** Ignorable session plugin record logged whenever a request fails over to a backup model. */
 export interface ModelFailoverRecord {
@@ -251,6 +293,15 @@ interface PersistedRollupFileV2 {
   readonly hours: Record<string, Record<string, UsageBucket>>
 }
 
+interface SessionHeaderLike {
+  readonly id: string
+  readonly createdAt?: number
+  readonly cwd?: string
+  readonly parentSession?: string
+  readonly origin?: string
+  readonly delegationDepth?: number
+}
+
 interface SessionPersistenceHandleLike {
   readonly inheritedEventCount: number
   read(offset?: number, length?: number): Promise<{ readonly events: readonly unknown[] }>
@@ -258,8 +309,53 @@ interface SessionPersistenceHandleLike {
 }
 
 interface SessionPersistenceLike {
-  list(): Promise<readonly { readonly header: { readonly id: string; readonly createdAt?: number } }[]>
+  list(): Promise<readonly { readonly header: SessionHeaderLike }[]>
   open(id: string, access: 'read'): Promise<SessionPersistenceHandleLike>
+}
+
+interface LiveSessionsLike {
+  list?(): readonly { readonly header?: SessionHeaderLike }[]
+}
+
+interface ProjectionCacheLike {
+  checkpointRowsForHeader?(
+    header: SessionHeaderLike,
+    options?: { readonly acceptLowerFormatVersion?: boolean },
+  ): Readonly<Record<string, { readonly val?: unknown }>> | undefined
+}
+
+interface WorkspaceLike {
+  readonly id: string
+  readonly path: string
+  readonly title: string
+  readonly sessionIds?: readonly string[]
+}
+
+interface WorkspaceRegistryLike {
+  list?(): readonly WorkspaceLike[]
+}
+
+interface ScheduleEntryLike {
+  readonly id: string
+  readonly title: string
+  readonly status?: 'active' | 'paused' | 'ended'
+  readonly target?: {
+    readonly kind?: string
+    readonly sessionId?: string
+  }
+  readonly lastDelivery?: {
+    readonly targetSessionId?: string
+  }
+}
+
+interface ScheduleServiceLike {
+  list?(request?: { readonly limit?: number; readonly offset?: number }): Promise<{
+    readonly items?: readonly ScheduleEntryLike[]
+    readonly total?: number
+  }>
+  history?(request: { readonly id: string; readonly limit: number }): Promise<{
+    readonly records?: readonly { readonly targetSessionId?: string }[]
+  }>
 }
 
 interface PlanRouteTracker {
@@ -520,9 +616,13 @@ export class ModelRoutingService extends Service {
 
   private readonly configFile: string | undefined
   private readonly rollupFile: string | undefined
+  private readonly sessionRollupFile: string | undefined
   private settings: ModelRoutingSettings = { ...DEFAULT_MODEL_ROUTING_SETTINGS }
   private readonly cooldowns = new Map<string, ActiveModelCooldown>()
   private readonly rollup = new Map<string, Map<string, UsageBucket>>()
+  private readonly sessionRollup = new Map<string, Map<string, UsageBucket>>()
+  private readonly sessionLastActive = new Map<string, number>()
+  private readonly discoveredTitles = new Map<string, string>()
   private readonly sessionsWithImages = new WeakSet<Session>()
   private readonly planTrackers = new WeakMap<Session, PlanRouteTracker>()
   private readonly sessionAgents = new WeakMap<Session, Agent>()
@@ -532,11 +632,18 @@ export class ModelRoutingService extends Service {
   private backfillStatus: 'idle' | 'running' | 'completed' = 'idle'
   private readonly backfilledSessionIds = new Set<string>()
   private backfillPromise: Promise<void> | undefined
+  private sessionLedgerStartedAt: number = Date.now()
+  private sessionBackfillCompleted = false
+  private sessionBackfillStatus: 'idle' | 'running' | 'completed' = 'idle'
+  private readonly sessionBackfilledIds = new Set<string>()
+  private sessionBackfillPromise: Promise<void> | undefined
   private loaded = false
   private loadPromise: Promise<void> | undefined
   private writeQueue: Promise<void> = Promise.resolve()
   private rollupTimer: ReturnType<typeof setTimeout> | undefined
   private rollupDirty = false
+  private sessionRollupTimer: ReturnType<typeof setTimeout> | undefined
+  private sessionRollupDirty = false
   private disposed = false
 
   /**
@@ -550,6 +657,7 @@ export class ModelRoutingService extends Service {
       : undefined
     this.configFile = baseDir === undefined ? undefined : join(baseDir, 'routing-config.json')
     this.rollupFile = baseDir === undefined ? undefined : join(baseDir, 'usage-rollup.json')
+    this.sessionRollupFile = baseDir === undefined ? undefined : join(baseDir, 'usage-sessions.json')
   }
 
   protected [Service.init](): void {
@@ -570,8 +678,18 @@ export class ModelRoutingService extends Service {
         clearTimeout(this.rollupTimer)
         this.rollupTimer = undefined
       }
+      if (this.sessionRollupTimer !== undefined) {
+        clearTimeout(this.sessionRollupTimer)
+        this.sessionRollupTimer = undefined
+      }
       if (this.rollupDirty) {
         await this.flushRollup().catch((error: unknown) => {
+          // Shutdown flush is best-effort so disposal never hangs on filesystem errors.
+          void error
+        })
+      }
+      if (this.sessionRollupDirty) {
+        await this.flushSessionRollup().catch((error: unknown) => {
           // Shutdown flush is best-effort so disposal never hangs on filesystem errors.
           void error
         })
@@ -604,6 +722,25 @@ export class ModelRoutingService extends Service {
     const bucket = hourMap.get(key) ?? emptyBucket()
     addIntoBucket(bucket, delta)
     hourMap.set(key, bucket)
+  }
+
+  private mergeIntoSessionRollup(hourKey: string, key: string, delta: Partial<UsageBucket>): void {
+    let hourMap = this.sessionRollup.get(hourKey)
+    if (hourMap === undefined) {
+      hourMap = new Map()
+      this.sessionRollup.set(hourKey, hourMap)
+    }
+    const bucket = hourMap.get(key) ?? emptyBucket()
+    addIntoBucket(bucket, delta)
+    hourMap.set(key, bucket)
+  }
+
+  private bumpSessionLastActive(sessionId: string, epochMs: number): void {
+    if (!Number.isFinite(epochMs) || epochMs <= 0) return
+    const prev = this.sessionLastActive.get(sessionId)
+    if (prev === undefined || epochMs > prev) {
+      this.sessionLastActive.set(sessionId, epochMs)
+    }
   }
 
   private async loadFromDisk(): Promise<void> {
@@ -678,6 +815,51 @@ export class ModelRoutingService extends Service {
         }
       } catch (error: unknown) {
         // Missing or corrupted usage rollup starts fresh without interrupting routing.
+        void error
+      }
+    }
+
+    if (this.sessionRollupFile !== undefined) {
+      try {
+        const text = await readFile(this.sessionRollupFile, 'utf8')
+        const raw: unknown = JSON.parse(text)
+        if (raw !== null && typeof raw === 'object') {
+          const parsed = raw as Partial<PersistedSessionRollupFileV1>
+          if (parsed.version === 1 && parsed.hours !== undefined && typeof parsed.hours === 'object') {
+            if (typeof parsed.ledgerStartedAt === 'number' && Number.isFinite(parsed.ledgerStartedAt) && parsed.ledgerStartedAt > 0) {
+              this.sessionLedgerStartedAt = Math.min(this.sessionLedgerStartedAt, parsed.ledgerStartedAt)
+            }
+            if (parsed.backfillCompleted === true) {
+              this.sessionBackfillCompleted = true
+              this.sessionBackfillStatus = 'completed'
+            }
+            if (Array.isArray(parsed.backfilledSessionIds)) {
+              for (const sessionId of parsed.backfilledSessionIds) {
+                if (typeof sessionId === 'string' && sessionId.length > 0) {
+                  this.sessionBackfilledIds.add(sessionId)
+                }
+              }
+            }
+            if (parsed.sessionLastActive !== undefined && typeof parsed.sessionLastActive === 'object' && !Array.isArray(parsed.sessionLastActive)) {
+              for (const [sessionId, ts] of Object.entries(parsed.sessionLastActive as Record<string, unknown>)) {
+                if (sessionId.length > 0 && typeof ts === 'number' && Number.isFinite(ts) && ts > 0) {
+                  this.bumpSessionLastActive(sessionId, ts)
+                }
+              }
+            }
+            for (const [hour, rawEntries] of Object.entries(parsed.hours as Record<string, unknown>)) {
+              if (!UTC_HOUR_KEY_RE.test(hour) || rawEntries === null || typeof rawEntries !== 'object' || Array.isArray(rawEntries)) continue
+              for (const [key, rawBucket] of Object.entries(rawEntries as Record<string, unknown>)) {
+                const parsedKey = parseSessionBucketKey(key)
+                if (parsedKey === undefined || rawBucket === null || typeof rawBucket !== 'object' || Array.isArray(rawBucket)) continue
+                const normalizedKey = sessionBucketKey(parsedKey.sessionId, parsedKey.provider, parsedKey.model, parsedKey.purpose)
+                this.mergeIntoSessionRollup(hour, normalizedKey, rawBucket)
+              }
+            }
+          }
+        }
+      } catch (error: unknown) {
+        // Missing or corrupted session usage rollup starts fresh without interrupting routing.
         void error
       }
     }
@@ -851,6 +1033,113 @@ export class ModelRoutingService extends Service {
       await this.backfillPromise
     } finally {
       this.backfillPromise = undefined
+    }
+  }
+
+  /**
+   * Perform one-time idempotent backfill of persisted pre-upgrade sessions into the 90-day
+   * session-indexed ledger (`usage-sessions.json`). Skips fork-inherited prefixes and events
+   * at or after `sessionLedgerStartedAt` so historical backfill never double-counts live calls.
+   * @param now - optional epoch timestamp override for deterministic tests.
+   */
+  async ensureSessionBackfilled(now: number = Date.now()): Promise<void> {
+    await this.ensureLoaded()
+    if (this.sessionBackfillCompleted || this.disposed) return
+    if (this.sessionBackfillPromise !== undefined) return this.sessionBackfillPromise
+
+    const persistence = getOptionalService(this.ctx, 'sessionPersistence') as SessionPersistenceLike | undefined
+    if (persistence === undefined || typeof persistence.list !== 'function' || typeof persistence.open !== 'function') {
+      return
+    }
+
+    this.sessionBackfillStatus = 'running'
+    this.sessionBackfillPromise = (async () => {
+      const minTime = now - MAX_ROLLUP_DAYS * MS_PER_DAY
+      const maxTime = this.sessionLedgerStartedAt
+      let snapshots: readonly { readonly header: SessionHeaderLike }[]
+      try {
+        snapshots = await persistence.list()
+      } catch (error: unknown) {
+        // Unreadable persistence directory leaves session backfill retryable without failing queries.
+        void error
+        this.sessionBackfillStatus = 'idle'
+        return
+      }
+
+      let importedAny = false
+      for (const snapshot of snapshots) {
+        if (this.disposed) return
+        const sessionId = snapshot.header.id
+        if (this.sessionBackfilledIds.has(sessionId)) continue
+
+        let handle: SessionPersistenceHandleLike | undefined
+        try {
+          handle = await persistence.open(sessionId, 'read')
+          const startOffset = Math.max(0, finiteNonNegative(handle.inheritedEventCount))
+          const { events } = await handle.read(startOffset)
+          let titleFromLog: string | undefined
+          for (const rawEvent of events) {
+            if (rawEvent === null || typeof rawEvent !== 'object') continue
+            const ev = rawEvent as {
+              readonly type?: unknown
+              readonly time?: unknown
+              readonly data?: Record<string, unknown>
+            }
+            if (ev.type === 'session/title' && typeof ev.data?.title === 'string' && ev.data.title.trim().length > 0) {
+              titleFromLog = ev.data.title.trim()
+              continue
+            }
+            if (ev.type !== 'assistant/message') continue
+            if (typeof ev.time !== 'number' || !Number.isFinite(ev.time)) continue
+            if (ev.time < minTime || ev.time >= maxTime) continue
+            const msg = ev.data?.message as { readonly source?: { readonly provider?: unknown; readonly model?: unknown } } | undefined
+            const provider = msg?.source?.provider
+            const model = msg?.source?.model
+            const rawUsage = ev.data?.usage
+            if (typeof provider !== 'string' || typeof model !== 'string' || provider.length === 0 || model.length === 0) {
+              continue
+            }
+            if (rawUsage === undefined || rawUsage === null || typeof rawUsage !== 'object' || Array.isArray(rawUsage)) continue
+            const usage = rawUsage as Partial<TokenUsage>
+            this.recordSessionUsage(sessionId, provider, model, CONVERSATION_PURPOSE, {
+              requests: 1,
+              inputTokens: finiteNonNegative(usage.inputTokens),
+              outputTokens: finiteNonNegative(usage.outputTokens),
+              cacheReadTokens: finiteNonNegative(usage.cacheReadTokens),
+              cacheWriteTokens: finiteNonNegative(usage.cacheWriteTokens),
+              reasoningTokens: finiteNonNegative(usage.reasoningTokens),
+            }, ev.time, false)
+            importedAny = true
+          }
+          if (titleFromLog !== undefined) {
+            this.discoveredTitles.set(sessionId, titleFromLog)
+          }
+          this.sessionBackfilledIds.add(sessionId)
+        } catch (error: unknown) {
+          // One unreadable or concurrently deleted session never blocks remaining backfill entries.
+          void error
+        } finally {
+          if (handle !== undefined) {
+            await handle.close().catch((closeError: unknown) => {
+              // Handle close error during session backfill is non-fatal.
+              void closeError
+            })
+          }
+        }
+      }
+
+      this.sessionBackfillCompleted = true
+      this.sessionBackfillStatus = 'completed'
+      if (importedAny || this.sessionBackfilledIds.size > 0 || this.sessionRollupFile !== undefined) {
+        this.pruneOldSessionRollupHours(now)
+        this.scheduleSessionRollupFlush()
+      }
+    })()
+
+    try {
+      await this.sessionBackfillPromise
+    } finally {
+      this.sessionBackfillPromise = undefined
     }
   }
 
@@ -1034,6 +1323,362 @@ export class ModelRoutingService extends Service {
     }
   }
 
+  private async collectSessionMetadata(): Promise<{
+    readonly metaBySession: Map<string, ResolvedSessionMeta>
+    readonly schedulesById: Map<string, ResolvedScheduleMeta>
+  }> {
+    const headersById = new Map<string, SessionHeaderLike>()
+    const persistence = getOptionalService(this.ctx, 'sessionPersistence') as SessionPersistenceLike | undefined
+    if (persistence !== undefined && typeof persistence.list === 'function') {
+      try {
+        for (const snap of await persistence.list()) {
+          if (snap.header.id.length > 0) headersById.set(snap.header.id, snap.header)
+        }
+      } catch (error: unknown) {
+        // Persistence listing error degrades gracefully to ledger-only metadata.
+        void error
+      }
+    }
+
+    const liveSessions = getOptionalService(this.ctx, 'sessions') as LiveSessionsLike | undefined
+    if (liveSessions !== undefined && typeof liveSessions.list === 'function') {
+      try {
+        for (const live of liveSessions.list()) {
+          if (live.header !== undefined && live.header.id.length > 0 && !headersById.has(live.header.id)) {
+            headersById.set(live.header.id, live.header)
+          }
+        }
+      } catch (error: unknown) {
+        // Live session listing error degrades gracefully without failing usage queries.
+        void error
+      }
+    }
+
+    const workspaceBySession = new Map<string, { readonly id: string; readonly title: string; readonly path: string }>()
+    const workspaceByPath = new Map<string, { readonly id: string; readonly title: string; readonly path: string }>()
+    const workspaceRegistry = getOptionalService(this.ctx, 'workspaceRegistry') as WorkspaceRegistryLike | undefined
+    if (workspaceRegistry !== undefined && typeof workspaceRegistry.list === 'function') {
+      try {
+        for (const ws of workspaceRegistry.list()) {
+          const info = { id: ws.id, title: ws.title, path: ws.path }
+          workspaceByPath.set(ws.path, info)
+          if (ws.sessionIds !== undefined) {
+            for (const sid of ws.sessionIds) {
+              workspaceBySession.set(sid, info)
+            }
+          }
+        }
+      } catch (error: unknown) {
+        // Workspace registry lookup error degrades gracefully to unassigned workspaces.
+        void error
+      }
+    }
+
+    const schedulesById = new Map<string, ResolvedScheduleMeta>()
+    const scheduleBySession = new Map<string, ResolvedScheduleMeta>()
+    const scheduleService = getOptionalService(this.ctx, 'schedule') as ScheduleServiceLike | undefined
+    if (scheduleService !== undefined && typeof scheduleService.list === 'function') {
+      try {
+        let offset = 0
+        const pageSize = 100
+        const maxPages = 5
+        for (let page = 0; page < maxPages; page += 1) {
+          const res = await scheduleService.list({ limit: pageSize, offset })
+          const items = res.items ?? []
+          for (const entry of items) {
+            if (entry.id.length === 0) continue
+            const status = entry.status === 'paused' || entry.status === 'ended' ? entry.status : 'active'
+            const meta: ResolvedScheduleMeta = {
+              id: entry.id,
+              title: typeof entry.title === 'string' && entry.title.trim().length > 0 ? entry.title.trim() : entry.id,
+              status,
+            }
+            schedulesById.set(meta.id, meta)
+            if (
+              (entry.target?.kind === 'session' || entry.target?.kind === 'new_once')
+              && typeof entry.target.sessionId === 'string'
+              && entry.target.sessionId.length > 0
+            ) {
+              scheduleBySession.set(entry.target.sessionId, meta)
+            }
+            if (typeof entry.lastDelivery?.targetSessionId === 'string' && entry.lastDelivery.targetSessionId.length > 0) {
+              scheduleBySession.set(entry.lastDelivery.targetSessionId, meta)
+            }
+            if (entry.target?.kind === 'new' && typeof scheduleService.history === 'function') {
+              try {
+                const hist = await scheduleService.history({ id: entry.id, limit: 100 })
+                for (const rec of hist.records ?? []) {
+                  if (typeof rec.targetSessionId === 'string' && rec.targetSessionId.length > 0) {
+                    scheduleBySession.set(rec.targetSessionId, meta)
+                  }
+                }
+              } catch (histError: unknown) {
+                // One unreadable schedule history never blocks usage metadata assembly.
+                void histError
+              }
+            }
+          }
+          if (items.length < pageSize) break
+          offset += pageSize
+        }
+      } catch (error: unknown) {
+        // Schedule service listing error degrades gracefully to session-only grouping.
+        void error
+      }
+    }
+
+    const projectionCache = getOptionalService(this.ctx, 'sessionProjectionCache') as ProjectionCacheLike | undefined
+    const resolveTitleForHeader = (header: SessionHeaderLike): string => {
+      if (projectionCache !== undefined && typeof projectionCache.checkpointRowsForHeader === 'function') {
+        try {
+          const rows = projectionCache.checkpointRowsForHeader(header, { acceptLowerFormatVersion: true })
+          const titleVal = rows?.title?.val as { readonly title?: unknown } | null | undefined
+          if (typeof titleVal?.title === 'string' && titleVal.title.trim().length > 0) {
+            return titleVal.title.trim()
+          }
+          const inputVal = rows?.titleInput?.val as { readonly first?: { readonly text?: unknown } | null } | null | undefined
+          if (typeof inputVal?.first?.text === 'string' && inputVal.first.text.trim().length > 0) {
+            const snippet = inputVal.first.text.replace(/\s+/gu, ' ').trim()
+            return snippet.length > 80 ? `${snippet.slice(0, 79)}…` : snippet
+          }
+        } catch (cacheError: unknown) {
+          // Projection cache read error falls back cleanly to discovered titles or session id.
+          void cacheError
+        }
+      }
+      const discovered = this.discoveredTitles.get(header.id)
+      if (discovered !== undefined && discovered.length > 0) return discovered
+      return header.id.length > 20 ? `${header.id.slice(0, 8)}…${header.id.slice(-6)}` : header.id
+    }
+
+    const metaBySession = new Map<string, ResolvedSessionMeta>()
+    for (const [sid, header] of headersById.entries()) {
+      const ws = workspaceBySession.get(sid) ?? (header.cwd !== undefined ? workspaceByPath.get(header.cwd) : undefined)
+      const sched = scheduleBySession.get(sid)
+      metaBySession.set(sid, {
+        sessionId: sid,
+        title: resolveTitleForHeader(header),
+        origin: typeof header.origin === 'string' && header.origin.length > 0 ? header.origin : null,
+        parentSessionId: typeof header.parentSession === 'string' && header.parentSession.length > 0 ? header.parentSession : null,
+        cwd: typeof header.cwd === 'string' && header.cwd.length > 0 ? header.cwd : null,
+        createdAt: typeof header.createdAt === 'number' && Number.isFinite(header.createdAt) ? header.createdAt : null,
+        workspaceId: ws?.id ?? null,
+        workspaceTitle: ws?.title ?? null,
+        workspacePath: ws?.path ?? header.cwd ?? null,
+        scheduleId: sched?.id ?? null,
+        scheduleTitle: sched?.title ?? null,
+        scheduleStatus: sched?.status ?? null,
+        openable: true,
+      })
+    }
+
+    return { metaBySession, schedulesById }
+  }
+
+  /**
+   * Build a searchable, filterable task-grouped or session-level token usage breakdown.
+   * @param options - window, optional single-day lock, grouping, search/facet filters, sort, and pagination.
+   * @returns matched totals, filter facets, and paginated {@link UsageBreakdownItem} rows.
+   */
+  async getUsageBreakdown(options: UsageBreakdownQueryOptions = {}): Promise<UsageBreakdownReport> {
+    const now = options.now ?? Date.now()
+    await this.ensureSessionBackfilled(now)
+
+    const windowDays = Math.min(MAX_ROLLUP_DAYS, Math.max(1, Math.floor(options.days ?? 30)))
+    const tzOffset = clampTzOffset(options.tzOffset)
+    const scope = normalizeScope(options.scope)
+    const todayKey = localDateKey(now, tzOffset)
+    const dateLock = normalizeOptionalDateKey(options.date)
+    const startKey = dateLock ?? shiftDateKey(todayKey, -(windowDays - 1))
+    const endKey = dateLock ?? todayKey
+    const groupBy = normalizeUsageGroupBy(options.groupBy)
+    const sort = normalizeUsageSortKey(options.sort)
+    const kind = normalizeUsageKindFilter(options.kind)
+    const q = typeof options.q === 'string' ? options.q : ''
+    const workspaceId = typeof options.workspaceId === 'string' && options.workspaceId.trim().length > 0 && options.workspaceId !== 'all'
+      ? options.workspaceId.trim()
+      : null
+    const model = typeof options.model === 'string' && options.model.trim().length > 0 && options.model !== 'all'
+      ? options.model.trim()
+      : null
+    const limit = typeof options.limit === 'number' && Number.isFinite(options.limit) ? options.limit : 50
+    const offset = typeof options.offset === 'number' && Number.isFinite(options.offset) ? options.offset : 0
+
+    const aggregates = new Map<string, {
+      readonly sessionId: string
+      readonly bucket: UsageBucket
+      readonly models: Map<string, UsageBucket>
+      readonly purposes: Map<string, UsageBucket>
+      lastActiveAt: number | null
+    }>()
+    for (const [hourKey, entries] of this.sessionRollup.entries()) {
+      const hourEpoch = hourKeyToEpochMs(hourKey)
+      if (!Number.isFinite(hourEpoch)) continue
+      const dateKey = localDateKey(hourEpoch, tzOffset)
+      if (dateKey < startKey || dateKey > endKey) continue
+
+      for (const [rawKey, bucket] of entries.entries()) {
+        const parsed = parseSessionBucketKey(rawKey)
+        if (parsed === undefined || !matchesScope(parsed.purpose, scope)) continue
+
+        let agg = aggregates.get(parsed.sessionId)
+        if (agg === undefined) {
+          agg = {
+            sessionId: parsed.sessionId,
+            bucket: createEmptyUsageBucket(),
+            models: new Map(),
+            purposes: new Map(),
+            lastActiveAt: this.sessionLastActive.get(parsed.sessionId) ?? hourEpoch,
+          }
+          aggregates.set(parsed.sessionId, agg)
+        } else if (agg.lastActiveAt === null || hourEpoch > agg.lastActiveAt) {
+          agg.lastActiveAt = hourEpoch
+        }
+        mergeUsageBucket(agg.bucket, bucket)
+
+        const mKey = routeKey(parsed.provider, parsed.model)
+        let modelAcc = agg.models.get(mKey)
+        if (modelAcc === undefined) {
+          modelAcc = createEmptyUsageBucket()
+          agg.models.set(mKey, modelAcc)
+        }
+        mergeUsageBucket(modelAcc, bucket)
+
+        let purposeAcc = agg.purposes.get(parsed.purpose)
+        if (purposeAcc === undefined) {
+          purposeAcc = createEmptyUsageBucket()
+          agg.purposes.set(parsed.purpose, purposeAcc)
+        }
+        mergeUsageBucket(purposeAcc, bucket)
+      }
+    }
+
+    const { metaBySession, schedulesById } = await this.collectSessionMetadata()
+    return buildUsageBreakdownReport({
+      days: windowDays,
+      date: dateLock,
+      scope,
+      tzOffset,
+      todayKey,
+      groupBy,
+      sort,
+      backfillStatus: this.sessionBackfillStatus,
+      q,
+      workspaceId,
+      kind,
+      model,
+      limit,
+      offset,
+      aggregates,
+      metaBySession,
+      schedulesById,
+    })
+  }
+
+  /**
+   * Read on-demand per-turn usage details and auxiliary purpose breakdowns for one session.
+   * @param options - target `sessionId` and time-window parameters.
+   * @returns lazy {@link UsageSessionDetailReport}.
+   */
+  async getSessionUsageDetail(options: UsageSessionDetailQueryOptions): Promise<UsageSessionDetailReport> {
+    const now = options.now ?? Date.now()
+    await this.ensureSessionBackfilled(now)
+
+    const sessionId = normalizeUsageSessionId(options.sessionId)
+    const windowDays = Math.min(MAX_ROLLUP_DAYS, Math.max(1, Math.floor(options.days ?? 30)))
+    const tzOffset = clampTzOffset(options.tzOffset)
+    const todayKey = localDateKey(now, tzOffset)
+    const dateLock = normalizeOptionalDateKey(options.date)
+    const startKey = dateLock ?? shiftDateKey(todayKey, -(windowDays - 1))
+    const endKey = dateLock ?? todayKey
+
+    const { metaBySession } = await this.collectSessionMetadata()
+    const meta = metaBySession.get(sessionId)
+
+    const ledgerTotal = createEmptyUsageBucket()
+    const ledgerModels = new Map<string, UsageBucket>()
+    const ledgerPurposes = new Map<string, UsageBucket>()
+    for (const [hourKey, entries] of this.sessionRollup.entries()) {
+      const hourEpoch = hourKeyToEpochMs(hourKey)
+      if (!Number.isFinite(hourEpoch)) continue
+      const dateKey = localDateKey(hourEpoch, tzOffset)
+      if (dateKey < startKey || dateKey > endKey) continue
+      for (const [rawKey, bucket] of entries.entries()) {
+        const parsed = parseSessionBucketKey(rawKey)
+        if (parsed === undefined || parsed.sessionId !== sessionId) continue
+        mergeUsageBucket(ledgerTotal, bucket)
+        const mKey = routeKey(parsed.provider, parsed.model)
+        let modelAcc = ledgerModels.get(mKey)
+        if (modelAcc === undefined) {
+          modelAcc = createEmptyUsageBucket()
+          ledgerModels.set(mKey, modelAcc)
+        }
+        mergeUsageBucket(modelAcc, bucket)
+
+        let purposeAcc = ledgerPurposes.get(parsed.purpose)
+        if (purposeAcc === undefined) {
+          purposeAcc = createEmptyUsageBucket()
+          ledgerPurposes.set(parsed.purpose, purposeAcc)
+        }
+        mergeUsageBucket(purposeAcc, bucket)
+      }
+    }
+
+    let available = false
+    let truncated = false
+    let turns: readonly UsageTurnDetailRow[] = []
+
+    const persistence = getOptionalService(this.ctx, 'sessionPersistence') as SessionPersistenceLike | undefined
+    if (
+      sessionId !== UNATTRIBUTED_SESSION_ID
+      && persistence !== undefined
+      && typeof persistence.open === 'function'
+    ) {
+      let handle: SessionPersistenceHandleLike | undefined
+      try {
+        handle = await persistence.open(sessionId, 'read')
+        const startOffset = Math.max(0, finiteNonNegative(handle.inheritedEventCount))
+        const { events } = await handle.read(startOffset)
+        const extracted = extractSessionTurnDetails(events, startKey, endKey, tzOffset)
+        turns = extracted.turns
+        truncated = extracted.truncated
+        available = true
+      } catch (error: unknown) {
+        // Deleted or unavailable persisted session returns ledger aggregates with `available: false`.
+        void error
+      } finally {
+        if (handle !== undefined) {
+          await handle.close().catch((closeError: unknown) => {
+            // Handle close error during detail read is non-fatal.
+            void closeError
+          })
+        }
+      }
+    }
+
+    return {
+      sessionId,
+      title: meta?.title ?? (sessionId === UNATTRIBUTED_SESSION_ID ? 'Unattributed' : sessionId),
+      origin: meta?.origin ?? null,
+      parentSessionId: meta?.parentSessionId ?? null,
+      workspaceId: meta?.workspaceId ?? null,
+      workspaceTitle: meta?.workspaceTitle ?? null,
+      scheduleId: meta?.scheduleId ?? null,
+      scheduleTitle: meta?.scheduleTitle ?? null,
+      scheduleStatus: meta?.scheduleStatus ?? null,
+      openable: meta?.openable ?? false,
+      available,
+      days: windowDays,
+      date: dateLock,
+      tzOffset,
+      truncated,
+      turns,
+      byModel: finalizeModelMap(ledgerModels),
+      byPurpose: finalizePurposeMap(ledgerPurposes),
+      totals: finalizeUsageBucket(ledgerTotal),
+    }
+  }
+
   /**
    * Apply a Plan Mode enter/exit transition on a live agent outside `session.append()`.
    * Switches to `planModeRoute` on enter and restores the pre-plan route on exit unless overridden.
@@ -1132,19 +1777,30 @@ export class ModelRoutingService extends Service {
         const reasoningTokens = finiteNonNegative(lastUsage.reasoningTokens)
         const hasTokens = inputTokens + outputTokens + cacheReadTokens + cacheWriteTokens > 0
         if (!terminalError || hasTokens) {
+          const observedAt = Date.now()
+          const purpose = normalizePurpose(options.purpose)
+          const delta: Partial<UsageBucket> = {
+            requests: 1,
+            inputTokens,
+            outputTokens,
+            cacheReadTokens,
+            cacheWriteTokens,
+            reasoningTokens,
+          }
           this.recordUsage(
             options.provider,
             options.model,
-            normalizePurpose(options.purpose),
-            {
-              requests: 1,
-              inputTokens,
-              outputTokens,
-              cacheReadTokens,
-              cacheWriteTokens,
-              reasoningTokens,
-            },
-            Date.now(),
+            purpose,
+            delta,
+            observedAt,
+          )
+          this.recordSessionUsage(
+            normalizeUsageSessionId(options.sessionId),
+            options.provider,
+            options.model,
+            purpose,
+            delta,
+            observedAt,
           )
         }
       }
@@ -1167,10 +1823,46 @@ export class ModelRoutingService extends Service {
     }
   }
 
+  private recordSessionUsage(
+    sessionId: string,
+    provider: string,
+    model: string,
+    purpose: string,
+    delta: Partial<UsageBucket>,
+    epochMs = Date.now(),
+    scheduleFlush = true,
+  ): void {
+    const normalizedSession = normalizeUsageSessionId(sessionId)
+    const hour = utcHourKey(epochMs)
+    this.mergeIntoSessionRollup(hour, sessionBucketKey(normalizedSession, provider, model, purpose), delta)
+    this.bumpSessionLastActive(normalizedSession, epochMs)
+    if (scheduleFlush) {
+      this.pruneOldSessionRollupHours(epochMs)
+      this.scheduleSessionRollupFlush()
+    }
+  }
+
   private pruneOldRollupHours(now: number): void {
     const cutoff = utcHourKey(now - (MAX_ROLLUP_DAYS + 1) * MS_PER_DAY)
     for (const hour of this.rollup.keys()) {
       if (hour < cutoff) this.rollup.delete(hour)
+    }
+  }
+
+  private pruneOldSessionRollupHours(now: number): void {
+    const cutoff = utcHourKey(now - (MAX_ROLLUP_DAYS + 1) * MS_PER_DAY)
+    for (const hour of this.sessionRollup.keys()) {
+      if (hour < cutoff) this.sessionRollup.delete(hour)
+    }
+    const activeSessions = new Set<string>()
+    for (const entries of this.sessionRollup.values()) {
+      for (const key of entries.keys()) {
+        const parsed = parseSessionBucketKey(key)
+        if (parsed !== undefined) activeSessions.add(parsed.sessionId)
+      }
+    }
+    for (const sid of this.sessionLastActive.keys()) {
+      if (!activeSessions.has(sid)) this.sessionLastActive.delete(sid)
     }
   }
 
@@ -1182,6 +1874,19 @@ export class ModelRoutingService extends Service {
       this.rollupTimer = undefined
       void this.flushRollup().catch((error: unknown) => {
         // Background usage rollup write errors are non-fatal to live sessions.
+        void error
+      })
+    }, ROLLUP_FLUSH_DELAY_MS)
+  }
+
+  private scheduleSessionRollupFlush(): void {
+    if (this.sessionRollupFile === undefined || this.disposed) return
+    this.sessionRollupDirty = true
+    if (this.sessionRollupTimer !== undefined) return
+    this.sessionRollupTimer = setTimeout(() => {
+      this.sessionRollupTimer = undefined
+      void this.flushSessionRollup().catch((error: unknown) => {
+        // Background session usage rollup write errors are non-fatal to live sessions.
         void error
       })
     }, ROLLUP_FLUSH_DELAY_MS)
@@ -1208,6 +1913,28 @@ export class ModelRoutingService extends Service {
     await this.writeQueue
   }
 
+  private async flushSessionRollup(): Promise<void> {
+    if (this.sessionRollupFile === undefined) return
+    await this.ensureLoaded()
+    if (!this.sessionRollupDirty) return
+    this.sessionRollupDirty = false
+    const target = this.sessionRollupFile
+    const hoursObj: Record<string, Record<string, UsageBucket>> = {}
+    for (const [hour, entries] of this.sessionRollup.entries()) {
+      hoursObj[hour] = Object.fromEntries(entries.entries())
+    }
+    const payload: PersistedSessionRollupFileV1 = {
+      version: 1,
+      ledgerStartedAt: this.sessionLedgerStartedAt,
+      backfillCompleted: this.sessionBackfillCompleted,
+      backfilledSessionIds: [...this.sessionBackfilledIds],
+      sessionLastActive: Object.fromEntries(this.sessionLastActive.entries()),
+      hours: hoursObj,
+    }
+    this.writeQueue = this.writeQueue.then(() => atomicWriteJson(target, payload), () => atomicWriteJson(target, payload))
+    await this.writeQueue
+  }
+
   private observeSessionEvent(session: Session, event: { readonly type: string; readonly time: number; readonly data: unknown }): void {
     switch (event.type) {
       case 'user/message': {
@@ -1228,6 +1955,13 @@ export class ModelRoutingService extends Service {
         const tracker = this.planTrackers.get(session)
         if (tracker !== undefined && tracker.active && !tracker.internalSelecting) {
           tracker.userOverrode = true
+        }
+        return
+      }
+      case 'session/title': {
+        const data = event.data as { readonly title?: unknown }
+        if (typeof data.title === 'string' && data.title.trim().length > 0) {
+          this.discoveredTitles.set(session.id, data.title.trim())
         }
         return
       }
@@ -1316,6 +2050,7 @@ export class ModelRoutingService extends Service {
 
     triedEntry.tried.add(routeKey(chosen.provider, chosen.model))
     this.recordUsage(fromProvider, fromModel, CONVERSATION_PURPOSE, { failovers: 1 }, now)
+    this.recordSessionUsage(session.id, fromProvider, fromModel, CONVERSATION_PURPOSE, { failovers: 1 }, now)
 
     try {
       appendPluginRecord(session, 'plugin:model-routing/failover', {
@@ -1411,6 +2146,63 @@ export class ModelRoutingService extends Service {
           return jsonResponse(report)
         },
       }), 'model-routing: daily usage route')
+
+      scope.effect(() => connection.fetch.register({
+        path: '/api/models.usageBreakdown',
+        methods: ['GET'],
+        requestBody: 'buffered',
+        fetch: async (request) => {
+          const url = new URL(request.url)
+          const rawDays = Number(url.searchParams.get('days') ?? '30')
+          const rawTz = url.searchParams.get('tzOffset')
+          const parsedTz = rawTz === null ? undefined : Number(rawTz)
+          const rawLimit = Number(url.searchParams.get('limit') ?? '50')
+          const rawOffset = Number(url.searchParams.get('offset') ?? '0')
+          const dateParam = url.searchParams.get('date')
+          const qParam = url.searchParams.get('q')
+          const workspaceParam = url.searchParams.get('workspaceId')
+          const modelParam = url.searchParams.get('model')
+          const report = await this.getUsageBreakdown({
+            days: Number.isFinite(rawDays) ? rawDays : 30,
+            ...(dateParam !== null ? { date: dateParam } : {}),
+            ...(parsedTz !== undefined && Number.isFinite(parsedTz) ? { tzOffset: parsedTz } : {}),
+            scope: normalizeScope(url.searchParams.get('scope')),
+            groupBy: normalizeUsageGroupBy(url.searchParams.get('groupBy')),
+            ...(qParam !== null ? { q: qParam } : {}),
+            ...(workspaceParam !== null ? { workspaceId: workspaceParam } : {}),
+            kind: normalizeUsageKindFilter(url.searchParams.get('kind')),
+            ...(modelParam !== null ? { model: modelParam } : {}),
+            sort: normalizeUsageSortKey(url.searchParams.get('sort')),
+            limit: Number.isFinite(rawLimit) ? rawLimit : 50,
+            offset: Number.isFinite(rawOffset) ? rawOffset : 0,
+          })
+          return jsonResponse(report)
+        },
+      }), 'model-routing: usage breakdown route')
+
+      scope.effect(() => connection.fetch.register({
+        path: '/api/models.usageSessionDetail',
+        methods: ['GET'],
+        requestBody: 'buffered',
+        fetch: async (request) => {
+          const url = new URL(request.url)
+          const sessionId = url.searchParams.get('sessionId')
+          if (sessionId === null || sessionId.trim().length === 0) {
+            return jsonResponse({ error: 'missing sessionId' }, 400)
+          }
+          const rawDays = Number(url.searchParams.get('days') ?? '30')
+          const rawTz = url.searchParams.get('tzOffset')
+          const parsedTz = rawTz === null ? undefined : Number(rawTz)
+          const dateParam = url.searchParams.get('date')
+          const detail = await this.getSessionUsageDetail({
+            sessionId,
+            days: Number.isFinite(rawDays) ? rawDays : 30,
+            ...(dateParam !== null ? { date: dateParam } : {}),
+            ...(parsedTz !== undefined && Number.isFinite(parsedTz) ? { tzOffset: parsedTz } : {}),
+          })
+          return jsonResponse(detail)
+        },
+      }), 'model-routing: session usage detail route')
     })
   }
 }

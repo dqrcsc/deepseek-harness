@@ -1,14 +1,21 @@
 import { describe, expect, it } from 'vitest'
 import {
   computeChartScale,
+  formatCompactDateTime,
   formatCompactTokens,
   formatPercent,
   formatSignedDeltaPercent,
   parseDailyUsageReport,
+  parseUsageBreakdownReport,
+  parseUsageSessionDetailReport,
   selectDefaultUsageDate,
   serializeDailyUsageCsv,
   serializeDailyUsageJson,
+  serializeUsageBreakdownCsv,
+  serializeUsageBreakdownJson,
   type ClientDailyUsageReport,
+  type ClientUsageBreakdownReport,
+  type ClientUsageSessionDetailReport,
 } from '../src/usage.ts'
 
 function sampleReport(): ClientDailyUsageReport {
@@ -189,5 +196,174 @@ describe('daily usage pure parsing, formatting, scaling, and export', () => {
 
     const json = serializeDailyUsageJson(report)
     expect(JSON.parse(json)).toEqual(report)
+  })
+
+  it('parses breakdown and session-detail payloads, formats timestamps, and exports breakdown CSV/JSON', () => {
+    const breakdownInput: ClientUsageBreakdownReport = {
+      days: 30,
+      date: '2026-12-12',
+      scope: 'all',
+      tzOffset: -480,
+      todayKey: '2026-12-12',
+      groupBy: 'task',
+      sort: 'totalTokens',
+      backfillStatus: 'completed',
+      totalCount: 2,
+      matchedCount: 1,
+      limit: 50,
+      offset: 0,
+      filteredTotals: {
+        requests: 6,
+        inputTokens: 1_500,
+        outputTokens: 500,
+        cacheReadTokens: 3_000,
+        cacheWriteTokens: 0,
+        reasoningTokens: 200,
+        totalInputTokens: 4_500,
+        totalTokens: 5_000,
+        cacheHitRate: 3_000 / 4_500,
+        failovers: 1,
+      },
+      facets: {
+        workspaces: [{ id: 'ws-1', label: 'Core', count: 1, totalTokens: 5_000 }],
+        models: [{ id: 'deepseek/deepseek-chat', label: 'deepseek / deepseek-chat', count: 1, totalTokens: 5_000 }],
+        kinds: [{ id: 'session', label: 'session', count: 1, totalTokens: 5_000 }],
+      },
+      items: [
+        {
+          id: 'session:sess-1',
+          groupKind: 'session',
+          title: 'Ship "v1.4.4", analytics',
+          primarySessionId: 'sess-1',
+          primarySessionOpenable: true,
+          workspaceId: 'ws-1',
+          workspaceTitle: 'Core',
+          workspacePath: '/repo/core',
+          scheduleId: null,
+          scheduleTitle: null,
+          scheduleStatus: null,
+          origin: null,
+          parentSessionId: null,
+          sessionCount: 2,
+          subagentCount: 1,
+          sidechatCount: 0,
+          lastActiveAt: Date.parse('2026-12-12T08:30:00Z'),
+          requests: 6,
+          inputTokens: 1_500,
+          outputTokens: 500,
+          cacheReadTokens: 3_000,
+          cacheWriteTokens: 0,
+          reasoningTokens: 200,
+          totalInputTokens: 4_500,
+          totalTokens: 5_000,
+          cacheHitRate: 3_000 / 4_500,
+          failovers: 1,
+          models: [
+            {
+              provider: 'deepseek',
+              model: 'deepseek-chat',
+              requests: 6,
+              inputTokens: 1_500,
+              outputTokens: 500,
+              cacheReadTokens: 3_000,
+              cacheWriteTokens: 0,
+              reasoningTokens: 200,
+              totalInputTokens: 4_500,
+              totalTokens: 5_000,
+              cacheHitRate: 3_000 / 4_500,
+              failovers: 1,
+            },
+          ],
+          purposes: [],
+          sessions: [
+            {
+              sessionId: 'sess-1',
+              title: 'Ship "v1.4.4", analytics',
+              origin: null,
+              parentSessionId: null,
+              workspaceId: 'ws-1',
+              workspaceTitle: 'Core',
+              scheduleId: null,
+              scheduleTitle: null,
+              openable: true,
+              lastActiveAt: Date.parse('2026-12-12T08:30:00Z'),
+              requests: 6,
+              inputTokens: 1_500,
+              outputTokens: 500,
+              cacheReadTokens: 3_000,
+              cacheWriteTokens: 0,
+              reasoningTokens: 200,
+              totalInputTokens: 4_500,
+              totalTokens: 5_000,
+              cacheHitRate: 3_000 / 4_500,
+              failovers: 1,
+              models: [],
+              purposes: [],
+            },
+          ],
+        },
+      ],
+    }
+
+    const parsedBreakdown = parseUsageBreakdownReport(breakdownInput)
+    expect(parsedBreakdown).toBeDefined()
+    expect(parsedBreakdown?.items).toHaveLength(1)
+    expect(parsedBreakdown?.items[0]?.sessions).toHaveLength(1)
+    expect(parseUsageBreakdownReport(null)).toBeUndefined()
+    expect(parseUsageBreakdownReport({ days: 7, todayKey: 'invalid' })).toBeUndefined()
+
+    const detailInput: ClientUsageSessionDetailReport = {
+      sessionId: 'sess-1',
+      title: 'Ship analytics',
+      origin: null,
+      parentSessionId: null,
+      workspaceId: 'ws-1',
+      workspaceTitle: 'Core',
+      scheduleId: null,
+      scheduleTitle: null,
+      scheduleStatus: null,
+      openable: true,
+      available: true,
+      days: 30,
+      date: null,
+      tzOffset: -480,
+      truncated: false,
+      turns: [
+        {
+          turn: 1,
+          startedAt: Date.parse('2026-12-12T08:00:00Z'),
+          promptPreview: 'Add task breakdown',
+          steps: 2,
+          toolCalls: 3,
+          requests: 2,
+          inputTokens: 500,
+          outputTokens: 200,
+          cacheReadTokens: 1_000,
+          cacheWriteTokens: 0,
+          reasoningTokens: 50,
+          totalInputTokens: 1_500,
+          totalTokens: 1_700,
+          cacheHitRate: 1_000 / 1_500,
+          failovers: 0,
+          models: [],
+        },
+      ],
+      byModel: [],
+      byPurpose: [],
+      totals: breakdownInput.filteredTotals,
+    }
+    const parsedDetail = parseUsageSessionDetailReport(detailInput)
+    expect(parsedDetail?.turns).toHaveLength(1)
+    expect(parsedDetail?.turns[0]?.promptPreview).toBe('Add task breakdown')
+    expect(parseUsageSessionDetailReport({ sessionId: '' })).toBeUndefined()
+
+    expect(formatCompactDateTime(null)).toBe('—')
+    expect(formatCompactDateTime(0)).toBe('—')
+    expect(formatCompactDateTime(Date.parse('2026-12-12T08:30:00Z'))).toMatch(/^\d{2}-\d{2} \d{2}:\d{2}$/u)
+
+    const csv = serializeUsageBreakdownCsv(parsedBreakdown!)
+    expect(csv.startsWith('\uFEFFgroup_kind,title,id,primary_session_id,')).toBe(true)
+    expect(csv).toContain('session,"Ship ""v1.4.4"", analytics",session:sess-1,sess-1,Core,,2,1,0,6,1500,3000,0,4500,500,200,5000,0.6667,1,deepseek/deepseek-chat,2026-12-12T08:30:00.000Z')
+    expect(JSON.parse(serializeUsageBreakdownJson(parsedBreakdown!))).toEqual(parsedBreakdown)
   })
 })

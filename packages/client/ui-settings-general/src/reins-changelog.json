@@ -2,6 +2,65 @@
   "schemaVersion": 1,
   "releases": [
     {
+      "version": "v1.4.4",
+      "date": "2026-12-17",
+      "title": {
+        "zh": "Token 用量看板升级：任务 -> 会话明细检索、轮次下钻与一键直达",
+        "en": "Token Usage drill-down: task-to-session search, turn breakdown, and direct session navigation"
+      },
+      "summary": {
+        "zh": "在每日 Token 用量看板新增独立会话级用量账本与「任务 / 会话明细检索」模块：支持按任务归集主对话、子代理、Sidechat 及定时任务全部历史执行消耗，支持关键词搜索、工作区/类型/模型/单日联动筛选、按需展开每轮对话提示词与工具步数明细，并一键直达目标会话或导出当前筛选结果的 CSV/JSON。",
+        "en": "Adds a dedicated session-attributed usage ledger and a searchable Task -> Session breakdown to Token Usage: rolls up subagents, sidechats, auxiliary calls, and scheduled task runs, supports keyword search plus workspace/kind/model/single-day filters, lazily loads per-turn prompt and tool-step details, jumps straight to any openable session, and exports filtered CSV or JSON."
+      },
+      "highlights": [
+        {
+          "id": "v1.4.4-task-session-rollup-and-search",
+          "kind": "feature",
+          "title": {
+            "zh": "任务 -> 会话双向归集与多维度实时检索",
+            "en": "Task-to-session rollup with multi-facet search and filtering"
+          },
+          "description": {
+            "zh": "新增「按任务归集」与「独立会话」双视角切换：任务视角自动合并主会话及其子代理、Sidechat 与后台辅助调用，并将定时任务多次投递的关联会话合并统计；支持按标题、会话 ID、定时任务、工作区与模型搜索筛选，并可从每日柱状图一键锁定单日明细。",
+            "en": "Switch between Task rollup and standalone Session views: task rollup merges subagents, sidechats, auxiliary calls, and all scheduled task deliveries, with live search by title, session ID, schedule, workspace, or model plus single-day locking from the daily chart."
+          },
+          "action": {
+            "kind": "open-usage",
+            "label": {
+              "zh": "查看用量明细",
+              "en": "Open Token Usage"
+            }
+          }
+        },
+        {
+          "id": "v1.4.4-lazy-turn-drilldown-and-export",
+          "kind": "feature",
+          "title": {
+            "zh": "轮次级按需下钻、一键打开会话与筛选结果导出",
+            "en": "On-demand turn drill-down, one-click session jump, and filtered export"
+          },
+          "description": {
+            "zh": "展开任意任务即可查看所有关联会话的独立消耗并按需加载每轮提示词摘要、步骤与工具调用次数及缓存命中率；支持一键跳转打开原始会话，或将当前筛选出的任务/会话明细导出为 CSV 或 JSON。",
+            "en": "Expand any task to inspect linked sessions and lazily load per-turn prompt previews, step/tool counts, and cache hit rates; jump directly into openable sessions or export the current filtered breakdown to CSV or JSON."
+          },
+          "action": { "kind": "none" }
+        },
+        {
+          "id": "v1.4.4-sidecar-session-ledger-backfill",
+          "kind": "improvement",
+          "title": {
+            "zh": "90 天独立会话账本与历史幂等回填",
+            "en": "90-day sidecar session ledger with idempotent historical backfill"
+          },
+          "description": {
+            "zh": "新增独立持久化的 usage-sessions.json 账本（与原有 usage-rollup.json 完全兼容互不干扰），首次查看自动幂等回填近 90 天本地历史会话并严格跳过 Fork/Sidechat 继承前缀，确保升级后即可检索历史任务消耗。",
+            "en": "Stores session-attributed hourly counters in a separate usage-sessions.json sidecar (fully preserving usage-rollup.json v2) and idempotently backfills 90 days of local sessions while skipping fork-inherited prefixes."
+          },
+          "action": { "kind": "none" }
+        }
+      ]
+    },
+    {
       "version": "v1.4.3",
       "date": "2026-12-16",
       "title": {

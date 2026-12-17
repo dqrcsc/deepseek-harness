@@ -2,7 +2,7 @@
  * Full-width left-sidebar Token Usage dashboard (Codex-style daily stacked bars,
  * KPI summary cards, single-day drill-down, purpose split, and per-model breakdown).
  */
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import clsx from 'clsx'
 import {
   Button,
@@ -24,11 +24,15 @@ import {
   serializeDailyUsageJson,
   type ClientDailyUsagePoint,
   type ClientDailyUsageReport,
+  type ClientUsageGroupBy,
+  type ClientUsageKindFilter,
+  type ClientUsageSortKey,
   type UsageScopeFilter,
   type UsageWindowDays,
 } from '../usage.ts'
 import type { SettingsKey } from './locales.ts'
 import type { UsageDashboardView } from './usage-source.ts'
+import { UsageBreakdownSection } from './UsageBreakdownSection.tsx'
 import css from './UsageDashboardPage.module.css'
 
 /** Injected state and actions for {@link UsageDashboardPage}. */
@@ -43,6 +47,30 @@ export interface UsageDashboardInjected {
   readonly onSelectScope: (scope: UsageScopeFilter) => void
   /** Persist the inspected local calendar date for the drill-down strip. */
   readonly onSelectDate: (date: string) => void
+  /** Lock or unlock the task/session breakdown to a single local calendar date. */
+  readonly onChangeDateLock?: ((date: string | null) => void) | undefined
+  /** Switch task vs standalone session breakdown grouping. */
+  readonly onChangeGroupBy?: ((groupBy: ClientUsageGroupBy) => void) | undefined
+  /** Update the free-text breakdown search query. */
+  readonly onChangeSearch?: ((query: string) => void) | undefined
+  /** Filter breakdown by workspace id or `"all"`. */
+  readonly onChangeWorkspace?: ((workspaceId: string) => void) | undefined
+  /** Filter breakdown by source kind. */
+  readonly onChangeKind?: ((kind: ClientUsageKindFilter) => void) | undefined
+  /** Filter breakdown by `provider/model` or `"all"`. */
+  readonly onChangeModel?: ((model: string) => void) | undefined
+  /** Change breakdown sort metric. */
+  readonly onChangeSort?: ((sort: ClientUsageSortKey) => void) | undefined
+  /** Reset all breakdown search, facet, and date-lock filters. */
+  readonly onResetBreakdownFilters?: (() => void) | undefined
+  /** Navigate to another breakdown page. */
+  readonly onChangeBreakdownPage?: ((page: number) => void) | undefined
+  /** Retry loading breakdown after a failure. */
+  readonly onRetryBreakdown?: (() => void) | undefined
+  /** Lazily load per-turn details for one session. */
+  readonly onLoadSessionDetail?: ((sessionId: string, force?: boolean) => void) | undefined
+  /** Open one session directly in the main workspace conversation surface. */
+  readonly onOpenSession?: ((sessionId: string) => void) | undefined
 }
 
 /** Full component props for {@link UsageDashboardPage}. */
@@ -193,6 +221,18 @@ export function UsageDashboardPage({
   onSelectDays,
   onSelectScope,
   onSelectDate,
+  onChangeDateLock,
+  onChangeGroupBy,
+  onChangeSearch,
+  onChangeWorkspace,
+  onChangeKind,
+  onChangeModel,
+  onChangeSort,
+  onResetBreakdownFilters,
+  onChangeBreakdownPage,
+  onRetryBreakdown,
+  onLoadSessionDetail,
+  onOpenSession,
   t,
 }: UsageDashboardPageProps) {
   const view = useUsage(snapshot => snapshot)
@@ -231,17 +271,22 @@ export function UsageDashboardPage({
     [report],
   )
 
-  const handleExportCsv = (): void => {
+  const handleExportCsv = useCallback((): void => {
     if (report === null) return
     const csv = serializeDailyUsageCsv(report)
     triggerFileDownload(`reins-token-usage-${String(report.days)}d-${report.todayKey}.csv`, csv, 'text/csv;charset=utf-8')
-  }
+  }, [report])
 
-  const handleExportJson = (): void => {
+  const handleExportJson = useCallback((): void => {
     if (report === null) return
     const json = serializeDailyUsageJson(report)
     triggerFileDownload(`reins-token-usage-${String(report.days)}d-${report.todayKey}.json`, json, 'application/json;charset=utf-8')
-  }
+  }, [report])
+
+  const noop = useCallback((): void => {}, [])
+  const handleDownloadFile = useCallback((filename: string, content: string, mimeType: string): void => {
+    triggerFileDownload(filename, content, mimeType)
+  }, [])
 
   const deltaLabel = report === null ? null : formatSignedDeltaPercent(report.today.vs7dAvgRatio)
   const hasAnyUsage = report !== null && (report.totals.totalTokens > 0 || report.totals.requests > 0)
@@ -577,6 +622,27 @@ export function UsageDashboardPage({
                             {inspectedDay.date === report.todayKey && (
                               <span className={css.todayTag}>{t('reins.usage.day.todayBadge')}</span>
                             )}
+                            {onChangeDateLock !== undefined && (
+                              <button
+                                type="button"
+                                className={clsx(
+                                  css.dayFilterBtn,
+                                  view.breakdownDateLock === inspectedDay.date && css.dayFilterBtnActive,
+                                )}
+                                data-usage-lock-day={inspectedDay.date}
+                                onClick={() => {
+                                  onChangeDateLock(
+                                    view.breakdownDateLock === inspectedDay.date ? null : inspectedDay.date,
+                                  )
+                                }}
+                              >
+                                {t(
+                                  view.breakdownDateLock === inspectedDay.date
+                                    ? 'reins.usage.day.clearDayFilter'
+                                    : 'reins.usage.day.filterDay',
+                                )}
+                              </button>
+                            )}
                           </div>
                           <span className={css.dayDetailTotal}>
                             {t('reins.usage.day.summary', {
@@ -626,6 +692,24 @@ export function UsageDashboardPage({
                       </div>
                     )}
                   </section>
+
+                  <UsageBreakdownSection
+                    view={view}
+                    onChangeGroupBy={onChangeGroupBy ?? noop}
+                    onChangeSearch={onChangeSearch ?? noop}
+                    onChangeWorkspace={onChangeWorkspace ?? noop}
+                    onChangeKind={onChangeKind ?? noop}
+                    onChangeModel={onChangeModel ?? noop}
+                    onChangeSort={onChangeSort ?? noop}
+                    onChangeDateLock={onChangeDateLock ?? noop}
+                    onResetFilters={onResetBreakdownFilters ?? noop}
+                    onChangePage={onChangeBreakdownPage ?? noop}
+                    onRetryBreakdown={onRetryBreakdown ?? onRefresh}
+                    onLoadSessionDetail={onLoadSessionDetail ?? noop}
+                    onOpenSession={onOpenSession}
+                    onDownloadFile={handleDownloadFile}
+                    t={t}
+                  />
 
                   {view.scope === 'all' && purposeSplit !== null && purposeSplit.totalTokens > 0 && (
                     <section className={css.card} data-usage-purpose-card="">

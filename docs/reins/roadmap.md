@@ -1,6 +1,6 @@
 # Reins 升级路线图与防冲突架构公约（`v1.1` – `v1.7`）
 
-本路线图基于 Reins 初始基线 `reins-v1.0.11`（上游对齐 `dsh-v0.2.3-alpha.3`）演进，当前已发布至 `reins-v1.4.3`（上游已对齐 `dsh-v0.3.0-rc.2`），并围绕核心使用场景做显式加权：**数据分析与探查、PPT 编写、方案设计等混合知识工作 > 纯大型代码开发**。后续规划采用**单主题小版本快发**策略，优先交付每天高频可感知的核心体验闭环。
+本路线图基于 Reins 初始基线 `reins-v1.0.11`（上游对齐 `dsh-v0.2.3-alpha.3`）演进，当前已发布至 `reins-v1.4.4`（上游已对齐 `dsh-v0.3.0-rc.2`），并围绕核心使用场景做显式加权：**数据分析与探查、PPT 编写、方案设计等混合知识工作 > 纯大型代码开发**。后续规划采用**单主题小版本快发**策略，优先交付每天高频可感知的核心体验闭环。
 
 ## 1. 现状基线与真实缺口校准
 
@@ -27,9 +27,9 @@
 
 | 容易冲突的功能组 | 统一防冲突契约 |
 |---|---|
-| Sidechat vs Branch vs 编辑重发 / Rewind | 严格遵守 append-only Session 日志铁律。`Sidechat` 为临时右栏 fork（`origin: 'side'`，不入左栏）；`Branch` 为主栏新建分支对话；`v1.5.2` 的编辑重发与换模型重试、`v1.7` 的 `Rewind` 均不删改旧事件，统一通过历史切点 `session.fork()`（`Rewind` 叠加工作区快照还原）实现。 |
+| Sidechat vs Branch vs 编辑重发 / Rewind | 严格遵守 append-only Session 日志铁律。`Sidechat` 为临时右栏 fork（`origin: 'side'`，不入左栏）；`Branch` 为主栏新建分支对话；`v1.5.2` 的编辑重发与换模型重试通过上游 `conversation.chat.user-actions` / `assistant-actions` 插槽调用按精确 `seq` 切分的 `sessionData.fork()`、`v1.7` 的 `Rewind` 叠加工作区快照还原，均不删改旧事件。 |
 | Steer vs Queue vs Approval/Question | 当会话阻塞于 `approval`、`plan-review` 或 `question` 时，禁止触发即时 `steer`，并提示先完成当前阻塞交互；`QueueDock` 清晰分栏展示 `next-step`（即将注入下一步）与 `next-turn`（排队下一轮）。 |
-| Plan / Markdown / HTML / PPT / Excel / Diff 批注、轻编辑与截图框选 | 严禁各预览器与截图工具各自造批注/画框 UI。由统一的 Review Annotation Bus 维护草稿池、原位定位锚点与一键回喂动作，各预览器仅提供轻量 Anchor Provider（划词 / 自动页码 / Sheet / 行号 / 画面框选坐标），截图轻量标注复用同一几何标注层；`v1.5.1` 的右侧栏轻编辑仅面向文本类文件局部微调，经工作区边界受控写路由落盘，写前自动触发 `artifact-snapshots` 留备份且不污染待发送批注池。 |
+| Plan / Markdown / HTML / PPT / Excel / Diff 批注、轻编辑与截图框选 | 严禁各预览器与截图工具各自造批注/画框 UI。由统一的 Review Annotation Bus 维护草稿池、原位定位锚点与一键回喂动作，各预览器仅提供轻量 Anchor Provider（划词 / 自动页码 / Sheet / 行号 / 画面框选坐标），截图轻量标注复用同一几何标注层；`v1.5.1` 的右侧栏轻编辑复用 `ui-sidebar-documentpreview` 内置的 CodeMirror 6（面向文本类文件局部微调），经工作区边界受控写路由落盘，写前自动触发 `artifact-snapshots` 留备份且不污染待发送批注池，并保证 CM6 虚拟滚动模式下的划词批注兼容。 |
 | 非 Git 目录快照 vs Git `workspace-changes` | 文件历史、可视化对比与回滚抽象为统一接口：非 Git 目录与日常文稿走基于内容哈希的持久化 Turn 快照（同时覆盖 `file-tool`、Python/Bash 产物与 `v1.5.1` 轻编辑写前备份），`v1.6.0` 复用同一快照 Blob 与 `office-kit` 磁盘缓存提供多稿可视化对比；Git 仓库在 `v1.7` 升级为完整 Git 工作区联合回滚，UI 入口唯一。 |
 | 多模型熔断路由 vs 网络层 GeoIP Failover | 网络层（`dsh-network-proxy`）只负责传输连通与节点切换；模型路由层（`v1.3`）只负责 429、配额、超时与场景分流。主会话切备选模型必记录新 `request/header` 以保护 KV Cache 与日志可回放性。 |
 | Worktree / Forge PR vs 混合知识工作区 | 所有 Git 强依赖能力（Worktree 隔离、Forge PR 面板）做成按需可选 Bundle，仅在当前目录检测到 `.git` 时露出入口，不干扰数据分析/PPT/方案目录。 |
@@ -47,10 +47,11 @@ flowchart LR
     V132 -.-> V14
     V14 --> V141["v1.4.1 / v1.4.2 代理更新加固<br/>系统代理自动发现 / Range断点续传 / 离线激活 / 连接即时释放"]
     V141 --> V143["v1.4.3 上游 dsh-v0.3.0-rc.2 内核同步<br/>IM机器人 / 重启续跑 / CUA正式版+动效 / Node 24.22.3"]
-    V143 --> V150["v1.5.0 交付最后一公里<br/>富文本复制 / 一键导出docx·pdf·单文件html"]
-    V150 --> V151["v1.5.1 右侧栏轻编辑保存<br/>文本预览轻编辑 / 写前自动快照防丢稿"]
-    V151 --> V152["v1.5.2 高频对话控场<br/>一键编辑重发 / 换模型重试"]
-    V152 --> V153["v1.5.3 上下文透视与引导压缩<br/>上下文占用拆解 / 带重点保留/compact"]
+    V143 --> V144["v1.4.4 用量看板明细与任务检索<br/>任务归集 / 会话检索 / 轮次下钻 / 一键直达"]
+    V144 --> V150["v1.5.0 交付最后一公里<br/>富文本复制 / 一键导出docx·pdf·单文件html"]
+    V150 --> V151["v1.5.1 右侧栏轻编辑保存<br/>复用CM6轻编辑 / 写前快照 / CM6批注兼容"]
+    V151 --> V152["v1.5.2 高频对话控场<br/>插槽式编辑重发 / 换模型重试"]
+    V152 --> V153["v1.5.3 上下文细分与引导压缩<br/>扩展ContextMeter细项 / 带重点保留/compact"]
     V153 --> V160["v1.6.0 多稿可视化对比与产出物总览<br/>PPT·PDF·Word·图同页对比 / 会话产出物清单"]
     V160 --> V161["v1.6.1 Excel/CSV 数据探查增强<br/>列统计画像 / 选中列快捷图表预览"]
     V161 --> V17["v1.7 可选工程进阶包<br/>Git Worktree并发 / Forge PR面板 / Git联合Rewind"]
@@ -125,33 +126,42 @@ flowchart LR
 
 全量吸收上游 `dsh-v0.3.0-rc.2` 内核同时完整保留 Reins 独立发行口径与全部自有特性（变更记录见 [reins-changelog.json](../../packages/client/ui-settings-general/src/reins-changelog.json)）：
 
-1. 内核升级至 `dsh-v0.3.0-rc.2`（`SessionStore` / `SessionData` 拆分、Node `24.22.3` + Python `3.12.14` 锁定运行时、CodeMirror 6 虚拟滚动源码预览）；
-2. 纳入内置可选包 `@deepseek-ai/dsh-im-bundle`（飞书 / QQ 机器人）与 `@deepseek-ai/dsh-session-auto-resume`（Host 重启断点续跑恢复卡片），保持 `@deepseek-ai/dsh-remote-config` 默认关闭；
-3. Computer Use 切换至正式路径 `packages/computer-use/cua-*`（含 Windows `net48` Helper），并在 Reins 发布打包中同步内置 `@deepseek-ai/dsh-cua-animations` 原生窗口边框与指针动效。
+1. 内核升级至 `dsh-v0.3.0-rc.2`（`SessionStore` / `SessionData` 拆分、按精确事件 `seq` 分叉的 `sessionData.fork()`、Node `24.22.3` + Python `3.12.14` 锁定运行时、CodeMirror 6 虚拟滚动源码预览与 `libreoffice-kit 0.2.5`）；
+2. 纳入内置可选包 `@deepseek-ai/dsh-im-bundle`（飞书 / QQ 机器人）、`@deepseek-ai/dsh-session-auto-resume`（Host 重启断点续跑恢复卡片）与 `@deepseek-ai/dsh-client-ui-connectors`（官方连接器 + 图形化 MCP 管理与 Codex / Claude Code MCP 一键导入），保持 `@deepseek-ai/dsh-remote-config` 默认关闭；后续可按需评估将 `session-auto-resume` 与 `client-ui-connectors` 纳入 `REINS_DEFAULT_OPTIONAL_BUNDLES` 默认开启；
+3. Computer Use 切换至正式路径 `packages/computer-use/cua-*`（含 Windows `net48` Helper），并在 Reins 发布打包中同步内置 `@deepseek-ai/dsh-cua-animations` 原生窗口边框与指针动效；
+4. 同步到位多项高价值上游能力：`deepseek-chat-import` 转正并集成至「设置 → 通用 → 数据管理」（支持账号一键导入与 5 GiB ZIP64，配合 `v1.1` Skills 多源发现与 `client-ui-connectors` MCP 导入，生态迁移闭环已完整具备）、`ContextMeter` 三段占比面板、`Chat` 纯对话预设、拖拽历史会话到输入框引用、`Sidechat` 划词直开与引用回主草稿，以及 `conversation.chat.user-actions` / `assistant-actions` 独立插槽。
+
+### `v1.4.4`（已发布 · 插队快发）· 用量看板明细、任务→Session 检索与轮次下钻
+
+紧接 `v1.4.3` 推出的独立快发版，在 `v1.3.2` 每日 Token 用量看板之上补齐「按任务归集 / 按独立会话检索、统计、轮次明细下钻与一键直达会话」闭环，详细设计见 [v1.4.4-usage-drilldown-design.md](v1.4.4-usage-drilldown-design.md)：
+
+1. **会话级热聚合账本（`usage-sessions.json` v1）与历史回填**：复用 `ctx.on('llm/stream')` 全量透传的 `sessionId` 实时记账，独立于 `usage-rollup.json`（v2 向后兼容）落盘 90 天小时级会话索引，并在首次查询时幂等回填历史持久化会话（跳过 `inheritedEventCount` 防 Fork 翻倍）；
+2. **双视角任务→Session 归集统计与多维检索**：提供 `GET /api/models.usageBreakdown`，支持「按任务归集」（主会话自动归集其 Subagent、Sidechat 与后台辅助调用；定时任务 `Schedule` 自动归集全部关联与投放会话）与「按独立会话」双视角切换，联动关键词搜索、单日锁定、工作区、来源类型、模型与排序，并实时汇总当前检索结果总 Token 与缓存命中率；
+3. **轮次级明细懒加载、一键跳转与明细导出**：提供 `GET /api/models.usageSessionDetail` 按需读取单会话每轮（Turn）提问摘要、步数、工具调用数、模型与 Token 消耗；支持一键直达原会话（`uiWorkspace.openSession`）及当前筛选明细 CSV / JSON 导出。
 
 ### `v1.5.x` · 顺手微调、丝滑控场与体面交付（单主题小版本快发系列）
 
-聚焦日常数据分析、PPT 与方案写作中最频繁的 4 个核心体验卡点，拆分为 4 个低耦合小版本逐个快发：
+聚焦日常数据分析、PPT 与方案写作中最频繁的 4 个核心体验卡点，充分复用 `dsh-v0.3.0-rc.2` 新底座，拆分为 4 个低耦合小版本逐个快发：
 
 #### `v1.5.0` · 交付最后一公里：富文本复制与一键干净导出
 
 1. **富文本复制（Rich Text Clipboard）**：对话回复条、Markdown 预览与表格预览支持一键复制富文本（`ClipboardItem` 同时写入 `text/html` 与 `text/plain`），直接粘贴到飞书、钉钉、Word、邮件或 Notion 时完整保留标题层级、加粗、清晰表格与渲染后的 Mermaid / 公式；
-2. **干净交付件一键导出**：Markdown / HTML 预览及单条总结支持一键导出排版美观的 `.docx`、`.pdf` 与独立单文件 `.html`（内联样式与图表图片），复用仓库已内置的 `office-kit` LibreOffice 转换能力，免装外部 Pandoc 或额外浏览器。
+2. **干净交付件一键导出**：Markdown / HTML 预览及单条总结支持一键导出排版美观的 `.docx`、`.pdf` 与独立单文件 `.html`（内联样式与图表图片），复用仓库已内置的 `office-kit`（`libreoffice-kit 0.2.5`）转换能力，免装外部 Pandoc 或额外浏览器。
 
 #### `v1.5.1` · 右侧栏轻编辑与即时保存
 
-1. **最后 5% 顺手自改**：Markdown / HTML / Code / JSON / YAML / CSV 预览支持一键切换轻编辑模式与 `Cmd/Ctrl+S` 保存，避免改几个字或调一个数字也要等大模型跑一轮；
-2. **安全边界与防丢稿闭环**：新增受工作区边界校验的轻量写回路由，每次手动保存前自动触发 `artifact-snapshots` 写入 `pre-edit` 备份，保存后即时刷新预览并供 AI 下轮直接读取。
+1. **复用 CodeMirror 6 实现最后 5% 顺手自改**：直接复用 `ui-sidebar-documentpreview` 已内置的 CodeMirror 6，支持 Markdown / HTML / Code / JSON / YAML / CSV 预览一键切换轻编辑模式与 `Cmd/Ctrl+S` 保存，零新增编辑器依赖；
+2. **安全边界、防丢稿与 CM6 批注兼容**：新增受工作区边界校验的轻量写回路由，每次手动保存前自动触发 `artifact-snapshots` 写入 `pre-edit` 备份，保存后即时刷新预览并供 AI 下轮直接读取；同步验证并补齐 `v1.4` 代码划词批注在「新版文件预览（CM6 虚拟滚动）」模式下的定位兼容。
 
 #### `v1.5.2` · 高频对话控场：一键编辑重发与换模型重试
 
-1. **原位编辑并重跑**：用户消息提供「编辑并重跑」，一步修改原需求并开启新分支重新执行，省去手动分支、复制、粘贴的多步操作；
-2. **重新生成与换模型重试**：AI 回复提供「重新生成」与「换模型重试」，底层统一复用 append-only `session.fork()`，完整保留历史记录与可回放性。
+1. **低侵入插槽式原位编辑并重跑**：通过上游 `conversation.chat.user-actions` 插槽为用户消息提供「编辑并重跑」，一步修改原需求并开启新分支重新执行，零侵入上游聊天流核心；
+2. **重新生成与换模型重试**：通过 `conversation.chat.assistant-actions` 插槽为 AI 回复提供「重新生成」与「换模型重试」，底层统一复用按精确事件 `seq` 切分的 append-only `sessionData.fork()`，完整保留历史记录与可回放性。
 
-#### `v1.5.3` · 上下文透视与引导式压缩
+#### `v1.5.3` · 上下文细分透视与引导式压缩
 
-1. **上下文占用透视**：扩展 `token-meter` 拆解投影，点击上下文用量条即可查看当前构成（系统提示与记忆 / 工具定义 / 对话正文 / 工具大输出 / 图片附件），定位长对话变慢与缓存抖动的根因；
-2. **引导式主动压缩**：扩展 `/compact` 与前端压缩面板，支持输入一句「保留重点」（如保留已确认指标口径与当前方案大纲）触发定向上下文精简。
+1. **扩展现有 `ContextMeter` 细分占用**：复用上游已有的 `ContextMeter` 三段占比面板（系统提示 / 工具定义 / 对话消息），进一步拆解 `messageTokens` 中的**大工具输出**、**图片附件**以及**记忆 / Context Pack** 占用占比，精准定位长对话变慢与缓存抖动的根因；
+2. **面板直达引导式压缩**：在 `ContextMeter` 面板内嵌一键压缩入口，并扩展 `/compact` 支持输入一句「保留重点」（如保留已确认指标口径与当前方案大纲）触发定向上下文精简。
 
 ### `v1.6.x` · 多稿验收与数据探查（单主题小版本快发系列）
 
@@ -171,7 +181,7 @@ flowchart LR
 
 面向偶尔的重度软件工程，严格按需开启，不增加非代码工作区复杂度：
 
-1. 封装上游 `worktree` + `forge-bundle`，仅 Git 仓库可见的独立 Worktree 并发会话与 PR 合并闭环；
+1. 收编上游已强化的 `worktree` + `forge-bundle`（支持右侧栏 PR 审阅 Tab、`glab` 登录态与 worktree 分支前缀记忆），仅 Git 仓库可见独立 Worktree 并发会话与 PR 合并闭环；
 2. Git 仓库下将 `v1.2` 的回退入口无缝升级为对话分支加 Git 工作区联合 Rewind。
 
 ## 5. 暂缓 / 按需备选池
@@ -179,5 +189,4 @@ flowchart LR
 以下方向因日常使用频率较低或上游已提供可手动开启的实验包，当前暂不投入开发，保留为按需重新排期的备选池：
 
 - **桌面级独立壳层**：PWA Manifest / 图标 Reins 品牌化与 `reins app`（Chromium `--app=` 独立无地址栏窗口 + 快捷唤起）；
-- **本地 SenseVoice 语音输入 + Read Aloud 朗读**：上游 `voice-input-bundle` 与 `read-aloud-bundle` 仍保留在插件页实验列表供按需手动开启，暂不投入 CVM 模型镜像、跨平台 `sherpa-onnx` 裁剪与免账号本地 TTS 扩展；
-- **零摩擦迁移向导**：Codex（`~/.codex/config.toml`）与 Claude Code（`~/.claude.json` / `.mcp.json`）的 MCP 一键导入，以及收编上游 `deepseek-chat-import` 官网历史会话导入入口（Skills 多源目录发现已在 `v1.1` 内置启用）。
+- **本地 SenseVoice 语音输入 + Read Aloud 朗读**：上游 `voice-input-bundle` 与 `read-aloud-bundle` 仍保留在插件页实验列表供按需手动开启，暂不投入 CVM 模型镜像、跨平台 `sherpa-onnx` 裁剪与免账号本地 TTS 扩展。

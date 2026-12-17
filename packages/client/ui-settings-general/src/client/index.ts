@@ -82,7 +82,9 @@ export type { ReinsChangelogModalInjected, ReinsChangelogModalProps } from './Re
 export type { ReinsChangelogView, ReinsChangelogModalMode } from './reins-changelog-source.ts'
 export { ReinsChangelogSource, REINS_CHANGELOG_STORAGE_KEY } from './reins-changelog-source.ts'
 export type { UsageDashboardInjected, UsageDashboardPageProps } from './UsageDashboardPage.tsx'
-export type { UsageDashboardStatus, UsageDashboardView } from './usage-source.ts'
+export type { UsageBreakdownSectionProps } from './UsageBreakdownSection.tsx'
+export { UsageBreakdownSection } from './UsageBreakdownSection.tsx'
+export type { UsageDashboardStatus, UsageDashboardView, UsageSessionDetailState } from './usage-source.ts'
 export { UsageDashboardSource } from './usage-source.ts'
 export type { SettingsKey } from './locales.ts'
 
@@ -646,6 +648,21 @@ export function apply(ctx: ClientContext): void {
       onSelectDays: (days) => { usageSource.setDays(days) },
       onSelectScope: (scope) => { usageSource.setScope(scope) },
       onSelectDate: (date) => { usageSource.selectDate(date) },
+      onChangeDateLock: (date) => { usageSource.setBreakdownDateLock(date) },
+      onChangeGroupBy: (groupBy) => { usageSource.setGroupBy(groupBy) },
+      onChangeSearch: (query) => { usageSource.setSearchQuery(query) },
+      onChangeWorkspace: (workspaceId) => { usageSource.setWorkspaceFilter(workspaceId) },
+      onChangeKind: (kind) => { usageSource.setKindFilter(kind) },
+      onChangeModel: (model) => { usageSource.setModelFilter(model) },
+      onChangeSort: (sort) => { usageSource.setSortBy(sort) },
+      onResetBreakdownFilters: () => { usageSource.resetBreakdownFilters() },
+      onChangeBreakdownPage: (page) => { usageSource.setBreakdownPage(page) },
+      onRetryBreakdown: () => { void usageSource.loadBreakdown() },
+      onLoadSessionDetail: (sessionId, force) => { void usageSource.loadSessionDetail(sessionId, force) },
+      onOpenSession: (sessionId) => {
+        const workspace = (ctx as { get(name: string): unknown }).get('uiWorkspace') as { openSession?(id: string): void } | undefined
+        workspace?.openSession?.(sessionId)
+      },
     }),
   }, UsageDashboardPage))
 
