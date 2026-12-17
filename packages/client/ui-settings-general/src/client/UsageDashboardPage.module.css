@@ -506,6 +506,21 @@
   overflow-wrap: anywhere;
 }
 
+.dayModelAlias {
+  color: var(--dsw-alias-label-primary);
+  font-weight: 500;
+}
+
+.dayModelReal {
+  color: var(--dsw-alias-label-tertiary);
+  font-weight: 400;
+}
+
+.chipModelAlias {
+  color: var(--dsw-alias-label-primary);
+  font-weight: 500;
+}
+
 .dayModelStats {
   color: var(--dsw-alias-label-secondary);
   font-variant-numeric: tabular-nums;
@@ -1124,4 +1139,28 @@
   display: inline-flex;
   align-items: center;
   gap: 8px;
+}
+
+.modelCellDual {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.modelAliasPrimary {
+  font-weight: 500;
+  color: var(--dsw-alias-label-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.modelRealSub {
+  font-size: 11px;
+  line-height: 15px;
+  color: var(--dsw-alias-label-tertiary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }

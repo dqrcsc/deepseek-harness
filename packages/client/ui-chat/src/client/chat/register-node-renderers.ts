@@ -2,6 +2,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { compactionRows } from './compaction-preview.ts'
 import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
 import type { PerformanceUsageMode } from '../../chat-settings.ts'
+import type { ChatModelLabelStore } from '../model-labels.ts'
 import { NS } from '../locale.ts'
 import { AssistantNodeView, type AssistantNodeInjected } from './AssistantNodeView.tsx'
 import { sessionFilePath } from '../file-path.ts'
@@ -20,10 +21,12 @@ import { TurnTriggerNodeView } from './TurnTriggerNodeView.tsx'
  * Register this package's business renderers behind the keyed Chat Node seat.
  * @param ctx - owning UI Conversation context.
  * @param performanceUsage - live statistics detail preference.
+ * @param modelLabels - optional lazy model alias lookup for detailed turn usage popovers.
  */
 export function registerChatNodeRenderers(
   ctx: Context,
   performanceUsage: ObservableSnapshot<PerformanceUsageMode>,
+  modelLabels?: ChatModelLabelStore,
 ): void {
   const injectCompaction = compactionRows(ctx)
   ctx.effect(() => ctx.slots.registerFactory({
@@ -90,7 +93,13 @@ export function registerChatNodeRenderers(
     name: 'conversation.chat.node',
     key: 'turn-tail',
     locale: NS,
-    inject: () => ({ hooks: { performanceUsage } }),
+    inject: () => ({
+      hooks: {
+        performanceUsage,
+        ...(modelLabels === undefined ? {} : { modelLabels: modelLabels.store }),
+      },
+      ...(modelLabels === undefined ? {} : { ensureModelLabels: modelLabels.ensureLoaded }),
+    }),
     children: {
       'conversation.chat.turnTail': { kind: 'list', scope: 'session' },
       'conversation.chat.assistant-actions': { kind: 'list', scope: 'session' },

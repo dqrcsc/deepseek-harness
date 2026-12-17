@@ -142,6 +142,7 @@ export function PopupSelectView({ popup, t }: PopupSelectViewProps) {
       role="option"
       aria-selected={index === state.active}
       aria-label={option.badge === undefined ? undefined : `${option.label} ${option.badge}`}
+      title={option.title}
       className={clsx(css.row, index === state.active && css.rowActive)}
       onClick={() => { void popup.select(index) }}
       onMouseEnter={() => { popup.highlight(index) }}

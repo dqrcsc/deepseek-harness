@@ -422,7 +422,7 @@ describe('model list editing', () => {
     // Folded again, the row still says it holds a refused field, and the
     // reason is back under the field when the row unfolds.
     fireEvent.click(screen.getByLabelText(`${en.modelAdvanced} 2`))
-    expect(modelRow(2).querySelector('input')).toBeNull()
+    expect(screen.queryByLabelText(`${en.modelId} 2`)).toBeNull()
     expect(modelRow(2).getAttribute('data-invalid')).toBe('true')
     expandModel(2)
     expect(markOf(`${en.modelId} 2`)).toBe(en.modelIdDuplicate)
@@ -618,7 +618,7 @@ describe('model list editing', () => {
     const advanced = screen.getByRole('button', { name: en.customized })
     expect(models.getAttribute('aria-expanded')).toBe('true')
     expect(advanced.getAttribute('aria-expanded')).toBe('false')
-    expect(shownFields()).toEqual([en.keyInput])
+    expect(shownFields()).toEqual([en.keyInput, `${en.modelName} 1`])
     expect(screen.queryByRole('textbox', { name: en.baseUrl })).toBeNull()
 
     fireEvent.click(advanced)
@@ -659,7 +659,7 @@ describe('model list editing', () => {
     expect(screen.getByLabelText<HTMLInputElement>(`${en.modelId} 1`).value).toBe('second')
     expect(screen.queryByLabelText(`${en.contextWindow} 1`)).not.toBeNull()
     expect(modelRow(2).textContent).toBe('third')
-    expect(modelRow(2).querySelector('input')).toBeNull()
+    expect(screen.queryByLabelText(`${en.modelId} 2`)).toBeNull()
   })
 
   it('leaves an earlier row expanded and forgets the removed row\u2019s own state', async () => {
@@ -683,7 +683,7 @@ describe('model list editing', () => {
     // to whichever row slides into the position.
     fireEvent.click(screen.getByLabelText(`${en.removeModel} 1`))
     expect(modelRow(1).textContent).toBe('third')
-    expect(modelRow(1).querySelector('input')).toBeNull()
+    expect(screen.queryByLabelText(`${en.modelId} 1`)).toBeNull()
   })
 
   it('separates emptying the list from restoring the adapter defaults', async () => {
@@ -865,9 +865,10 @@ describe('endpoint interrogation', () => {
     fireEvent.click(screen.getByRole<HTMLInputElement>('checkbox', { name: 'fresh' }))
     fireEvent.click(screen.getByText(en.fetchAdopt))
 
-    // An adopted model joins the list folded, named by its ID and display name.
-    expect(modelRow(2).textContent).toBe('fresh Fresh')
-    expect(modelRow(2).querySelector('input')).toBeNull()
+    // An adopted model joins the list folded, showing its ID and inline alias input.
+    expect(modelRow(2).textContent).toBe('fresh')
+    expect(within(modelRow(2)).getByLabelText<HTMLInputElement>(`${en.modelName} 2`).value).toBe('Fresh')
+    expect(screen.queryByLabelText(`${en.modelId} 2`)).toBeNull()
     expandModel(2)
     expect(screen.getByLabelText<HTMLInputElement>(`${en.modelId} 2`).value).toBe('fresh')
     expect(screen.getByLabelText<HTMLInputElement>(`${en.modelName} 2`).value).toBe('Fresh')
@@ -880,6 +881,61 @@ describe('endpoint interrogation', () => {
     expect(firstMutate(mutate).ops[0]?.value).toEqual([
       { id: 'kept', contextWindow: 111 },
       { id: 'fresh', contextWindow: 4096, maxTokens: 2048, name: 'Fresh', input: ['text', 'image'] },
+    ])
+  })
+
+  it('configures, prefills, and clears optional model aliases directly in the fetch-models picker', async () => {
+    const discover = vi.fn(() => Promise.resolve(ok([
+      { id: 'kept', contextWindow: 999, inputModalities: ['text', 'image'] },
+      { id: 'fresh', contextWindow: 4096, maxTokens: 2048, name: 'Fresh Default', inputModalities: ['text', 'image'] },
+      { id: 'plain', name: 'plain' },
+    ])))
+    const { mutate } = await mountSection({
+      discover,
+      providers: {
+        openai: {
+          baseURL: 'https://proxy.example/v1',
+          models: [{ id: 'kept', name: 'Existing Alias', contextWindow: 111 }],
+        },
+      },
+    })
+    openEditor('openai')
+
+    fireEvent.click(screen.getByText(en.fetchModels))
+    const dialog = await screen.findByRole('dialog')
+    const search = within(dialog).getByRole<HTMLInputElement>('searchbox', { name: en.fetchSearch })
+    fireEvent.change(search, { target: { value: 'Existing Alias' } })
+    expect(within(dialog).getByRole('checkbox', { name: 'kept' })).toBeTruthy()
+    expect(within(dialog).queryByRole('checkbox', { name: 'fresh' })).toBeNull()
+    const keptAlias = within(dialog).getByLabelText<HTMLInputElement>(en.fetchAliasLabel.replace('{id}', 'kept'))
+    expect(keptAlias.value).toBe('Existing Alias')
+    // Clearing an alias while searching by its opening alias keeps the row stably visible.
+    fireEvent.change(keptAlias, { target: { value: '   ' } })
+    expect(within(dialog).getByRole('checkbox', { name: 'kept' })).toBeTruthy()
+    fireEvent.change(search, { target: { value: '' } })
+    expect(within(dialog).queryByLabelText(en.fetchAliasLabel.replace('{id}', 'fresh'))).toBeNull()
+
+    fireEvent.click(within(dialog).getByRole('checkbox', { name: 'fresh' }))
+    const freshAlias = within(dialog).getByLabelText<HTMLInputElement>(en.fetchAliasLabel.replace('{id}', 'fresh'))
+    expect(freshAlias.placeholder).toBe('Fresh Default')
+    fireEvent.change(freshAlias, { target: { value: '  Writing Main  ' } })
+    fireEvent.click(within(dialog).getByRole('checkbox', { name: 'plain' }))
+    fireEvent.click(within(dialog).getByText(en.fetchAdopt))
+
+    // A folded row drops redundant name === id on blur and keeps legacy name === id visually empty.
+    const plainAlias = screen.getByLabelText<HTMLInputElement>(`${en.modelName} 3`)
+    expect(plainAlias.value).toBe('')
+    fireEvent.focus(plainAlias)
+    fireEvent.change(plainAlias, { target: { value: 'plain' } })
+    fireEvent.blur(plainAlias)
+    expect(plainAlias.value).toBe('')
+
+    fireEvent.click(screen.getByText(en.apply))
+    await waitFor(() => { expect(mutate).toHaveBeenCalled() })
+    expect(firstMutate(mutate).ops[0]?.value).toEqual([
+      { id: 'kept', contextWindow: 111 },
+      { id: 'fresh', contextWindow: 4096, maxTokens: 2048, name: 'Writing Main', input: ['text', 'image'] },
+      { id: 'plain' },
     ])
   })
 
@@ -1197,13 +1253,15 @@ describe('endpoint interrogation', () => {
     })
     openRow('openai')
 
-    // A folded row names its model and carries no field; a model without a
-    // display name is named by its ID alone.
+    // A folded row shows its model ID and an inline optional alias input while
+    // keeping advanced fields collapsed.
     const toggle = screen.getByLabelText(`${en.modelAdvanced} 1`)
     expect(toggle.getAttribute('aria-expanded')).toBe('false')
-    expect(modelRow(1).textContent).toBe('only Only model')
+    expect(modelRow(1).textContent).toBe('only')
+    expect(within(modelRow(1)).getByLabelText<HTMLInputElement>(`${en.modelName} 1`).value).toBe('Only model')
     expect(modelRow(2).textContent).toBe('bare')
-    expect(screen.getByRole('region', { name: en.models }).querySelector('input')).toBeNull()
+    expect(within(modelRow(2)).getByLabelText<HTMLInputElement>(`${en.modelName} 2`).value).toBe('')
+    expect(screen.queryByLabelText(`${en.modelId} 1`)).toBeNull()
 
     fireEvent.click(toggle)
     expect(toggle.getAttribute('aria-expanded')).toBe('true')
@@ -1212,12 +1270,12 @@ describe('endpoint interrogation', () => {
     expect(screen.getByLabelText(`${en.contextWindow} 1`)).toBeTruthy()
 
     fireEvent.click(toggle)
-    expect(modelRow(1).querySelector('input')).toBeNull()
+    expect(screen.queryByLabelText(`${en.modelId} 1`)).toBeNull()
 
-    // The text unfolds the row too.
-    fireEvent.click(screen.getByText('Only model'))
+    // Clicking the model ID text unfolds the row too.
+    fireEvent.click(screen.getByText('only'))
     expect(screen.getByLabelText(`${en.contextWindow} 1`)).toBeTruthy()
-    expect(modelRow(2).querySelector('input')).toBeNull()
+    expect(screen.queryByLabelText(`${en.modelId} 2`)).toBeNull()
   })
 
   it('unfolds a newly added row and leaves the stored rows folded', async () => {
@@ -1233,7 +1291,7 @@ describe('endpoint interrogation', () => {
     expect(screen.getByLabelText<HTMLInputElement>(`${en.modelId} 2`).value).toBe('')
     expect(screen.getByLabelText(`${en.contextWindow} 2`)).toBeTruthy()
     expect(modelRow(1).textContent).toBe('kept')
-    expect(modelRow(1).querySelector('input')).toBeNull()
+    expect(screen.queryByLabelText(`${en.modelId} 1`)).toBeNull()
 
     // Naming the model does not fold the row being typed in.
     fireEvent.change(screen.getByLabelText(`${en.modelId} 2`), { target: { value: 'fresh' } })

@@ -460,6 +460,9 @@ export function ModelSelect(
     : currentChoice?.model.name
       ?? t('trigger.fallback')
   const triggerLabel = effortLabel === undefined ? modelLabel : `${modelLabel} · ${effortLabel}`
+  const triggerTitle = currentChoice !== undefined && currentChoice.model.name !== currentChoice.model.id
+    ? `${triggerLabel} (${currentChoice.model.id})`
+    : triggerLabel
   const triggerAria = waiting
     ? t('trigger.loading')
     : currentChoice === undefined
@@ -522,7 +525,7 @@ export function ModelSelect(
         aria-haspopup="menu"
         aria-expanded={open}
         aria-controls={open ? `${id}-menu` : undefined}
-        title={triggerLabel}
+        title={triggerTitle}
         aria-busy={busy}
         data-selection-focus={selectionFocus ? '' : undefined}
         onBlur={() => { setSelectionFocus(false) }}
@@ -659,7 +662,7 @@ export function ModelSelect(
                               else itemRefs.current[index]?.focus()
                             }}
                             key={model.id}
-                            title={model.name}
+                            title={model.name !== model.id ? `${model.name} (${model.id})` : model.name}
                             disabled={busy}
                             onClick={() => { choose({ provider: group.id, model: model.id }) }}
                           >

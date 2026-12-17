@@ -2,6 +2,72 @@
   "schemaVersion": 1,
   "releases": [
     {
+      "version": "v1.4.5",
+      "date": "2026-12-17",
+      "title": {
+        "zh": "自定义模型别名：配置一步命名、选择器直显别名、用量统计双显对照",
+        "en": "Custom model aliases: inline setup, alias-first pickers, and dual-display usage stats"
+      },
+      "summary": {
+        "zh": "现支持为 Reins 中配置的任意模型设置可选自定义别名（留空默认显示真实名称）：获取可用模型弹窗与模型列表折叠行均可直接填写别名；会话窗口模型选择器、/model 命令、辅助模型与场景路由统一展示别名且支持按真实 ID 搜索与悬停查看；用量看板、场景路由用量表与会话每轮用量浮层同步双显「别名 + 真实模型 ID」。",
+        "en": "Configure optional custom aliases for any model in Reins (falling back to the real model name when left blank): set aliases inline inside the Fetch Available Models picker or directly on folded model rows; selectors, /model, auxiliary models, and routing cards display aliases while preserving real-ID search and hover tooltips; Token Usage, routing usage tables, and per-turn usage popovers dual-display both the alias and the real provider/model ID."
+      },
+      "highlights": [
+        {
+          "id": "v1.4.5-provider-inline-model-aliases",
+          "kind": "feature",
+          "title": {
+            "zh": "获取模型弹窗与折叠列表直接配置可选别名",
+            "en": "Configure optional aliases in the Fetch Models modal and inline model rows"
+          },
+          "description": {
+            "zh": "在「设置 → 模型」点击「获取可用模型」勾选模型后，可直接在右侧填入可选别名并按已有别名搜索；提供商卡片的模型列表无需展开即可行内改名，展开行新增「模型 ID / 别名」清晰标签并自动忽略空白与冗余重复值。",
+            "en": "Checked models inside Fetch Available Models now expose an inline optional alias input alongside existing-alias search; folded model rows on provider cards are directly editable without expanding, while expanded rows clearly label Model ID and Alias."
+          },
+          "action": {
+            "kind": "open-settings",
+            "sectionId": "models",
+            "label": {
+              "zh": "去配置模型别名",
+              "en": "Open Models Settings"
+            }
+          }
+        },
+        {
+          "id": "v1.4.5-alias-first-selectors-and-slash-model",
+          "kind": "feature",
+          "title": {
+            "zh": "全端模型下拉与 /model 统一显示别名，保留真实 ID 检索与悬停提示",
+            "en": "Alias-first model selectors and /model popup with real-ID search and tooltips"
+          },
+          "description": {
+            "zh": "对话输入框模型选择器、/model 快捷命令弹窗、后台辅助模型与场景路由下拉均直观展示自定义别名，同时支持输入真实模型 ID 模糊搜索并在悬停时查看完整底层模型标识。",
+            "en": "Composer ModelSelect, /model command popup, Auxiliary Models, and Scenario Routing pickers show your custom aliases cleanly while matching real model IDs in search and surfacing the underlying ID on hover."
+          },
+          "action": { "kind": "none" }
+        },
+        {
+          "id": "v1.4.5-usage-dual-display-and-export",
+          "kind": "improvement",
+          "title": {
+            "zh": "用量统计、每轮用量浮层与导出双显「别名 + 真实模型」",
+            "en": "Dual-display alias and real model ID across Usage stats, turn popovers, and exports"
+          },
+          "description": {
+            "zh": "用量看板的按模型汇总表、单日下钻、任务/会话明细筛选与拆分芯片、轮次明细表，以及聊天每轮用量浮层与场景路由用量表均同时展示别名与真实 provider/model（未设别名时不重复展示），CSV/JSON 导出同步附加别名字段并在保存配置后实时刷新。",
+            "en": "Token Usage summaries, single-day drill-downs, breakdown filters/chips/turns, per-turn chat usage popovers, and routing usage tables display both the custom alias and real provider/model without duplicating unaliased models, with live catalog refresh and alias fields in CSV/JSON exports."
+          },
+          "action": {
+            "kind": "open-usage",
+            "label": {
+              "zh": "查看用量看板",
+              "en": "Open Token Usage"
+            }
+          }
+        }
+      ]
+    },
+    {
       "version": "v1.4.4",
       "date": "2026-12-17",
       "title": {

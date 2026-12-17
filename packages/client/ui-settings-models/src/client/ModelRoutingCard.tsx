@@ -2,7 +2,7 @@
  * Models page footer card for Plan Mode dedicated routing, circuit-breaker failover chain,
  * cooldown management, and 7d/30d cross-session model usage summary.
  */
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ModelProviderGroup } from '@deepseek-ai/dsh-api-settings-controller/types'
 import type { InjectFace, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { en } from './locales.ts'
@@ -52,6 +52,7 @@ interface CatalogOption {
   readonly key: string
   readonly provider: string
   readonly model: string
+  readonly modelName: string
   readonly label: string
 }
 
@@ -62,6 +63,8 @@ export interface ModelRoutingCardInjected {
     | { readonly ok: true; readonly value: { readonly groups: readonly ModelProviderGroup[] } }
     | { readonly ok: false }
   >
+  /** Optional invalidation subscription refreshing catalog labels when model settings change. */
+  subscribeCatalogInvalidation?: (listener: () => void) => () => void
   /** Optional callback closing Settings and opening the full-width daily Token Usage panel. */
   onOpenUsage?: () => void
   /** Localized Models settings dictionary lookup. */
@@ -118,12 +121,28 @@ function formatCacheHitPercent(row: ClientUsageRow): string | null {
   return `${String(Math.round(Math.max(0, Math.min(1, ratio)) * 100))}%`
 }
 
+function buildCatalogOptions(groups: readonly ModelProviderGroup[]): CatalogOption[] {
+  const options: CatalogOption[] = []
+  for (const group of groups) {
+    for (const model of group.models) {
+      options.push({
+        key: encodeRoute({ provider: group.id, model: model.id }),
+        provider: group.id,
+        model: model.id,
+        modelName: model.name,
+        label: `${group.name} / ${model.name}`,
+      })
+    }
+  }
+  return options
+}
+
 /**
  * Render the Models settings footer card for Plan Mode routing, failover chain, and usage summary.
  * @param props - composed slot props.
  * @returns the routing card, or `null` when the host does not expose `/api/models.routing`.
  */
-export function ModelRoutingCard({ fetchCatalog, onOpenUsage, t }: ModelRoutingCardProps) {
+export function ModelRoutingCard({ fetchCatalog, subscribeCatalogInvalidation, onOpenUsage, t }: ModelRoutingCardProps) {
   const [unavailable, setUnavailable] = useState(false)
   const [config, setConfig] = useState<ClientRoutingSettings | null>(null)
   const [cooldownCount, setCooldownCount] = useState(0)
@@ -135,12 +154,27 @@ export function ModelRoutingCard({ fetchCatalog, onOpenUsage, t }: ModelRoutingC
   const [saving, setSaving] = useState(false)
   const [savedNotice, setSavedNotice] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const catalogSeqRef = useRef(0)
+
+  const refreshCatalog = useCallback(async () => {
+    const seq = ++catalogSeqRef.current
+    try {
+      const catalogRes = await fetchCatalog()
+      if (seq === catalogSeqRef.current && catalogRes.ok) {
+        setCatalog(buildCatalogOptions(catalogRes.value.groups))
+      }
+    } catch (err: unknown) {
+      // Failed catalog refresh preserves the last loaded labels.
+      void err
+    }
+  }, [fetchCatalog])
 
   const loadAll = useCallback(async () => {
     if (typeof fetch !== 'function') {
       setUnavailable(true)
       return
     }
+    const seq = ++catalogSeqRef.current
     try {
       const [routingRes, catalogRes] = await Promise.all([
         fetch(apiUrl('api/models.routing'), { method: 'GET', credentials: 'same-origin' }),
@@ -158,19 +192,8 @@ export function ModelRoutingCard({ fetchCatalog, onOpenUsage, t }: ModelRoutingC
         setUsage30d(data.usage30d ?? null)
         setUnavailable(false)
       }
-      if (catalogRes.ok) {
-        const options: CatalogOption[] = []
-        for (const group of catalogRes.value.groups) {
-          for (const model of group.models) {
-            options.push({
-              key: encodeRoute({ provider: group.id, model: model.id }),
-              provider: group.id,
-              model: model.id,
-              label: `${group.name} / ${model.name}`,
-            })
-          }
-        }
-        setCatalog(options)
+      if (seq === catalogSeqRef.current && catalogRes.ok) {
+        setCatalog(buildCatalogOptions(catalogRes.value.groups))
       }
     } catch (err: unknown) {
       // Unreachable routing endpoint hides the optional card cleanly.
@@ -183,11 +206,30 @@ export function ModelRoutingCard({ fetchCatalog, onOpenUsage, t }: ModelRoutingC
     void loadAll()
   }, [loadAll])
 
+  useEffect(() => {
+    if (subscribeCatalogInvalidation === undefined) return
+    return subscribeCatalogInvalidation(() => {
+      void refreshCatalog()
+    })
+  }, [refreshCatalog, subscribeCatalogInvalidation])
+
   if (unavailable || config === null) return null
 
   const labelOf = (route: ClientModelRouteRef): string => {
     const found = catalog.find(item => item.provider === route.provider && item.model === route.model)
     return found?.label ?? `${route.provider} / ${route.model}`
+  }
+
+  const aliasOf = (provider: string, model: string): string | undefined => {
+    const found = catalog.find(item => item.provider === provider && item.model === model)
+    const trimmed = found?.modelName.trim()
+    return trimmed !== undefined && trimmed.length > 0 && trimmed !== model ? trimmed : undefined
+  }
+
+  const titleOf = (route: ClientModelRouteRef): string => {
+    const label = labelOf(route)
+    const alias = aliasOf(route.provider, route.model)
+    return alias === undefined ? label : `${label} (${route.provider} / ${route.model})`
   }
 
   const handleSave = async (): Promise<void> => {
@@ -276,6 +318,7 @@ export function ModelRoutingCard({ fetchCatalog, onOpenUsage, t }: ModelRoutingC
           <select
             className={css.selectInput}
             aria-label={t('routing.planModel.label')}
+            title={config.planModeRoute === undefined ? undefined : titleOf(config.planModeRoute)}
             value={encodeRoute(config.planModeRoute)}
             onChange={(event) => {
               const planModeRoute = decodeRoute(event.target.value)
@@ -326,7 +369,7 @@ export function ModelRoutingCard({ fetchCatalog, onOpenUsage, t }: ModelRoutingC
           <div className={css.chainList}>
             {config.failoverChain.map((route, index) => (
               <div key={`${route.provider}:${route.model}`} className={css.chainItem}>
-                <span className={css.chainName}>{`${String(index + 1)}. ${labelOf(route)}`}</span>
+                <span className={css.chainName} title={titleOf(route)}>{`${String(index + 1)}. ${labelOf(route)}`}</span>
                 <div className={css.chainControls}>
                   <button
                     type="button"
@@ -475,9 +518,20 @@ export function ModelRoutingCard({ fetchCatalog, onOpenUsage, t }: ModelRoutingC
               <tbody>
                 {usageRows.map((row) => {
                   const hitPct = formatCacheHitPercent(row)
+                  const alias = aliasOf(row.provider, row.model)
+                  const realRoute = `${row.provider} / ${row.model}`
                   return (
                     <tr key={`${row.provider}:${row.model}`}>
-                      <td>{`${row.provider} / ${row.model}`}</td>
+                      <td title={alias === undefined ? realRoute : undefined}>
+                        {alias !== undefined ? (
+                          <div className={css.modelCellDual} title={`${alias} (${realRoute})`}>
+                            <span className={css.modelAlias}>{alias}</span>
+                            <span className={css.modelRealId}>{realRoute}</span>
+                          </div>
+                        ) : (
+                          realRoute
+                        )}
+                      </td>
                       <td className={css.numCell}>{row.requests}</td>
                       <td className={css.numCell}>{formatCompactTokens(rowTotalTokens(row))}</td>
                       <td className={css.numCell}>

@@ -27,6 +27,10 @@ export interface SelectOptionGroup {
 export interface SelectOption {
   readonly id: string
   readonly label: string
+  /** Optional hidden search aliases matched fuzzily alongside {@link label}. */
+  readonly keywords?: readonly string[]
+  /** Optional native hover tooltip for the rendered option row. */
+  readonly title?: string
   /** Optional short marker rendered as a superscript beside the label. */
   readonly badge?: string
   readonly detail?: string

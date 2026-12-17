@@ -38,6 +38,7 @@ import type {
 } from './snapshot.ts'
 import type { TurnProcessSpec } from './turn-process.ts'
 import type { PerformanceUsageMode } from '../../chat-settings.ts'
+import type { ChatModelLabelMap } from '../model-labels.ts'
 
 /** Selector hook over the current Conversation binding's Chat target. */
 export type UseChat = SnapshotSelectorHook<ChatSnapshot>
@@ -332,6 +333,16 @@ export interface PerformanceUsageInjected {
     /** Accepted performance and usage detail preference. */
     performanceUsage: ObservableSnapshot<PerformanceUsageMode>
   }
+}
+
+/** Lazy catalog alias lookup injected into the turn-tail usage popover. */
+export interface TurnTailModelLabelsInjected {
+  hooks: {
+    /** Live distinct model aliases keyed by `"provider/model"`. */
+    modelLabels: ObservableSnapshot<ChatModelLabelMap>
+  }
+  /** Trigger an initial catalog fetch once a detailed turn-usage control mounts. */
+  ensureModelLabels: () => void
 }
 
 /** Business callbacks injected into the Chat view. */

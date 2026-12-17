@@ -146,11 +146,11 @@ function capacitySpelling(value: number | undefined): string {
   return value === undefined ? '' : formatCapacity(value)
 }
 
-/** Adopt a candidate, preserving disclosed capacities and input types. */
+/** Adopt a candidate, preserving disclosed capacities, input types, and non-redundant names. */
 function adopt(candidate: LlmDiscoveredModel): ModelDraft {
   return {
     id: candidate.id,
-    ...candidate.name === undefined ? {} : { name: candidate.name },
+    ...candidate.name === undefined || candidate.name === candidate.id ? {} : { name: candidate.name },
     ...candidate.contextWindow === undefined ? {} : { contextWindow: candidate.contextWindow },
     ...candidate.maxTokens === undefined ? {} : { maxTokens: candidate.maxTokens },
     ...candidate.inputModalities === undefined ? {} : { input: [...candidate.inputModalities] },
@@ -167,7 +167,9 @@ function backfillDisclosed(
   const hasInput = Array.isArray(model['input']) && model['input'].length > 0
   return {
     ...model,
-    ...textOf(model, 'name').length === 0 && candidate.name !== undefined ? { name: candidate.name } : {},
+    ...textOf(model, 'name').length === 0 && candidate.name !== undefined && candidate.name !== candidate.id
+      ? { name: candidate.name }
+      : {},
     ...numberOf(model, 'contextWindow') === undefined && candidate.contextWindow !== undefined
       ? { contextWindow: candidate.contextWindow }
       : {},
@@ -178,6 +180,21 @@ function backfillDisclosed(
       ? { input: [...candidate.inputModalities] }
       : {},
   }
+}
+
+/** Apply an optional picker-edited alias onto a model draft without dropping other fields. */
+function applyPickedAlias(
+  row: ModelDraft,
+  rawAlias: string | undefined,
+  touched: boolean,
+): ModelDraft {
+  const trimmed = rawAlias?.trim() ?? ''
+  const id = textOf(row, 'id')
+  if (trimmed.length > 0 && trimmed !== id) return { ...row, name: trimmed }
+  if (!touched) return row
+  const copy = { ...row }
+  Reflect.deleteProperty(copy, 'name')
+  return copy
 }
 
 /** One drafted row of the list, with its edits bound to that row's position. */
@@ -283,6 +300,9 @@ export function ModelListEditor(props: ModelListEditorProps): ReactNode {
   // is read from the list at render, so a row drafted while the fetch was in
   // flight opens checked rather than being removed by a stale selection.
   const [flipped, setFlipped] = useState<ReadonlySet<string>>(new Set())
+  const [initialCandidateAliases, setInitialCandidateAliases] = useState<Readonly<Record<string, string>>>({})
+  const [candidateAliases, setCandidateAliases] = useState<Readonly<Record<string, string>>>({})
+  const [touchedAliases, setTouchedAliases] = useState<ReadonlySet<string>>(new Set())
   const [candidateQuery, setCandidateQuery] = useState('')
   const failures = modelRowFailures(models)
   // A row whose reasoning levels the adapter refuses explains itself in its own
@@ -334,18 +354,30 @@ export function ModelListEditor(props: ModelListEditorProps): ReactNode {
       }
       setCandidateQuery('')
       setFlipped(new Set())
+      const existingAliases: Record<string, string> = {}
+      for (const model of models) {
+        const id = textOf(model, 'id')
+        const existingName = textOf(model, 'name').trim()
+        if (id.length > 0 && existingName.length > 0 && existingName !== id) existingAliases[id] = existingName
+      }
+      setInitialCandidateAliases(existingAliases)
+      setCandidateAliases(existingAliases)
+      setTouchedAliases(new Set())
       // A listing may repeat an id; the picker and the list hold each model once.
       setCandidates([...new Map(found.map(model => [model.id, model])).values()])
     } finally {
       setBusy(false)
     }
-  }, [catalogProvider, operations, probe, t])
+  }, [catalogProvider, models, operations, probe, t])
 
   const onFetch = useCallback((): void => { void fetchModels() }, [fetchModels])
 
   const closePicker = useCallback((): void => {
     setCandidates(undefined)
     setFlipped(new Set())
+    setInitialCandidateAliases({})
+    setCandidateAliases({})
+    setTouchedAliases(new Set())
     setCandidateQuery('')
   }, [])
 
@@ -359,8 +391,10 @@ export function ModelListEditor(props: ModelListEditorProps): ReactNode {
   const activeCandidates = candidates ?? []
   const candidateById = new Map(activeCandidates.map(candidate => [candidate.id, candidate]))
   const candidateIndex = useMemo(
-    () => new TextSearchIndex(candidates ?? [], candidate => ({ fuzzy: [candidate.id, candidate.name] })),
-    [candidates],
+    () => new TextSearchIndex(candidates ?? [], candidate => ({
+      fuzzy: [candidate.id, candidate.name, initialCandidateAliases[candidate.id]],
+    })),
+    [candidates, initialCandidateAliases],
   )
   const listed = new Set(candidateById.keys())
   // An unchecked candidate leaves the list. A row the listing does not name,
@@ -375,13 +409,19 @@ export function ModelListEditor(props: ModelListEditorProps): ReactNode {
   // fields still adopt newly disclosed endpoint facts.
   const keptRows = models
     .filter((_model, at) => !removedRows.has(at))
-    .map(model => catalogProvider === undefined
-      ? backfillDisclosed(model, candidateById.get(textOf(model, 'id')), props.defaultInput)
-      : model)
+    .map((model) => {
+      const id = textOf(model, 'id')
+      const base = catalogProvider === undefined
+        ? backfillDisclosed(model, candidateById.get(id), props.defaultInput)
+        : model
+      return listed.has(id)
+        ? applyPickedAlias(base, candidateAliases[id], touchedAliases.has(id))
+        : base
+    })
   const keptIds = new Set(keptRows.map(model => textOf(model, 'id')))
   const addedRows = activeCandidates
     .filter(candidate => isPicked(candidate.id) && !keptIds.has(candidate.id))
-    .map(adopt)
+    .map(candidate => applyPickedAlias(adopt(candidate), candidateAliases[candidate.id], touchedAliases.has(candidate.id)))
   // An empty list serves the whole catalog, so emptying a non-empty list
   // would restore every model instead of removing the unchecked ones.
   const emptiesList = models.length > 0 && keptRows.length === 0 && addedRows.length === 0
@@ -543,20 +583,48 @@ export function ModelListEditor(props: ModelListEditorProps): ReactNode {
           ? <p className={styles['candidateEmpty']} role="status">{t('fetchNoMatches')}</p>
           : (
             <ul className={styles['candidateList']}>
-              {visibleCandidates.map(candidate => (
-                <li key={candidate.id} className={styles['candidate']}>
-                  <label className={styles['candidateLabel']}>
-                    <input
-                      type="checkbox"
-                      checked={isPicked(candidate.id)}
-                      onChange={() => { toggle(candidate.id) }}
-                    />
-                    <span className={styles['candidateId']} title={candidate.name ?? candidate.id}>
-                      {candidate.id}
-                    </span>
-                  </label>
-                </li>
-              ))}
+              {visibleCandidates.map((candidate) => {
+                const picked = isPicked(candidate.id)
+                const aliasPlaceholder = candidate.name !== undefined && candidate.name !== candidate.id
+                  ? candidate.name
+                  : t('fetchAliasPlaceholder')
+                return (
+                  <li key={candidate.id} className={styles['candidate']}>
+                    <div className={styles['candidateRow']}>
+                      <label className={styles['candidateLabel']}>
+                        <input
+                          type="checkbox"
+                          checked={picked}
+                          onChange={() => { toggle(candidate.id) }}
+                        />
+                        <span className={styles['candidateId']} title={candidate.name ?? candidate.id}>
+                          {candidate.id}
+                        </span>
+                      </label>
+                      {picked
+                        ? (
+                          <input
+                            className={`${styles['input']} ${styles['candidateAlias']}`}
+                            type="text"
+                            value={candidateAliases[candidate.id] ?? ''}
+                            placeholder={aliasPlaceholder}
+                            aria-label={t('fetchAliasLabel').replace('{id}', candidate.id)}
+                            onChange={(event) => {
+                              const value = event.target.value
+                              setCandidateAliases(current => ({ ...current, [candidate.id]: value }))
+                              setTouchedAliases((current) => {
+                                const next = new Set(current)
+                                next.add(candidate.id)
+                                return next
+                              })
+                            }}
+                          />
+                        )
+                        : null}
+                    </div>
+                  </li>
+                )
+              })}
             </ul>
           )}
       </Modal>

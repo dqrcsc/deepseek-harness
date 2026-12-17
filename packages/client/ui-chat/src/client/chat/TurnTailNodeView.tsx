@@ -1,6 +1,7 @@
 import { memo, useCallback } from 'react'
 import type { InjectFace, PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots/client'
-import type { ChatNodeViewProps, PerformanceUsageInjected, TurnTailOwnerProps } from '../contract/slots.ts'
+import type { ChatNodeViewProps, PerformanceUsageInjected, TurnTailModelLabelsInjected, TurnTailOwnerProps } from '../contract/slots.ts'
+import { EMPTY_CHAT_MODEL_LABELS } from '../model-labels.ts'
 import { MessageIconActions } from './MessageIconActions.tsx'
 import { TurnUsagePanel } from './TurnUsagePanel.tsx'
 import { assistantText } from './turn-assistant.ts'
@@ -12,6 +13,10 @@ import css from './TurnTailNodeView.module.css'
 type TurnTailNodeViewProps = ChatNodeViewProps<'turn-tail'>
   & PropsRenderSlots<'conversation.chat.turnTail' | 'conversation.chat.assistant-actions'>
   & InjectFace<PerformanceUsageInjected>
+  & Partial<InjectFace<TurnTailModelLabelsInjected>>
+
+const useEmptyModelLabels: InjectFace<TurnTailModelLabelsInjected>['useModelLabels'] = selector =>
+  selector(EMPTY_CHAT_MODEL_LABELS)
 
 function lastContent(snapshot: ChatSnapshot, turn: number, skipWarning: boolean): ChatNode | undefined {
   const keys = snapshot.locations.getTurn(turn)
@@ -27,8 +32,10 @@ function lastContent(snapshot: ChatSnapshot, turn: number, skipWarning: boolean)
 /** Turn-local actions and feature tail over the Location index, independent of Assistant placement. */
 export const TurnTailNodeView = memo(function TurnTailNodeView({
   node, openFile, forkAt, renderSlot, t, useAccess, useChat, usePerformanceUsage,
+  useModelLabels = useEmptyModelLabels, ensureModelLabels,
 }: TurnTailNodeViewProps) {
   const detailed = usePerformanceUsage(mode => mode) === 'detailed'
+  const modelLabels = useModelLabels(labels => labels)
   const forkAllowed = useAccess('session/fork')
   const data = node.data
   const hasLaterChatNode = useChat(snapshot =>
@@ -73,7 +80,14 @@ export const TurnTailNodeView = memo(function TurnTailNodeView({
         className={css.actions}
         extraActions={assistantActions}
         usageAction={detailed && data.tokenUsage !== undefined
-          ? <TurnUsagePanel usage={data.tokenUsage} t={t} />
+          ? (
+            <TurnUsagePanel
+              usage={data.tokenUsage}
+              modelLabels={modelLabels}
+              {...(ensureModelLabels === undefined ? {} : { ensureModelLabels })}
+              t={t}
+            />
+          )
           : null}
         t={t}
       />

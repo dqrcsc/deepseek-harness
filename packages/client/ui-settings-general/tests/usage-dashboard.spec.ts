@@ -17,6 +17,12 @@ import {
   type ClientUsageBreakdownReport,
   type ClientUsageSessionDetailReport,
 } from '../src/usage.ts'
+import {
+  buildModelLabelMap,
+  formatDualModelInline,
+  formatDualModelKeyInline,
+  resolveModelAlias,
+} from '../src/model-display.ts'
 
 function sampleReport(): ClientDailyUsageReport {
   return {
@@ -365,5 +371,53 @@ describe('daily usage pure parsing, formatting, scaling, and export', () => {
     expect(csv.startsWith('\uFEFFgroup_kind,title,id,primary_session_id,')).toBe(true)
     expect(csv).toContain('session,"Ship ""v1.4.4"", analytics",session:sess-1,sess-1,Core,,2,1,0,6,1500,3000,0,4500,500,200,5000,0.6667,1,deepseek/deepseek-chat,2026-12-12T08:30:00.000Z')
     expect(JSON.parse(serializeUsageBreakdownJson(parsedBreakdown!))).toEqual(parsedBreakdown)
+
+    const labels = buildModelLabelMap([
+      {
+        id: 'deepseek',
+        name: 'DeepSeek',
+        models: [{ id: 'deepseek-chat', name: '日常主力' }],
+      },
+      {
+        id: 'openrouter',
+        name: 'OpenRouter',
+        models: [
+          { id: 'anthropic/claude-sonnet-4', name: '方案审校' },
+          { id: 'openai/gpt-5', name: 'openai/gpt-5' },
+        ],
+      },
+    ])
+    expect(resolveModelAlias(labels, 'deepseek', 'deepseek-chat')).toBe('日常主力')
+    expect(resolveModelAlias(labels, 'openrouter', 'openai/gpt-5')).toBeUndefined()
+    expect(formatDualModelInline(labels, 'deepseek', 'deepseek-chat')).toBe('日常主力 (deepseek / deepseek-chat)')
+    expect(formatDualModelInline(labels, 'openrouter', 'openai/gpt-5')).toBe('openrouter / openai/gpt-5')
+    expect(formatDualModelKeyInline(labels, 'openrouter/anthropic/claude-sonnet-4')).toBe('方案审校 (openrouter/anthropic/claude-sonnet-4)')
+    expect(formatDualModelKeyInline(labels, 'openrouter/openai/gpt-5')).toBe('openrouter/openai/gpt-5')
+
+    const deepSeekLabels = buildModelLabelMap([
+      {
+        id: 'deepseek-official',
+        name: 'DeepSeek',
+        models: [{ id: 'deepseek-reasoner', name: '深度推理' }],
+      },
+    ])
+    const aliasedDailyCsv = serializeDailyUsageCsv(sampleReport(), deepSeekLabels)
+    expect(aliasedDailyCsv).toContain('top_model,top_model_alias')
+    expect(aliasedDailyCsv).toContain('deepseek-official/deepseek-reasoner,深度推理')
+
+    const aliasedDailyJson = JSON.parse(serializeDailyUsageJson(sampleReport(), deepSeekLabels)) as {
+      byModel: { modelAlias?: string }[]
+      series: { models: { modelAlias?: string }[] }[]
+    }
+    expect(aliasedDailyJson.byModel[0]?.modelAlias).toBe('深度推理')
+    expect(aliasedDailyJson.series[0]?.models[0]?.modelAlias).toBe('深度推理')
+
+    const aliasedBreakdownCsv = serializeUsageBreakdownCsv(parsedBreakdown!, labels)
+    expect(aliasedBreakdownCsv).toContain('last_active_at,top_model_alias')
+    expect(aliasedBreakdownCsv).toContain('2026-12-12T08:30:00.000Z,日常主力')
+    const aliasedBreakdownJson = JSON.parse(serializeUsageBreakdownJson(parsedBreakdown!, labels)) as {
+      items: { models: { modelAlias?: string }[] }[]
+    }
+    expect(aliasedBreakdownJson.items[0]?.models[0]?.modelAlias).toBe('日常主力')
   })
 })

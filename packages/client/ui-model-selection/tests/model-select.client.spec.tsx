@@ -1225,3 +1225,62 @@ it('dismisses contributed options with focus on the trigger before opening anoth
   })
   expect(screen.queryByRole('menu')).toBeNull()
 })
+
+describe('ModelSelect alias display and search', () => {
+  it('shows aliases in trigger and options, includes real id in title, and searches by both alias and id', () => {
+    const groups = [{
+      id: 'my-relay',
+      name: 'My Relay',
+      models: [
+        { id: 'gpt-5.2-2026-01', name: '主力写作' },
+        { id: 'claude-sonnet-4-6', name: '方案审校' },
+        { id: 'deepseek-chat', name: 'deepseek-chat' },
+        { id: 'gemini-2.5-pro', name: '图表分析' },
+        { id: 'o3-mini', name: '快思模型' },
+      ],
+    }]
+    const directory = createSnapshotStore<ModelDirectoryState>({
+      current: { provider: 'my-relay', model: 'gpt-5.2-2026-01' },
+      routable: true,
+      groups,
+      failures: [],
+      status: 'ready',
+      pending: null,
+      error: null,
+    })
+
+    render(
+      <ModelSelect
+        {...responsiveHooks()}
+        renderSlot={renderLabel}
+        locked={false}
+        available
+        directory={directory}
+        load={vi.fn()}
+        resolveText={resolveText}
+        select={vi.fn(async () => ({ ok: true as const, value: undefined }))}
+        t={t}
+      />,
+    )
+
+    const trigger = screen.getByRole('button')
+    expect(trigger.textContent).toContain('主力写作')
+    expect(trigger.getAttribute('title')).toBe('主力写作 (gpt-5.2-2026-01)')
+
+    fireEvent.click(trigger)
+    fireEvent.click(screen.getByRole('menuitem', { name: /主力写作/ }))
+
+    const optionWithAlias = screen.getByRole('menuitemradio', { name: '方案审校' })
+    expect(optionWithAlias.getAttribute('title')).toBe('方案审校 (claude-sonnet-4-6)')
+    const optionWithoutAlias = screen.getByRole('menuitemradio', { name: 'deepseek-chat' })
+    expect(optionWithoutAlias.getAttribute('title')).toBe('deepseek-chat')
+
+    const search = screen.getByRole('searchbox')
+    fireEvent.change(search, { target: { value: 'claude-sonnet' } })
+    expect(screen.getByRole('menuitemradio', { name: '方案审校' })).toBeDefined()
+    expect(screen.queryByRole('menuitemradio', { name: '主力写作' })).toBeNull()
+
+    fireEvent.change(search, { target: { value: '图表' } })
+    expect(screen.getByRole('menuitemradio', { name: '图表分析' })).toBeDefined()
+  })
+})

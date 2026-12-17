@@ -197,6 +197,11 @@ function RouteSelector({
     : selectedOption === undefined
       ? `${value.provider} / ${value.model}`
       : `${selectedOption.providerName} · ${selectedOption.modelName}`
+  const displayTitle = value === undefined
+    ? inheritLabel
+    : selectedOption !== undefined && selectedOption.modelName !== selectedOption.model
+      ? `${displayLabel} (${selectedOption.model})`
+      : displayLabel
 
   const items = useMemo<MenuEntry[]>(() => {
     const list: MenuEntry[] = [{ id: '', label: inheritLabel }]
@@ -243,6 +248,7 @@ function RouteSelector({
             type="button"
             id={id}
             className={css.select}
+            title={displayTitle}
             disabled={disabled}
             aria-haspopup="menu"
             aria-expanded={open}

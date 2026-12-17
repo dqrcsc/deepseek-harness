@@ -53,9 +53,11 @@ function optionsOf(directory: ModelDirectoryState, t: TranslateNS<'model'>): Sel
   for (const group of orderModelProviders(directory.groups)) {
     const name = group.id === 'deepseek-account' ? t('provider.account') : group.name
     for (const model of group.models) {
+      const hasAlias = model.name !== model.id
       rows.push({
         id: rowId(group.id, model.id),
         label: model.name,
+        ...(hasAlias ? { keywords: [model.id], title: `${model.name} (${model.id})` } : {}),
         group: { name: group.id, label: name },
         ...(directory.current !== null
           && directory.current.provider === group.id

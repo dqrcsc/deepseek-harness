@@ -48,6 +48,7 @@ import { ReinsUpdateRow } from './ReinsUpdateRow.tsx'
 import { BUNDLED_REINS_RELEASES, ReinsChangelogSource } from './reins-changelog-source.ts'
 import { ReinsChangelogModal, type ReinsChangelogModalInjected } from './ReinsChangelogModal.tsx'
 import { UsageDashboardSource } from './usage-source.ts'
+import type { CatalogGroupLike } from '../model-display.ts'
 import { UsageDashboardPage, type UsageDashboardInjected } from './UsageDashboardPage.tsx'
 import { UsagePanelIcon } from './UsagePanelIcon.tsx'
 import { CloseLabel, HeaderContent, TriggerContent } from './chrome.tsx'
@@ -146,7 +147,23 @@ export function apply(ctx: ClientContext): void {
   const inactiveChannel = createSnapshotStore<DesktopChannelSnapshot>({ failed: false })
   let channel: DesktopChannelSource | undefined
   const changelog = new ReinsChangelogSource()
-  const usageSource = new UsageDashboardSource()
+  interface ModelsRemoteLike {
+    readonly catalog?: () => Promise<
+      | { readonly ok: true; readonly value: { readonly groups: readonly CatalogGroupLike[] } }
+      | { readonly ok: false }
+    >
+  }
+  const resolveModelsRemote = (): ModelsRemoteLike | undefined => {
+    const direct = (ctx as { get(name: string): unknown }).get('remote.models') as ModelsRemoteLike | undefined
+    return typeof direct?.catalog === 'function' ? direct : undefined
+  }
+  const usageSource = new UsageDashboardSource({
+    fetchCatalog: async () => {
+      const modelsRemote = resolveModelsRemote()
+      if (typeof modelsRemote?.catalog !== 'function') return { ok: false as const }
+      return modelsRemote.catalog()
+    },
+  })
   let openSettingsSection: ((sectionId: string) => void) | undefined
   let closeSettingsShell: (() => void) | undefined
   let latestShellState: SettingsChangelogAutoCheck | undefined
@@ -674,9 +691,17 @@ export function apply(ctx: ClientContext): void {
     label: () => t('reins.usage.panel'),
   }, UsagePanelIcon))
 
+  ctx.inject(['remote.models'], () => {
+    usageSource.refreshModelLabelsIfLoaded()
+  })
+
   ctx.effect(() => {
     const disposeNav = ctx.reflect.provide('usageNavigation', { openUsage: openUsagePanel })
     const offReset = ctx.on('connection/reset', () => { usageSource.refreshIfLoaded() })
+    const refreshLabels = (): void => { usageSource.refreshModelLabelsIfLoaded() }
+    const offModelsUpdated = ctx.remote.$on('llm/models-updated', refreshLabels)
+    const offAdaptersUpdated = ctx.remote.$on('llm/adapters-updated', refreshLabels)
+    const offSettingsUpdated = ctx.remote.$on('settings/document-updated', refreshLabels)
     const layout = (ctx as { get(name: string): unknown }).get('layout') as LayoutServiceLike | undefined
     const offPanel = layout?.panelInfo?.subscribe(() => {
       if (layout.panelInfo?.getSnapshot().activePanelId === USAGE_PANEL_ID) {
@@ -685,6 +710,9 @@ export function apply(ctx: ClientContext): void {
     })
     return () => {
       offPanel?.()
+      offSettingsUpdated()
+      offAdaptersUpdated()
+      offModelsUpdated()
       offReset()
       void disposeNav()
       usageSource.dispose()

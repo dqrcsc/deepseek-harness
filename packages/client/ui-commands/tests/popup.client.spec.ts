@@ -449,3 +449,14 @@ describe('dismiss / dispose', () => {
     expect(popup.state.getSnapshot().open).toBe(false)
   })
 })
+
+describe('filterOptions keywords', () => {
+  it('matches hidden keywords fuzzily alongside the visible label', () => {
+    const options: SelectOption[] = [
+      { id: 'relay/gpt-5.2', label: '主力写作', keywords: ['gpt-5.2'], title: '主力写作 (gpt-5.2)' },
+      { id: 'deepseek/deepseek-chat', label: 'deepseek-chat' },
+    ]
+    expect(filterOptions(options, 'gpt-5.2').map(o => o.id)).toEqual(['relay/gpt-5.2'])
+    expect(filterOptions(options, '主力').map(o => o.id)).toEqual(['relay/gpt-5.2'])
+  })
+})

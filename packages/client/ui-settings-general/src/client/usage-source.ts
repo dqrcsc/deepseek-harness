@@ -19,6 +19,12 @@ import {
   type UsageScopeFilter,
   type UsageWindowDays,
 } from '../usage.ts'
+import {
+  EMPTY_MODEL_LABELS,
+  buildModelLabelMap,
+  type CatalogGroupLike,
+  type ModelLabelMap,
+} from '../model-display.ts'
 
 /** Load lifecycle state of a usage dashboard section. */
 export type UsageDashboardStatus = 'idle' | 'loading' | 'ready' | 'unavailable' | 'error'
@@ -75,6 +81,8 @@ export interface UsageDashboardView {
   readonly breakdownError: string | null
   /** Cached on-demand per-session turn details keyed by `sessionId`. */
   readonly sessionDetails: Readonly<Record<string, UsageSessionDetailState>>
+  /** Live model catalog display names keyed by `"provider/model"`. */
+  readonly modelLabels: ModelLabelMap
 }
 
 /** Injectable dependencies for {@link UsageDashboardSource} tests. */
@@ -89,6 +97,11 @@ export interface UsageDashboardSourceOptions {
   readonly searchDebounceMs?: number
   /** Number of rows per page in the breakdown table (defaults to `20`). */
   readonly pageSize?: number
+  /** Optional catalog fetcher resolving configured model aliases from `models.catalog()`. */
+  readonly fetchCatalog?: () => Promise<
+    | { readonly ok: true; readonly value: { readonly groups: readonly CatalogGroupLike[] } }
+    | { readonly ok: false }
+  >
 }
 
 const DEFAULT_BREAKDOWN_PAGE_SIZE = 20
@@ -174,11 +187,13 @@ export class UsageDashboardSource {
   readonly store: ReturnType<typeof createSnapshotStore<UsageDashboardView>>
 
   private readonly fetchImpl: typeof fetch | undefined
+  private readonly fetchCatalog: UsageDashboardSourceOptions['fetchCatalog']
   private readonly baseUri: string | undefined
   private readonly getTimezoneOffset: () => number
   private readonly searchDebounceMs: number
   private requestSeq = 0
   private breakdownSeq = 0
+  private catalogSeq = 0
   private inflight: AbortController | undefined
   private breakdownInflight: AbortController | undefined
   private searchTimer: ReturnType<typeof setTimeout> | undefined
@@ -186,11 +201,12 @@ export class UsageDashboardSource {
   private disposed = false
 
   /**
-   * @param options - Optional fetch, base URI, timezone, debounce, and page-size overrides for tests.
+   * @param options - Optional fetch, base URI, timezone, debounce, page-size, and catalog overrides.
    */
   constructor(options: UsageDashboardSourceOptions = {}) {
     this.fetchImpl = options.fetchImpl
       ?? (typeof globalThis.fetch === 'function' ? globalThis.fetch.bind(globalThis) : undefined)
+    this.fetchCatalog = options.fetchCatalog
     this.baseUri = options.baseUri
     this.getTimezoneOffset = options.getTimezoneOffset ?? (() => new Date().getTimezoneOffset())
     this.searchDebounceMs = options.searchDebounceMs ?? DEFAULT_SEARCH_DEBOUNCE_MS
@@ -217,6 +233,7 @@ export class UsageDashboardSource {
       breakdownRefreshing: false,
       breakdownError: null,
       sessionDetails: {},
+      modelLabels: EMPTY_MODEL_LABELS,
     })
   }
 
@@ -230,6 +247,10 @@ export class UsageDashboardSource {
 
   private isDetailStale(signal: AbortSignal): boolean {
     return this.disposed || signal.aborted
+  }
+
+  private isCatalogStale(seq: number): boolean {
+    return this.disposed || seq !== this.catalogSeq
   }
 
   private patch(fields: Partial<UsageDashboardView>): void {
@@ -247,12 +268,28 @@ export class UsageDashboardSource {
   }
 
   /**
+   * Refresh live model catalog aliases without failing or blocking usage data rendering.
+   */
+  async refreshModelLabels(): Promise<void> {
+    if (this.disposed || this.fetchCatalog === undefined) return
+    const seq = ++this.catalogSeq
+    try {
+      const response = await this.fetchCatalog()
+      if (this.isCatalogStale(seq) || !response.ok) return
+      this.patch({ modelLabels: buildModelLabelMap(response.value.groups) })
+    } catch (error: unknown) {
+      // Catalog errors degrade silently to plain provider/model identifiers.
+      void error
+    }
+  }
+
+  /**
    * Fetch both the daily usage report and the active task/session breakdown in parallel.
    * Preserves previously loaded data while refreshing so the UI never flickers blank.
    */
   async load(): Promise<void> {
     if (this.disposed) return
-    await Promise.all([this.loadDaily(), this.loadBreakdown()])
+    await Promise.all([this.loadDaily(), this.loadBreakdown(), this.refreshModelLabels()])
   }
 
   /**
@@ -677,6 +714,12 @@ export class UsageDashboardSource {
       breakdownPage: 0,
     })
     void this.loadBreakdown()
+  }
+
+  /** Refresh model alias labels only when the page has already loaded at least once. */
+  refreshModelLabelsIfLoaded(): void {
+    if (this.store.getSnapshot().status === 'idle') return
+    void this.refreshModelLabels()
   }
 
   /** Refresh only when the page has already loaded at least once. */

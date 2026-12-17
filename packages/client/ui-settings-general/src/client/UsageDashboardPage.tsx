@@ -30,6 +30,7 @@ import {
   type UsageScopeFilter,
   type UsageWindowDays,
 } from '../usage.ts'
+import { formatDualModelInline, resolveModelAlias } from '../model-display.ts'
 import type { SettingsKey } from './locales.ts'
 import type { UsageDashboardView } from './usage-source.ts'
 import { UsageBreakdownSection } from './UsageBreakdownSection.tsx'
@@ -273,15 +274,15 @@ export function UsageDashboardPage({
 
   const handleExportCsv = useCallback((): void => {
     if (report === null) return
-    const csv = serializeDailyUsageCsv(report)
+    const csv = serializeDailyUsageCsv(report, view.modelLabels)
     triggerFileDownload(`reins-token-usage-${String(report.days)}d-${report.todayKey}.csv`, csv, 'text/csv;charset=utf-8')
-  }, [report])
+  }, [report, view.modelLabels])
 
   const handleExportJson = useCallback((): void => {
     if (report === null) return
-    const json = serializeDailyUsageJson(report)
+    const json = serializeDailyUsageJson(report, view.modelLabels)
     triggerFileDownload(`reins-token-usage-${String(report.days)}d-${report.todayKey}.json`, json, 'application/json;charset=utf-8')
-  }, [report])
+  }, [report, view.modelLabels])
 
   const noop = useCallback((): void => {}, [])
   const handleDownloadFile = useCallback((filename: string, content: string, mimeType: string): void => {
@@ -675,18 +676,32 @@ export function UsageDashboardPage({
                         </div>
                         {inspectedDay.models.length > 0 && (
                           <div className={css.dayModelsList}>
-                            {inspectedDay.models.map(modelRow => (
-                              <div key={`${modelRow.provider}:${modelRow.model}`} className={css.dayModelItem}>
-                                <span className={css.dayModelName}>{`${modelRow.provider} / ${modelRow.model}`}</span>
-                                <span className={css.dayModelStats}>
-                                  {t('reins.usage.day.modelSummary', {
-                                    tokens: formatCompactTokens(modelRow.totalTokens),
-                                    requests: String(modelRow.requests),
-                                    hitRate: formatPercent(modelRow.cacheHitRate),
-                                  })}
-                                </span>
-                              </div>
-                            ))}
+                            {inspectedDay.models.map((modelRow) => {
+                              const alias = resolveModelAlias(view.modelLabels, modelRow.provider, modelRow.model)
+                              const realRoute = `${modelRow.provider} / ${modelRow.model}`
+                              const label = formatDualModelInline(view.modelLabels, modelRow.provider, modelRow.model)
+                              return (
+                                <div key={`${modelRow.provider}:${modelRow.model}`} className={css.dayModelItem}>
+                                  <span className={css.dayModelName} title={label}>
+                                    {alias !== undefined ? (
+                                      <>
+                                        <span className={css.dayModelAlias}>{alias}</span>
+                                        <span className={css.dayModelReal}>{` (${realRoute})`}</span>
+                                      </>
+                                    ) : (
+                                      realRoute
+                                    )}
+                                  </span>
+                                  <span className={css.dayModelStats}>
+                                    {t('reins.usage.day.modelSummary', {
+                                      tokens: formatCompactTokens(modelRow.totalTokens),
+                                      requests: String(modelRow.requests),
+                                      hitRate: formatPercent(modelRow.cacheHitRate),
+                                    })}
+                                  </span>
+                                </div>
+                              )
+                            })}
                           </div>
                         )}
                       </div>
@@ -774,33 +789,46 @@ export function UsageDashboardPage({
                           </tr>
                         </thead>
                         <tbody>
-                          {report.byModel.map(row => (
-                            <tr key={`${row.provider}:${row.model}`}>
-                              <td className={css.modelCell}>{`${row.provider} / ${row.model}`}</td>
-                              <td className={css.numCell}>{formatExactTokens(row.requests)}</td>
-                              <td className={css.numCell} title={formatExactTokens(row.inputTokens)}>
-                                {formatCompactTokens(row.inputTokens)}
-                              </td>
-                              <td className={css.numCell} title={formatExactTokens(row.cacheReadTokens)}>
-                                <span>{formatCompactTokens(row.cacheReadTokens)}</span>
-                                {row.cacheHitRate !== null && (
-                                  <span className={css.subNum}>{` (${formatPercent(row.cacheHitRate)})`}</span>
-                                )}
-                              </td>
-                              <td className={css.numCell} title={formatExactTokens(row.outputTokens)}>
-                                <span>{formatCompactTokens(row.outputTokens)}</span>
-                                {row.reasoningTokens > 0 && (
-                                  <span className={css.subNum}>
-                                    {` · ${t('reins.usage.models.reasoningShort', { tokens: formatCompactTokens(row.reasoningTokens) })}`}
-                                  </span>
-                                )}
-                              </td>
-                              <td className={clsx(css.numCell, css.totalCell)} title={formatExactTokens(row.totalTokens)}>
-                                {formatCompactTokens(row.totalTokens)}
-                              </td>
-                              <td className={css.numCell}>{row.failovers}</td>
-                            </tr>
-                          ))}
+                          {report.byModel.map((row) => {
+                            const alias = resolveModelAlias(view.modelLabels, row.provider, row.model)
+                            const realRoute = `${row.provider} / ${row.model}`
+                            return (
+                              <tr key={`${row.provider}:${row.model}`}>
+                                <td className={css.modelCell} title={alias === undefined ? realRoute : undefined}>
+                                  {alias !== undefined ? (
+                                    <div className={css.modelCellDual} title={`${alias} (${realRoute})`}>
+                                      <span className={css.modelAliasPrimary}>{alias}</span>
+                                      <span className={css.modelRealSub}>{realRoute}</span>
+                                    </div>
+                                  ) : (
+                                    realRoute
+                                  )}
+                                </td>
+                                <td className={css.numCell}>{formatExactTokens(row.requests)}</td>
+                                <td className={css.numCell} title={formatExactTokens(row.inputTokens)}>
+                                  {formatCompactTokens(row.inputTokens)}
+                                </td>
+                                <td className={css.numCell} title={formatExactTokens(row.cacheReadTokens)}>
+                                  <span>{formatCompactTokens(row.cacheReadTokens)}</span>
+                                  {row.cacheHitRate !== null && (
+                                    <span className={css.subNum}>{` (${formatPercent(row.cacheHitRate)})`}</span>
+                                  )}
+                                </td>
+                                <td className={css.numCell} title={formatExactTokens(row.outputTokens)}>
+                                  <span>{formatCompactTokens(row.outputTokens)}</span>
+                                  {row.reasoningTokens > 0 && (
+                                    <span className={css.subNum}>
+                                      {` · ${t('reins.usage.models.reasoningShort', { tokens: formatCompactTokens(row.reasoningTokens) })}`}
+                                    </span>
+                                  )}
+                                </td>
+                                <td className={clsx(css.numCell, css.totalCell)} title={formatExactTokens(row.totalTokens)}>
+                                  {formatCompactTokens(row.totalTokens)}
+                                </td>
+                                <td className={css.numCell}>{row.failovers}</td>
+                              </tr>
+                            )
+                          })}
                         </tbody>
                       </table>
                     </div>

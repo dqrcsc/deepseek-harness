@@ -1,9 +1,11 @@
 /** Completed-Turn token usage action and its accounting details dialog. */
 
+import { useEffect } from 'react'
 import { createPortal } from 'react-dom'
 import { IconDatabaseOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { TurnTokenUsage } from '../contract/chat-nodes.ts'
 import type { ChatViewSlotProps } from '../contract/slots.ts'
+import { formatTurnUsageRoute, type ChatModelLabelMap } from '../model-labels.ts'
 import { formatCacheHitPercent, formatExactTokens, formatTokens } from './token-format.ts'
 import { useStatDialog } from './stat-dialog.ts'
 import css from './TurnUsagePanel.module.css'
@@ -11,6 +13,10 @@ import dialogCss from './stat-dialog.module.css'
 
 export interface TurnUsagePanelProps {
   usage: TurnTokenUsage
+  /** Optional catalog alias map keyed by `"provider/model"`. */
+  modelLabels?: ChatModelLabelMap
+  /** Optional lazy loader invoked once when this detailed popover trigger mounts. */
+  ensureModelLabels?: () => void
   /** The owning view's locale seat, passed down as a plain prop. */
   t: ChatViewSlotProps['t']
 }
@@ -28,14 +34,18 @@ function formatExactCount(value: number, t: ChatViewSlotProps['t']): string {
  * @param props - Turn usage buckets and locale seat.
  * @returns The trigger and, while open, its portaled dialog anchored above the trigger.
  */
-export function TurnUsagePanel({ usage, t }: TurnUsagePanelProps) {
+export function TurnUsagePanel({ usage, modelLabels, ensureModelLabels, t }: TurnUsagePanelProps) {
   const { open, setOpen, rootRef, panelRef, anchorName } = useStatDialog()
+
+  useEffect(() => {
+    ensureModelLabels?.()
+  }, [ensureModelLabels])
 
   const cacheHit = usage.cacheReadTokens === undefined
     ? null
     : formatCacheHitPercent(usage.cacheReadTokens, usage.totalTokens - usage.outputTokens, 1)
   const total = formatCompactCount(usage.totalTokens, t)
-  const routes = usage.routes?.map(route => `${route.provider}/${route.model}`).join(', ') ?? ''
+  const routes = usage.routes?.map(route => formatTurnUsageRoute(route, modelLabels)).join(', ') ?? ''
 
   return (
     <span ref={rootRef} style={{ anchorName }} className={css.root}>

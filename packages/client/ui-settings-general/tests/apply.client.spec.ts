@@ -13,7 +13,7 @@ import { createClientTest, type TestClient, webApp } from '@deepseek-ai/dsh-clie
 import { graphFromRoster } from '@deepseek-ai/dsh-client-test-runtime/src/assembly/roster.ts'
 import { resolveSlotLabel } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { LOCALE_SETTINGS_NAMESPACE, LocaleSettingsSchema } from '@deepseek-ai/dsh-client-locale/src/locale-settings.ts'
-import { inject } from '../src/client/index.ts'
+import { inject, USAGE_PANEL_ID, type UsageDashboardInjected } from '../src/client/index.ts'
 import type { DeveloperToolsRowInjected } from '../src/client/DeveloperToolsRow.tsx'
 import { HostReleasePrompt, type HostReleasePromptInjected } from '../src/client/HostReleasePrompt.tsx'
 import { CloseLabel, HeaderContent, TriggerContent } from '../src/client/chrome.tsx'
@@ -429,5 +429,56 @@ describe('ui-settings-general apply', () => {
     await c.unload(SELF)
     await c.flush()
     expect(overlay()).toBeUndefined()
+  })
+
+  it('loads and refreshes Usage dashboard model aliases from remote.models without requiring inject', async ({ mock, start }) => {
+    const { c } = await client(mock, start)
+    mock.remote.models.catalog.mockResolvedValue(ok({
+      default: { provider: 'my-relay', model: 'gpt-5.2' },
+      routableProviders: ['my-relay'],
+      groups: [{
+        id: 'my-relay',
+        name: '我的中转站',
+        models: [
+          { id: 'gpt-5.2', name: '主力写作' },
+          { id: 'deepseek-chat', name: 'deepseek-chat' },
+        ],
+      }],
+      failures: [],
+    }))
+
+    const usageEntry = c.ctx.slots.entries('main').find(entry => entry.options.key === USAGE_PANEL_ID)
+    expect(usageEntry).toBeDefined()
+    const rawFace = usageEntry!.inject!()
+    const { onRefresh, hooks } = rawFace
+    if (typeof onRefresh !== 'function' || typeof hooks !== 'object' || hooks === null) {
+      throw new TypeError('usage panel inject face is incomplete')
+    }
+    const face = { onRefresh, hooks } as Pick<UsageDashboardInjected, 'onRefresh' | 'hooks'>
+    face.onRefresh()
+
+    await vi.waitFor(() => {
+      expect(face.hooks.usage.getSnapshot().modelLabels).toEqual({
+        'my-relay/gpt-5.2': { modelName: '主力写作', providerName: '我的中转站' },
+        'my-relay/deepseek-chat': { modelName: 'deepseek-chat', providerName: '我的中转站' },
+      })
+    })
+
+    mock.remote.models.catalog.mockResolvedValue(ok({
+      default: { provider: 'my-relay', model: 'gpt-5.2' },
+      routableProviders: ['my-relay'],
+      groups: [{
+        id: 'my-relay',
+        name: '我的中转站',
+        models: [{ id: 'gpt-5.2', name: '长文主力' }],
+      }],
+      failures: [],
+    }))
+    c.mock.streams.push('$events', { type: 'emit', event: 'llm/models-updated', args: ['my-relay'] })
+    await vi.waitFor(() => {
+      expect(face.hooks.usage.getSnapshot().modelLabels).toEqual({
+        'my-relay/gpt-5.2': { modelName: '长文主力', providerName: '我的中转站' },
+      })
+    })
   })
 })

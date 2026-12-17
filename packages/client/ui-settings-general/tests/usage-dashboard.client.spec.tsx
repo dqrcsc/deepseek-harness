@@ -813,4 +813,142 @@ describe('UsageDashboardPage', () => {
 
     source.dispose()
   })
+
+  it('dual-displays configured model aliases alongside real provider/model ids across daily and breakdown views and degrades silently on catalog errors', async () => {
+    const fetchMock: typeof fetch = vi.fn<typeof fetch>(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      if (url.includes('/api/models.usageDaily')) {
+        const base = makeReport(30, 'all')
+        const report: ClientDailyUsageReport = {
+          ...base,
+          byModel: [...base.byModel, ...(base.series[0]?.models ?? [])],
+        }
+        return new Response(JSON.stringify(report), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      if (url.includes('/api/models.usageBreakdown')) {
+        return new Response(JSON.stringify(makeBreakdownReport({
+          days: 30,
+          scope: 'all',
+          groupBy: 'task',
+          date: null,
+          matchedCount: 2,
+          limit: 20,
+          offset: 0,
+        })), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      if (url.includes('/api/models.usageSessionDetail')) {
+        const baseDetail = makeSessionDetail('sess-sched-1')
+        const detail: ClientUsageSessionDetailReport = {
+          ...baseDetail,
+          turns: baseDetail.turns.map(turn => ({
+            ...turn,
+            models: turn.models.map(m => ({ ...m, provider: 'openai', model: 'gpt-5.4' })),
+          })),
+        }
+        return new Response(JSON.stringify(detail), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      return new Response(null, { status: 404 })
+    })
+
+    let aliasName = '主力写作'
+    let failCatalog = false
+    const source = new UsageDashboardSource({
+      fetchImpl: fetchMock,
+      baseUri: 'http://localhost:3000/',
+      getTimezoneOffset: () => -480,
+      searchDebounceMs: 0,
+      fetchCatalog: async () => {
+        if (failCatalog) throw new Error('catalog unavailable')
+        return {
+          ok: true as const,
+          value: {
+            groups: [
+              {
+                id: 'openai',
+                name: 'OpenAI',
+                models: [{ id: 'gpt-5.4', name: aliasName }],
+              },
+              {
+                id: 'deepseek-official',
+                name: 'DeepSeek',
+                models: [{ id: 'deepseek-reasoner', name: 'deepseek-reasoner' }],
+              },
+            ],
+          },
+        }
+      },
+    })
+    const useUsage = makeHook(source.store)
+
+    const { container } = render(
+      <UsageDashboardPage
+        {...globalProps}
+        useUsage={useUsage}
+        onRefresh={() => { void source.load() }}
+        onSelectDays={(days) => { source.setDays(days) }}
+        onSelectScope={(scope) => { source.setScope(scope) }}
+        onSelectDate={(date) => { source.selectDate(date) }}
+        onChangeDateLock={(date) => { source.setBreakdownDateLock(date) }}
+        onChangeGroupBy={(groupBy) => { source.setGroupBy(groupBy) }}
+        onChangeSearch={(q) => { source.setSearchQuery(q) }}
+        onChangeWorkspace={(ws) => { source.setWorkspaceFilter(ws) }}
+        onChangeKind={(kind) => { source.setKindFilter(kind) }}
+        onChangeModel={(model) => { source.setModelFilter(model) }}
+        onChangeSort={(sort) => { source.setSortBy(sort) }}
+        onResetBreakdownFilters={() => { source.resetBreakdownFilters() }}
+        onChangeBreakdownPage={(page) => { source.setBreakdownPage(page) }}
+        onRetryBreakdown={() => { void source.loadBreakdown() }}
+        onLoadSessionDetail={(sid, force) => { void source.loadSessionDetail(sid, force) }}
+        t={t}
+      />,
+    )
+
+    await waitFor(() => {
+      expect(container.querySelector('[data-usage-models-card]')?.textContent).toContain('主力写作')
+      expect(container.querySelector('[data-usage-breakdown-table]')).not.toBeNull()
+    })
+    const modelsCard = container.querySelector('[data-usage-models-card]')!
+    expect(modelsCard.textContent).toContain('openai / gpt-5.4')
+    expect(modelsCard.textContent).toContain('deepseek-official / deepseek-reasoner')
+
+    // Model filter option displays alias alongside real route while preserving raw route value.
+    const modelSelect = container.querySelector<HTMLSelectElement>('[data-usage-filter-model]')!
+    const openaiOption = [...modelSelect.options].find(opt => opt.value === 'openai/gpt-5.4')
+    expect(openaiOption?.textContent).toContain('主力写作 (openai/gpt-5.4)')
+
+    // Expand aliased task row (auto-loads its single session's turns) and verify chips + turn table dual display.
+    fireEvent.click(container.querySelector('[data-usage-expand="schedule:sched-daily"]')!)
+    expect(container.querySelector('[data-usage-breakdown-detail="schedule:sched-daily"]')?.textContent).toContain('主力写作 (openai/gpt-5.4)')
+    await waitFor(() => {
+      const turnRow = container.querySelector('[data-usage-turn-row="1"]')
+      expect(turnRow?.textContent).toContain('主力写作')
+      expect(turnRow?.textContent).toContain('openai / gpt-5.4')
+    })
+
+    // Unaliased task row shows real provider/model without duplicate alias text.
+    expect(container.querySelector('[data-usage-breakdown-row="session:sess-main"]')?.textContent).toContain('deepseek-official/deepseek-reasoner')
+
+    // Refreshing catalog updates labels live, and failures never clobber or crash the dashboard.
+    aliasName = '方案精修'
+    await source.refreshModelLabels()
+    await waitFor(() => {
+      expect(container.querySelector('[data-usage-models-card]')?.textContent).toContain('方案精修')
+    })
+
+    failCatalog = true
+    await source.refreshModelLabels()
+    expect(source.store.getSnapshot().status).toBe('ready')
+    expect(container.querySelector('[data-usage-models-card]')?.textContent).toContain('方案精修')
+
+    source.dispose()
+  })
 })

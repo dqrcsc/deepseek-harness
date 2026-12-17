@@ -30,6 +30,12 @@ import {
   type ClientUsageKindFilter,
   type ClientUsageSortKey,
 } from '../usage.ts'
+import {
+  formatDualModelInline,
+  formatDualModelKeyInline,
+  resolveModelAlias,
+  type ModelLabelMap,
+} from '../model-display.ts'
 import type { SettingsKey } from './locales.ts'
 import type { UsageDashboardView, UsageSessionDetailState } from './usage-source.ts'
 import css from './UsageDashboardPage.module.css'
@@ -137,12 +143,14 @@ function SessionTurnsPanel({
   sessionId,
   sessionTitle,
   entry,
+  modelLabels,
   onRetry,
   t,
 }: {
   readonly sessionId: string
   readonly sessionTitle: string
   readonly entry: UsageSessionDetailState | undefined
+  readonly modelLabels: ModelLabelMap
   readonly onRetry: (sessionId: string) => void
   readonly t: PropsLocale<'settings'>['t']
 }) {
@@ -199,7 +207,11 @@ function SessionTurnsPanel({
           <tbody>
             {detail.turns.map((turnRow) => {
               const topModel = turnRow.models[0]
-              const modelText = topModel === undefined ? '—' : `${topModel.provider} / ${topModel.model}`
+              const realRoute = topModel === undefined ? '—' : `${topModel.provider} / ${topModel.model}`
+              const alias = topModel === undefined
+                ? undefined
+                : resolveModelAlias(modelLabels, topModel.provider, topModel.model)
+              const modelTitle = alias === undefined ? realRoute : `${alias} (${realRoute})`
               return (
                 <tr key={turnRow.turn} data-usage-turn-row={String(turnRow.turn)}>
                   <td className={css.turnIndexCell}>
@@ -214,7 +226,16 @@ function SessionTurnsPanel({
                   >
                     {turnRow.promptPreview || t('reins.usage.breakdown.turn.noPrompt')}
                   </td>
-                  <td className={css.compactModelCell} title={modelText}>{modelText}</td>
+                  <td className={css.compactModelCell} title={modelTitle}>
+                    {alias !== undefined ? (
+                      <div className={css.modelCellDual}>
+                        <span className={css.modelAliasPrimary}>{alias}</span>
+                        <span className={css.modelRealSub}>{realRoute}</span>
+                      </div>
+                    ) : (
+                      realRoute
+                    )}
+                  </td>
                   <td className={css.activityCell}>
                     {t('reins.usage.breakdown.turn.stepsTools', {
                       steps: String(turnRow.steps),
@@ -338,16 +359,16 @@ export function UsageBreakdownSection({
   const handleExportCsv = useCallback(() => {
     if (breakdown === null) return
     const suffix = breakdown.date ?? `${String(breakdown.days)}d-${breakdown.todayKey}`
-    const csv = serializeUsageBreakdownCsv(breakdown)
+    const csv = serializeUsageBreakdownCsv(breakdown, view.modelLabels)
     onDownloadFile(`reins-usage-${breakdown.groupBy}-${suffix}.csv`, csv, 'text/csv;charset=utf-8')
-  }, [breakdown, onDownloadFile])
+  }, [breakdown, onDownloadFile, view.modelLabels])
 
   const handleExportJson = useCallback(() => {
     if (breakdown === null) return
     const suffix = breakdown.date ?? `${String(breakdown.days)}d-${breakdown.todayKey}`
-    const json = serializeUsageBreakdownJson(breakdown)
+    const json = serializeUsageBreakdownJson(breakdown, view.modelLabels)
     onDownloadFile(`reins-usage-${breakdown.groupBy}-${suffix}.json`, json, 'application/json;charset=utf-8')
-  }, [breakdown, onDownloadFile])
+  }, [breakdown, onDownloadFile, view.modelLabels])
 
   const handlePrevPage = useCallback(() => {
     onChangePage(Math.max(0, view.breakdownPage - 1))
@@ -486,7 +507,7 @@ export function UsageBreakdownSection({
           <option value="all">{t('reins.usage.breakdown.modelAll')}</option>
           {(breakdown?.facets.models ?? []).map(m => (
             <option key={m.id} value={m.id}>
-              {`${m.label} (${String(m.count)})`}
+              {`${formatDualModelKeyInline(view.modelLabels, m.id)} (${String(m.count)})`}
             </option>
           ))}
         </select>
@@ -632,9 +653,10 @@ export function UsageBreakdownSection({
                                 {item.sidechatCount > 0 && (
                                   <span>{t('reins.usage.breakdown.meta.sidechats', { count: String(item.sidechatCount) })}</span>
                                 )}
-                                {topModel !== undefined && (
-                                  <span>{`${topModel.provider}/${topModel.model}`}</span>
-                                )}
+                                {topModel !== undefined && (() => {
+                                  const topModelLabel = formatDualModelInline(view.modelLabels, topModel.provider, topModel.model, '/')
+                                  return <span title={topModelLabel}>{topModelLabel}</span>
+                                })()}
                                 {item.lastActiveAt !== null && (
                                   <span>
                                     {t('reins.usage.breakdown.meta.lastActive', {
@@ -695,11 +717,24 @@ export function UsageBreakdownSection({
                                     {t('reins.usage.breakdown.modelsPurposes')}
                                   </div>
                                   <div className={css.detailChipRow}>
-                                    {item.models.map(modelRow => (
-                                      <span key={`${modelRow.provider}:${modelRow.model}`} className={css.metricPill}>
-                                        {`${modelRow.provider}/${modelRow.model} · ${formatCompactTokens(modelRow.totalTokens)} (${formatPercent(modelRow.cacheHitRate)})`}
-                                      </span>
-                                    ))}
+                                    {item.models.map((modelRow) => {
+                                      const alias = resolveModelAlias(view.modelLabels, modelRow.provider, modelRow.model)
+                                      const realRoute = `${modelRow.provider}/${modelRow.model}`
+                                      const fullModel = formatDualModelInline(view.modelLabels, modelRow.provider, modelRow.model, '/')
+                                      const statsSuffix = ` · ${formatCompactTokens(modelRow.totalTokens)} (${formatPercent(modelRow.cacheHitRate)})`
+                                      return (
+                                        <span key={`${modelRow.provider}:${modelRow.model}`} className={css.metricPill} title={fullModel}>
+                                          {alias !== undefined ? (
+                                            <>
+                                              <span className={css.chipModelAlias}>{alias}</span>
+                                              {` (${realRoute})${statsSuffix}`}
+                                            </>
+                                          ) : (
+                                            `${realRoute}${statsSuffix}`
+                                          )}
+                                        </span>
+                                      )
+                                    })}
                                     {item.purposes.map((purposeRow) => {
                                       const key = purposeLabelKey(purposeRow.purpose)
                                       const label = key === undefined ? purposeRow.purpose : t(key)
@@ -804,6 +839,7 @@ export function UsageBreakdownSection({
                                   sessionId={activeTurnSessionId}
                                   sessionTitle={activeTurnSession?.title ?? item.title}
                                   entry={view.sessionDetails[activeTurnSessionId]}
+                                  modelLabels={view.modelLabels}
                                   onRetry={handleRetryDetail}
                                   t={t}
                                 />

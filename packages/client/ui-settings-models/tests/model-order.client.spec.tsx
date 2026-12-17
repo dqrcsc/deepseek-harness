@@ -73,13 +73,29 @@ function leave(target: HTMLElement, relatedTarget: Node | null = null) {
 }
 
 describe.each(['deepseek', 'pi-ai'] as const)('%s model ordering', (family) => {
-  it('shows a folded row as its model ID and display name without fields', () => {
-    render(<Editor family={family} initial={[{ id: 'first', name: 'First' }, {}]} changed={vi.fn()} />)
+  it('shows a folded row with its model ID and an inline optional alias input', () => {
+    const changed = vi.fn()
+    render(<Editor family={family} initial={[{ id: 'first', name: 'First' }, {}]} changed={changed} />)
     expect(toggle(1).getAttribute('aria-expanded')).toBe('false')
-    expect(within(entry(1)).queryByRole('textbox')).toBeNull()
     expect(within(entry(1)).getByText('first').dataset.unnamed).toBeUndefined()
-    expect(within(entry(1)).getByText('First')).toBeDefined()
-    expect(within(entry(2)).queryByRole('textbox')).toBeNull()
+    const aliasInput = within(entry(1)).getByLabelText<HTMLInputElement>(`${en.modelName} 1`)
+    expect(aliasInput.value).toBe('First')
+    expect(within(entry(1)).queryByLabelText(`${en.modelId} 1`)).toBeNull()
+
+    fireEvent.focus(aliasInput)
+    expect(entry(1).getAttribute('draggable')).toBeNull()
+    fireEvent.click(aliasInput)
+    expect(toggle(1).getAttribute('aria-expanded')).toBe('false')
+    fireEvent.change(aliasInput, { target: { value: '  Daily Driver  ' } })
+    fireEvent.blur(aliasInput)
+    expect(changed).toHaveBeenLastCalledWith([{ id: 'first', name: 'Daily Driver' }, {}])
+    expect(entry(1).getAttribute('draggable')).toBe('true')
+
+    fireEvent.change(aliasInput, { target: { value: '   ' } })
+    fireEvent.blur(aliasInput)
+    expect(changed).toHaveBeenLastCalledWith([{ id: 'first' }, {}])
+
+    expect(within(entry(2)).getByLabelText<HTMLInputElement>(`${en.modelName} 2`).value).toBe('')
     expect(within(entry(2)).getByText(en.modelId).dataset.unnamed).toBe('true')
     expect(entry(2).textContent).toBe(en.modelId)
   })
@@ -87,7 +103,7 @@ describe.each(['deepseek', 'pi-ai'] as const)('%s model ordering', (family) => {
   it('unfolds a row from its text or its disclosure and keeps focus on the disclosure when folding', () => {
     const changed = vi.fn()
     render(<Editor family={family} initial={[{ id: 'first', name: 'First' }]} changed={changed} />)
-    fireEvent.click(within(entry(1)).getByText('First'))
+    fireEvent.click(within(entry(1)).getByText('first'))
     expect(toggle(1).getAttribute('aria-expanded')).toBe('true')
     expect(within(entry(1)).queryByText('first')).toBeNull()
     const controls = [...entry(1).querySelectorAll('input, button')].slice(0, 4)
@@ -96,6 +112,8 @@ describe.each(['deepseek', 'pi-ai'] as const)('%s model ordering', (family) => {
     ])
     const identity = screen.getByLabelText<HTMLInputElement>(`${en.modelId} 1`)
     const name = screen.getByLabelText<HTMLInputElement>(`${en.modelName} 1`)
+    expect(within(entry(1)).getByText(en.modelId)).toBeTruthy()
+    expect(within(entry(1)).getByText(en.modelName)).toBeTruthy()
     expect([identity.value, name.value]).toEqual(['first', 'First'])
 
     fireEvent.change(name, { target: { value: 'Renamed' } })
@@ -114,6 +132,25 @@ describe.each(['deepseek', 'pi-ai'] as const)('%s model ordering', (family) => {
     fireEvent.click(toggle(1))
     expect(toggle(1).getAttribute('aria-expanded')).toBe('true')
     expect(screen.getByLabelText<HTMLInputElement>(`${en.modelId} 1`).value).toBe('second')
+  })
+
+  it('hides redundant name equal to id in both folded and expanded views without jumping on focus', () => {
+    const changed = vi.fn()
+    render(<Editor family={family} initial={[{ id: 'deepseek-chat', name: 'deepseek-chat' }]} changed={changed} />)
+    const foldedAlias = within(entry(1)).getByLabelText<HTMLInputElement>(`${en.modelName} 1`)
+    expect(foldedAlias.value).toBe('')
+    fireEvent.focus(foldedAlias)
+    expect(foldedAlias.value).toBe('')
+    fireEvent.blur(foldedAlias)
+
+    fireEvent.click(toggle(1))
+    const expandedAlias = within(entry(1)).getByLabelText<HTMLInputElement>(`${en.modelName} 1`)
+    expect(expandedAlias.value).toBe('')
+    fireEvent.focus(expandedAlias)
+    expect(expandedAlias.value).toBe('')
+    fireEvent.change(expandedAlias, { target: { value: 'DeepSeek 主力' } })
+    fireEvent.blur(expandedAlias)
+    expect(changed).toHaveBeenLastCalledWith([{ id: 'deepseek-chat', name: 'DeepSeek 主力' }])
   })
 
   it('moves a folded model with its hidden fields and unfinished capacity text to the drop position', () => {
@@ -219,7 +256,8 @@ describe.each(['deepseek', 'pi-ai'] as const)('%s model ordering', (family) => {
     expect(preview.inert).toBe(true)
     expect(preview.getAttribute('aria-hidden')).toBe('true')
     expect(preview.querySelector('[data-row-key]')).toBeNull()
-    expect(preview.textContent).toBe('first First')
+    expect(preview.textContent).toBe('first')
+    expect(within(preview).getByLabelText<HTMLInputElement>(`${en.modelName} 1`).value).toBe('First')
     expect(within(preview).getByLabelText(`${en.modelAdvanced} 1`).tabIndex).toBe(-1)
     fireEvent.dragEnd(source)
     expect(preview.isConnected).toBe(false)

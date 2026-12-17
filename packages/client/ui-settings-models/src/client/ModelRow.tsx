@@ -1,12 +1,13 @@
 /**
- * One model of either adapter catalog editor. A folded row is a line of text
- * that names the model and is the drag source for reordering, marked by six
- * dots at its start while the pointer is on it; unfolding it replaces the
- * text with the fields, and an unfolded row is not dragged. A field the card's
- * last save refused is marked invalid with the reason under it.
+ * One model of either adapter catalog editor. A folded row shows the model ID
+ * beside an inline optional alias input and is the drag source for reordering
+ * (paused while editing the alias), marked by six dots at its start while the
+ * pointer is on it; unfolding it replaces the summary with the editable ID and
+ * advanced fields, and an unfolded row is not dragged. A field the card's last
+ * save refused is marked invalid with the reason under it.
  */
 
-import { useId } from 'react'
+import { useId, useState } from 'react'
 import type { DragEvent, ReactNode } from 'react'
 import {
   IconChevronDownOutlineRegular, IconChevronRightOutlineRegular, IconDragDotsFillRegular, IconTrashOutlineRegular,
@@ -74,6 +75,8 @@ export function ModelRow(props: ModelRowProps): ReactNode {
   const { model, position, t, disabled, failures } = props
   const preview = useRowDragPreview(styles['modelDragPreview'] as string)
   const rowId = useId()
+  const [aliasFocused, setAliasFocused] = useState(false)
+  const [editingAlias, setEditingAlias] = useState<string | undefined>(undefined)
   /** The invalid state of one field's input, and the reason shown under it. */
   const refusal = (field: ModelFailureField): { input: { 'aria-invalid'?: true; 'aria-describedby'?: string }; reason: ReactNode } => {
     const key = failures.get(field)
@@ -81,32 +84,56 @@ export function ModelRow(props: ModelRowProps): ReactNode {
     const id = `${rowId}-${field}`
     return { input: { 'aria-invalid': true, 'aria-describedby': id }, reason: <span id={id} className={styles['error']}>{t(key)}</span> }
   }
-  // Only a folded row moves: its text carries no caret or selection for a drag to interrupt.
-  const draggable = !props.expanded && !disabled
-  const modelField = (field: 'id' | 'name') => (
-    <label className={`${styles['modelField']} ${field === 'name' ? styles['modelName'] : ''}`}>
-      {field === 'name'
-        ? <span className={`${styles['modelFieldLabel']} ${styles['modelNameLabel']}`}>{t('modelName')}</span>
-        : null}
-      <input
-        className={styles['input']}
-        type="text"
-        value={textOf(model, field)}
-        placeholder={t(field === 'id' ? 'modelId' : 'modelName')}
-        aria-label={`${t(field === 'id' ? 'modelId' : 'modelName')} ${String(position)}`}
-        disabled={disabled}
-        {...refusal(field).input}
-        onChange={(event) => {
-          const value = event.target.value
-          props.onFieldChange(field, field === 'name' && value === '' ? undefined : value)
-        }}
-        onBlur={field === 'id' ? event => props.onIdBlur?.(event.target.value) : undefined}
-      />
-      {refusal(field).reason}
-    </label>
-  )
   const id = textOf(model, 'id')
   const name = textOf(model, 'name')
+  const commitAliasTrim = (raw: string): void => {
+    const trimmed = raw.trim()
+    const normalized = trimmed.length === 0 || (id.length > 0 && trimmed === id) ? undefined : trimmed
+    const stored = typeof model['name'] === 'string' ? model['name'] : undefined
+    if (normalized !== stored) props.onFieldChange('name', normalized)
+  }
+  const aliasDisplayValue = aliasFocused
+    ? (editingAlias ?? '')
+    : (id.length > 0 && name === id ? '' : name)
+  // Only a folded row moves, and dragging pauses while the inline alias input holds focus
+  // so text selection and IME composition are never interrupted by row reordering.
+  const draggable = !props.expanded && !disabled && !aliasFocused
+  const modelField = (field: 'id' | 'name') => {
+    const isName = field === 'name'
+    return (
+      <label className={`${styles['modelField']} ${isName ? styles['modelName'] : ''}`}>
+        <span className={styles['modelFieldLabel']}>{t(isName ? 'modelName' : 'modelId')}</span>
+        <input
+          className={styles['input']}
+          type="text"
+          value={isName ? aliasDisplayValue : id}
+          placeholder={t(isName ? 'modelNamePlaceholder' : 'modelId')}
+          aria-label={`${t(isName ? 'modelName' : 'modelId')} ${String(position)}`}
+          disabled={disabled}
+          {...refusal(field).input}
+          onFocus={isName
+            ? () => {
+              setAliasFocused(true)
+              setEditingAlias(id.length > 0 && name === id ? '' : name)
+            }
+            : undefined}
+          onChange={(event) => {
+            const value = event.target.value
+            if (isName) setEditingAlias(value)
+            props.onFieldChange(field, isName && value === '' ? undefined : value)
+          }}
+          onBlur={isName
+            ? (event) => {
+              setAliasFocused(false)
+              setEditingAlias(undefined)
+              commitAliasTrim(event.target.value)
+            }
+            : event => props.onIdBlur?.(event.target.value)}
+        />
+        {refusal(field).reason}
+      </label>
+    )
+  }
   return (
     <div
       className={styles['modelEntry']}
@@ -153,15 +180,44 @@ export function ModelRow(props: ModelRowProps): ReactNode {
             </>
           )
           : (
-            // A pointer shortcut for the button beside it, which is the control
-            // keyboards and assistive technology unfold the row through.
-            <div className={styles['modelSummary']} onClick={props.onToggle}>
-              <span className={styles['modelSummaryId']} data-unnamed={id.length === 0 || undefined}>
-                {id.length === 0 ? t('modelId') : id}
-              </span>
-              {/* The space separates the two values as text; the flex gap alone spaces them on screen. */}
-              {name.length === 0 ? null : <>{' '}<span className={styles['modelSummaryName']}>{name}</span></>}
-            </div>
+            <>
+              {/* A pointer shortcut for the disclosure button beside it, which is the control
+                  keyboards and assistive technology unfold the row through. */}
+              <div className={styles['modelSummary']} onClick={props.onToggle}>
+                <span
+                  className={styles['modelSummaryId']}
+                  data-unnamed={id.length === 0 || undefined}
+                  title={id.length === 0 ? undefined : id}
+                >
+                  {id.length === 0 ? t('modelId') : id}
+                </span>
+              </div>
+              <input
+                className={`${styles['input']} ${styles['modelInlineAlias']}`}
+                type="text"
+                value={aliasDisplayValue}
+                placeholder={t('modelNamePlaceholder')}
+                aria-label={`${t('modelName')} ${String(position)}`}
+                disabled={disabled}
+                {...refusal('name').input}
+                onClick={(event) => { event.stopPropagation() }}
+                onMouseDown={(event) => { event.stopPropagation() }}
+                onFocus={() => {
+                  setAliasFocused(true)
+                  setEditingAlias(id.length > 0 && name === id ? '' : name)
+                }}
+                onChange={(event) => {
+                  const value = event.target.value
+                  setEditingAlias(value)
+                  props.onFieldChange('name', value === '' ? undefined : value)
+                }}
+                onBlur={(event) => {
+                  setAliasFocused(false)
+                  setEditingAlias(undefined)
+                  commitAliasTrim(event.target.value)
+                }}
+              />
+            </>
           )}
         <button
           type="button"

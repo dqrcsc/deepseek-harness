@@ -3,6 +3,7 @@
  * for the Reins daily token usage dashboard. Zero Node or DOM dependencies.
  * @module @deepseek-ai/dsh-client-ui-settings-general/usage
  */
+import { resolveModelAlias, type ModelLabelMap } from './model-display.ts'
 
 /** High-level LLM call scope filter supported by `/api/models.usageDaily`. */
 export type UsageScopeFilter = 'all' | 'conversation' | 'auxiliary'
@@ -483,12 +484,19 @@ function escapeCsvCell(value: string): string {
   return value
 }
 
+function enrichModelRow(row: ClientUsageModelRow, labels: ModelLabelMap) {
+  const alias = resolveModelAlias(labels, row.provider, row.model)
+  return alias === undefined ? row : { ...row, modelAlias: alias }
+}
+
 /**
  * Serialize a daily usage report into a UTF-8 BOM CSV spreadsheet covering every day in the window.
  * @param report - Loaded daily usage report.
+ * @param labels - Optional live model catalog label map; when provided, appends a `top_model_alias` column.
  * @returns CSV document ready for browser download.
  */
-export function serializeDailyUsageCsv(report: ClientDailyUsageReport): string {
+export function serializeDailyUsageCsv(report: ClientDailyUsageReport, labels?: ModelLabelMap): string {
+  const includeAlias = labels !== undefined
   const header = [
     'date',
     'requests',
@@ -502,11 +510,14 @@ export function serializeDailyUsageCsv(report: ClientDailyUsageReport): string {
     'cache_hit_rate',
     'failovers',
     'top_model',
+    ...(includeAlias ? ['top_model_alias'] : []),
   ].join(',')
 
   const lines = [header]
   for (const day of report.series) {
-    const topModel = day.models[0] === undefined ? '' : `${day.models[0].provider}/${day.models[0].model}`
+    const firstModel = day.models[0]
+    const topModel = firstModel === undefined ? '' : `${firstModel.provider}/${firstModel.model}`
+    const topAlias = firstModel === undefined ? '' : (resolveModelAlias(labels, firstModel.provider, firstModel.model) ?? '')
     const cacheRate = day.cacheHitRate === null ? '' : day.cacheHitRate.toFixed(4)
     lines.push([
       day.date,
@@ -521,6 +532,7 @@ export function serializeDailyUsageCsv(report: ClientDailyUsageReport): string {
       cacheRate,
       String(day.failovers),
       escapeCsvCell(topModel),
+      ...(includeAlias ? [escapeCsvCell(topAlias)] : []),
     ].join(','))
   }
   return `\uFEFF${lines.join('\n')}\n`
@@ -529,10 +541,20 @@ export function serializeDailyUsageCsv(report: ClientDailyUsageReport): string {
 /**
  * Serialize a daily usage report into pretty-printed JSON for download.
  * @param report - Loaded daily usage report.
+ * @param labels - Optional live model catalog label map; when provided, attaches `modelAlias` on matching model entries.
  * @returns Indented JSON string with trailing newline.
  */
-export function serializeDailyUsageJson(report: ClientDailyUsageReport): string {
-  return `${JSON.stringify(report, null, 2)}\n`
+export function serializeDailyUsageJson(report: ClientDailyUsageReport, labels?: ModelLabelMap): string {
+  if (labels === undefined) return `${JSON.stringify(report, null, 2)}\n`
+  const payload = {
+    ...report,
+    byModel: report.byModel.map(row => enrichModelRow(row, labels)),
+    series: report.series.map(day => ({
+      ...day,
+      models: day.models.map(row => enrichModelRow(row, labels)),
+    })),
+  }
+  return `${JSON.stringify(payload, null, 2)}\n`
 }
 
 function nullableString(value: unknown): string | null {
@@ -829,9 +851,11 @@ export function formatCompactDateTime(epochMs: number | null): string {
 /**
  * Serialize a task/session breakdown report into a UTF-8 BOM CSV spreadsheet.
  * @param report - Loaded breakdown report.
+ * @param labels - Optional live model catalog label map; when provided, appends a `top_model_alias` column.
  * @returns CSV document ready for browser download.
  */
-export function serializeUsageBreakdownCsv(report: ClientUsageBreakdownReport): string {
+export function serializeUsageBreakdownCsv(report: ClientUsageBreakdownReport, labels?: ModelLabelMap): string {
+  const includeAlias = labels !== undefined
   const header = [
     'group_kind',
     'title',
@@ -854,11 +878,14 @@ export function serializeUsageBreakdownCsv(report: ClientUsageBreakdownReport): 
     'failovers',
     'top_model',
     'last_active_at',
+    ...(includeAlias ? ['top_model_alias'] : []),
   ].join(',')
 
   const lines = [header]
   for (const item of report.items) {
-    const topModel = item.models[0] === undefined ? '' : `${item.models[0].provider}/${item.models[0].model}`
+    const firstModel = item.models[0]
+    const topModel = firstModel === undefined ? '' : `${firstModel.provider}/${firstModel.model}`
+    const topAlias = firstModel === undefined ? '' : (resolveModelAlias(labels, firstModel.provider, firstModel.model) ?? '')
     const cacheRate = item.cacheHitRate === null ? '' : item.cacheHitRate.toFixed(4)
     const lastActive = item.lastActiveAt === null ? '' : new Date(item.lastActiveAt).toISOString()
     lines.push([
@@ -883,6 +910,7 @@ export function serializeUsageBreakdownCsv(report: ClientUsageBreakdownReport): 
       String(item.failovers),
       escapeCsvCell(topModel),
       lastActive,
+      ...(includeAlias ? [escapeCsvCell(topAlias)] : []),
     ].join(','))
   }
   return `\uFEFF${lines.join('\n')}\n`
@@ -891,8 +919,21 @@ export function serializeUsageBreakdownCsv(report: ClientUsageBreakdownReport): 
 /**
  * Serialize a task/session breakdown report into pretty-printed JSON for download.
  * @param report - Loaded breakdown report.
+ * @param labels - Optional live model catalog label map; when provided, attaches `modelAlias` on matching model entries.
  * @returns Indented JSON string with trailing newline.
  */
-export function serializeUsageBreakdownJson(report: ClientUsageBreakdownReport): string {
-  return `${JSON.stringify(report, null, 2)}\n`
+export function serializeUsageBreakdownJson(report: ClientUsageBreakdownReport, labels?: ModelLabelMap): string {
+  if (labels === undefined) return `${JSON.stringify(report, null, 2)}\n`
+  const payload = {
+    ...report,
+    items: report.items.map(item => ({
+      ...item,
+      models: item.models.map(row => enrichModelRow(row, labels)),
+      sessions: item.sessions.map(session => ({
+        ...session,
+        models: session.models.map(row => enrichModelRow(row, labels)),
+      })),
+    })),
+  }
+  return `${JSON.stringify(payload, null, 2)}\n`
 }

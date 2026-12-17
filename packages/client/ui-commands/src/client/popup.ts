@@ -98,7 +98,10 @@ const CLOSED: PopupState = {
  */
 export function filterOptions(options: readonly SelectOption[], search: string): readonly SelectOption[] {
   return groupOptions(options).flatMap(group =>
-    new TextSearchIndex(group.rows, option => ({ fuzzy: [option.label], substring: [option.detail] })).search(search))
+    new TextSearchIndex(group.rows, option => ({
+      fuzzy: [option.label, ...(option.keywords ?? [])],
+      substring: [option.detail],
+    })).search(search))
 }
 
 /**

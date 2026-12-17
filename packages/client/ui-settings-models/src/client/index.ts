@@ -140,6 +140,7 @@ export function apply(ctx: ClientContext, config: SyncedConfig<ModelsConfig>): v
     setField: (field, route) => { auxiliaryController.setField(field, route) },
     t,
   })
+  const routingCatalogListeners = new Set<() => void>()
   const modelRoutingInjected = (): ModelRoutingCardInjected => {
     const usageNavigation = (ctx as { get(name: string): unknown }).get('usageNavigation') as {
       readonly openUsage?: () => void
@@ -148,6 +149,10 @@ export function apply(ctx: ClientContext, config: SyncedConfig<ModelsConfig>): v
       fetchCatalog: async () => (typeof ctx.remote.models.catalog === 'function'
         ? ctx.remote.models.catalog()
         : { ok: false as const }),
+      subscribeCatalogInvalidation: (listener) => {
+        routingCatalogListeners.add(listener)
+        return () => { routingCatalogListeners.delete(listener) }
+      },
       ...(typeof usageNavigation?.openUsage === 'function'
         ? { onOpenUsage: () => { usageNavigation.openUsage?.() } }
         : {}),
@@ -164,17 +169,20 @@ export function apply(ctx: ClientContext, config: SyncedConfig<ModelsConfig>): v
     const refreshModels = (): void => {
       refreshIfLoaded(controller)
       auxiliaryController.refreshIfLoaded()
+      for (const listener of routingCatalogListeners) listener()
     }
     const disposers = [
       ctx.remote.$on('settings/document-updated', () => { refreshModels() }),
       ctx.remote.$on('credentials/record-updated', refreshModels),
       ctx.remote.$on('credentials/reference-updated', refreshModels),
       ctx.remote.$on('llm/adapters-updated', refreshModels),
+      ctx.remote.$on('llm/models-updated', refreshModels),
       ctx.on('connection/reset', refreshModels),
     ]
     return () => {
       welcomeController.dispose()
       auxiliaryController.dispose()
+      routingCatalogListeners.clear()
       for (const dispose of disposers) dispose()
     }
   }, 'ui-settings-models: pushed invalidations')

@@ -389,4 +389,17 @@ describe('PopupSelectView', () => {
     expect(view.container.childElementCount).toBe(0)
     expect(focusComposer).not.toHaveBeenCalled()
   })
+
+  it('forwards optional option title tooltips and matches hidden keywords during search', async () => {
+    const { search } = await mountOpen({
+      options: () => Promise.resolve([
+        { id: 'relay/gpt-5.2', label: '主力写作', keywords: ['gpt-5.2'], title: '主力写作 (gpt-5.2)' },
+        { id: 'deepseek/deepseek-chat', label: 'deepseek-chat' },
+      ]),
+    })
+    expect(screen.getByRole('option', { name: '主力写作' }).getAttribute('title')).toBe('主力写作 (gpt-5.2)')
+    expect(screen.getByRole('option', { name: 'deepseek-chat' }).getAttribute('title')).toBeNull()
+    fireEvent.change(search, { target: { value: 'gpt-5.2' } })
+    expect(rowLabels()).toEqual(['主力写作'])
+  })
 })

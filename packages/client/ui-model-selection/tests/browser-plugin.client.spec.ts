@@ -274,6 +274,8 @@ describe('ui-model-selection dual entry', () => {
     expect(options.map((o: SelectOption) => o.label)).toEqual([
       'DeepSeek-V4-Flash', 'DeepSeek-V4-Pro', 'External Flash',
     ])
+    expect(options[0]?.keywords).toEqual(['deepseek-v4-flash'])
+    expect(options[0]?.title).toBe('DeepSeek-V4-Flash (deepseek-v4-flash)')
     expect(options.map(option => option.group?.label)).toEqual(['DeepSeek', 'DeepSeek', 'External Provider'])
     expect(options.every(option => option.detail === undefined)).toBe(true)
     expect(options[0]?.active).toBe(true)
