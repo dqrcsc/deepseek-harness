@@ -560,6 +560,7 @@ describe('UsageDashboardPage', () => {
     const { container } = render(
       <UsageDashboardPage
         {...globalProps}
+        close={() => {}}
         useUsage={makeHook(source.store)}
         onRefresh={() => { void source.load() }}
         onSelectDays={(days) => { source.setDays(days) }}
@@ -610,6 +611,7 @@ describe('UsageDashboardPage', () => {
     const { container } = render(
       <UsageDashboardPage
         {...globalProps}
+        close={() => {}}
         useUsage={makeHook(source.store)}
         onRefresh={() => { void source.load() }}
         onSelectDays={(days) => { source.setDays(days) }}
@@ -722,6 +724,7 @@ describe('UsageDashboardPage', () => {
     const { container } = render(
       <UsageDashboardPage
         {...globalProps}
+        close={() => {}}
         useUsage={makeHook(source.store)}
         onRefresh={() => { void source.load() }}
         onSelectDays={(days) => { source.setDays(days) }}
@@ -892,6 +895,7 @@ describe('UsageDashboardPage', () => {
     const { container } = render(
       <UsageDashboardPage
         {...globalProps}
+        close={() => {}}
         useUsage={useUsage}
         onRefresh={() => { void source.load() }}
         onSelectDays={(days) => { source.setDays(days) }}

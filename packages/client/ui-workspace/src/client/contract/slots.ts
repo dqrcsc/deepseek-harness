@@ -326,8 +326,6 @@ export type WorkspaceBrowserInjected = {
   notifyArchivedNotOpenable: () => void
   /** Tell the user a trashed row cannot be opened (a click on it). */
   notifyTrashedNotOpenable: () => void
-  /** Open the confirmation dialog to permanently empty all sessions in Trash. */
-  requestEmptyTrash: (count: number) => void
   /** Rename a Host Workspace (rejects on name conflict; resolves on durability). */
   renameWorkspace: (workspaceId: WorkspaceId, title: string) => Promise<void>
   /** Delete only a Host Workspace registration; directory and Session logs remain. */

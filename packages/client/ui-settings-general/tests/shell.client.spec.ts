@@ -41,10 +41,13 @@ const CHILD_NAMES = Object.keys(CHILD_SPECS) as Array<keyof typeof CHILD_SPECS>
 
 /**
  * Section ids the signed-out web-app roster registers, in nav order: this package, then
- * ui-settings-models, ui-agent-preset, ui-settings-network, ui-brand-official, and
- * remote-connection. A plugin adding a section changes this list.
+ * ui-settings-models, ui-agent-preset, ui-settings-network, remote-connection,
+ * ui-memory, ui-settings-general (usage), ui-workspace (trash-sessions), and ui-brand-official.
+ * A plugin adding a section changes this list.
  */
-const PRODUCT_SECTIONS: readonly string[] = ['general', 'models', 'agent-presets', 'network', 'remote-connection', 'about']
+const PRODUCT_SECTIONS: readonly string[] = [
+  'general', 'models', 'agent-presets', 'network', 'remote-connection', 'memories', 'usage', 'trash-sessions', 'about',
+]
 /** Onboarding steps the web-app roster registers, in coordinator order; both come from ui-settings-models. */
 const PRODUCT_ONBOARDING: readonly { id: string; order: number }[] = [
   { id: 'welcome-notice', order: -100 },

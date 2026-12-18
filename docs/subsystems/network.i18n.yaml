@@ -3,5 +3,5 @@
 # After editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write docs/subsystems/network.md
 /network-tunnel-and-smart-routing:
-  en: 9cfc4a1ac047a5b2
-  zh: 8f212edfc8547baa
+  en: 3091ebfd11caef10
+  zh: 3ceee04358ff6d4e

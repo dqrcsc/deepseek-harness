@@ -186,7 +186,7 @@ describe('ui-memory node and browser plugin wiring', () => {
     applyNode()
     expect(inject).toContain('remote.memory')
 
-    const selectPanel = vi.fn()
+    const openSettingsSection = vi.fn()
     const openSession = vi.fn()
     const memoryRemote = {
       catalog: vi.fn(async (): Promise<RemoteResult<MemoryCatalogResult>> => ({
@@ -223,7 +223,7 @@ describe('ui-memory node and browser plugin wiring', () => {
         },
       }).await()
       ctx.provide('configForms', { get: () => stubConfigForm().scope } as never)
-      ctx.provide('layout', { selectPanel } as never)
+      ctx.provide('settingsNavigation', { openSection: openSettingsSection } as never)
       ctx.provide('uiWorkspace', { openSession } as never)
       const sessions: SessionListState = {
         ids: [SESSION_OPEN],
@@ -274,6 +274,8 @@ describe('ui-memory node and browser plugin wiring', () => {
         children: {
           main: { kind: 'keyed', scope: 'root' },
           'sidebar.panellist': { kind: 'list', scope: 'root' },
+          'settings.section': { kind: 'list', scope: 'root' },
+          'settings.section.icon': { kind: 'list', scope: 'root', inline: true },
           'conversation.input.left': { kind: 'list', scope: 'session' },
           'conversation.chat.turnTail': { kind: 'list', scope: 'session' },
         },
@@ -284,23 +286,27 @@ describe('ui-memory node and browser plugin wiring', () => {
 
     // Denied access mounts no memory slots or slash commands.
     const denied = await setup(false)
+    expect(denied.ctx.slots.entries('settings.section')).toHaveLength(0)
+    expect(denied.ctx.slots.entries('settings.section.icon')).toHaveLength(0)
     expect(denied.ctx.slots.entries('main')).toHaveLength(0)
     expect(denied.ctx.slots.entries('sidebar.panellist')).toHaveLength(0)
     expect(denied.getRegisteredCommand()).toBeUndefined()
     await denied.fiber.dispose()
 
-    // Allowed access mounts all four slots, registers /incognito, and wires every Remote endpoint.
+    // Allowed access mounts Settings section + icon (not sidebar/main), registers /incognito, and wires every Remote endpoint.
     const allowed = await setup(true)
-    const mainEntry = allowed.ctx.slots.entries('main').find(e => e.options.key === PANEL_ID)
-    const navEntry = allowed.ctx.slots.entries('sidebar.panellist').find(e => e.options.id === PANEL_ID)
+    const sectionEntry = allowed.ctx.slots.entries('settings.section').find(e => e.options.id === PANEL_ID)
+    const iconEntry = allowed.ctx.slots.entries('settings.section.icon').find(e => e.options.id === PANEL_ID)
     const headerEntry = allowed.ctx.slots.entries('conversation.input.left')
       .find(e => e.options.id === 'memory-incognito')
     const tailEntry = allowed.ctx.slots.entries('conversation.chat.turnTail')
       .find(e => e.options.id === 'memory-citations')
 
-    expect(mainEntry).toBeDefined()
-    expect(navEntry).toBeDefined()
-    expect(resolveSlotLabel(navEntry?.options.label)).toBeTruthy()
+    expect(sectionEntry).toBeDefined()
+    expect(iconEntry).toBeDefined()
+    expect(allowed.ctx.slots.entries('main')).toHaveLength(0)
+    expect(allowed.ctx.slots.entries('sidebar.panellist')).toHaveLength(0)
+    expect(resolveSlotLabel(sectionEntry?.options.label)).toBeTruthy()
     expect(headerEntry).toBeDefined()
     expect(tailEntry).toBeDefined()
 
@@ -314,16 +320,16 @@ describe('ui-memory node and browser plugin wiring', () => {
       incognitoCmd.ui.run({ sessionId: SESSION_OPEN })
     }
 
-    const mainFace = injectedFace(mainEntry) as MemoryCenterInjected
-    const unsub = mainFace.hooks.catalog.subscribe(() => {})
-    await mainFace.onRefresh()
-    await mainFace.onCreateEntry({ content: 'a', category: 'fact', scope: { kind: 'global' } })
-    await mainFace.onUpdateEntry(MEM_GLOBAL, { pinned: false }, GLOBAL_RECORD.updatedAt)
-    await mainFace.onDeleteEntry(MEM_GLOBAL)
-    await mainFace.onClearScope({ kind: 'all' })
-    await mainFace.onUpdatePreferences({ autoExtractEnabled: false })
-    mainFace.onOpenSession(SESSION_OPEN)
-    mainFace.onOpenSession(SESSION_GONE)
+    const sectionFace = injectedFace(sectionEntry) as MemoryCenterInjected
+    const unsub = sectionFace.hooks.catalog.subscribe(() => {})
+    await sectionFace.onRefresh()
+    await sectionFace.onCreateEntry({ content: 'a', category: 'fact', scope: { kind: 'global' } })
+    await sectionFace.onUpdateEntry(MEM_GLOBAL, { pinned: false }, GLOBAL_RECORD.updatedAt)
+    await sectionFace.onDeleteEntry(MEM_GLOBAL)
+    await sectionFace.onClearScope({ kind: 'all' })
+    await sectionFace.onUpdatePreferences({ autoExtractEnabled: false })
+    sectionFace.onOpenSession(SESSION_OPEN)
+    sectionFace.onOpenSession(SESSION_GONE)
     expect(openSession).toHaveBeenCalledTimes(1)
     expect(openSession).toHaveBeenCalledWith(SESSION_OPEN)
     unsub()
@@ -339,16 +345,17 @@ describe('ui-memory node and browser plugin wiring', () => {
 
     const tailFace = injectedFace(tailEntry) as MemoryCitationsInjected
     tailFace.onOpenMemoryCenter()
-    expect(selectPanel).toHaveBeenCalledWith(PANEL_ID)
+    expect(openSettingsSection).toHaveBeenCalledWith(PANEL_ID)
 
     await allowed.fiber.dispose()
     expect(allowed.getRegisteredCommand()).toBeUndefined()
   })
 
   it('renders MemoryCenterIcon with requested size', () => {
-    const iconProps: PropsRuntime<'sidebar.panellist'> = {
-      ...({} as PropsRuntime<'sidebar.panellist'>),
-      size: 18,
+    const iconProps: PropsRuntime<'settings.section.icon'> = {
+      ...({} as PropsRuntime<'settings.section.icon'>),
+      size: 16,
+      active: false,
     }
     const { container } = render(<MemoryCenterIcon {...iconProps} />)
     expect(container.querySelector('svg')).not.toBeNull()
@@ -631,8 +638,10 @@ describe('MemoryCenterPage', () => {
     const onUpdatePreferences = overrides.onUpdatePreferences ?? vi.fn(async () => ({ ok: true } as const))
     const onOpenSession = overrides.onOpenSession ?? vi.fn()
 
+    const close = vi.fn()
     const props: MemoryCenterPageProps = {
-      ...({} as PropsRuntime<'main'>),
+      ...({} as PropsRuntime<'settings.section'>),
+      close,
       useCatalog: bindSnapshotSelector(catalogObs.source),
       useSessions: bindSnapshotSelector(sessionsObs.source),
       useWorkspaces: bindSnapshotSelector(workspacesObs.source),

@@ -20,6 +20,7 @@ import { createWorkspaceShortcutControls } from '../src/client/shortcuts.ts'
 import { createWorkspaceViewStore, FLAT_SESSION_ORDER_KEY } from '../src/client/stores.ts'
 import { UNGROUPED_KEY } from '../src/client/tree.ts'
 import { WorkspaceBrowser } from '../src/client/rows/WorkspaceBrowser.tsx'
+import { TrashSessionsSection } from '../src/client/rows/TrashSessionsSection.tsx'
 import { renderMenuButton } from './menu-button.tsx'
 import { zh } from '../src/client/locales.ts'
 
@@ -152,7 +153,6 @@ function mount(overrides: Partial<WorkspaceBrowserProps> = {}) {
     useSectionScroller: () => SECTION_SCROLLER,
     notifyArchivedNotOpenable: vi.fn(),
     notifyTrashedNotOpenable: vi.fn(),
-    requestEmptyTrash: vi.fn(),
     renameWorkspace: vi.fn(async () => {}),
     deleteWorkspace: vi.fn(async () => {}),
     unarchiveSession: vi.fn(async () => {}),
@@ -2917,7 +2917,7 @@ describe('Workspace tree grouping', () => {
     expect(b.props.insertWorkspaceBefore).toHaveBeenCalledWith(wid('alpha'), wid('gamma'))
   })
 
-  it('expands Trash inline underneath normal workspaces grouped by project without hiding the upper list', () => {
+  it('keeps trashed sessions out of the sidebar browser without rendering an inline Trash section', () => {
     const sessions = sessionState([
       summary('alpha-live', 4),
       summary('alpha-trashed', 3),
@@ -2935,54 +2935,96 @@ describe('Workspace tree grouping', () => {
     })
     act(() => { b.store.actions.setGroupExpanded('alpha', true) })
 
-    // Normal list shows live session; trashed rows stay collapsed inside Trash initially.
     expect(screen.getByText('alpha-live')).toBeTruthy()
     expect(screen.queryByText('alpha-trashed')).toBeNull()
-    const trashToggle = screen.getByRole('button', { name: /^回收站/ })
-    expect(trashToggle.getAttribute('aria-expanded')).toBe('false')
+    expect(screen.queryByText('beta-trashed')).toBeNull()
+    expect(screen.queryByText('loose-trashed')).toBeNull()
+    expect(document.querySelector('[data-sidebar-trash-section]')).toBeNull()
+  })
 
-    // Expanding Trash reveals project-grouped trashed sessions right below while keeping normal list intact.
-    fireEvent.click(trashToggle)
-    expect(trashToggle.getAttribute('aria-expanded')).toBe('true')
-    expect(screen.getByText('alpha-live')).toBeTruthy()
+  it('manages workspace-grouped trashed sessions inside the Settings TrashSessionsSection', () => {
+    const sessions = sessionState([
+      summary('alpha-live', 4),
+      summary('alpha-trashed', 3),
+      summary('beta-trashed', 2),
+      summary('loose-trashed', 1),
+    ])
+    const restoreSession = vi.fn()
+    const requestDeleteSession = vi.fn()
+    const requestEmptyTrash = vi.fn()
+    const statuses = new Map<SessionId, SessionStatus>()
+
+    render(
+      <TrashSessionsSection
+        useSessions={hook(sessions)}
+        useSessionStatus={hook(statuses)}
+        useSessionRetainInfo={() => undefined}
+        usePanelInfo={usePanelInfo}
+        useContextMenu={contextMenuHook()}
+        {...responsiveHooks()}
+        {...themeHooks()}
+        useResource={useResource}
+        useWorkspaces={hook(workspaceState(
+          [workspace('alpha', ['alpha-live', 'alpha-trashed']), workspace('beta', ['beta-trashed'])],
+          [],
+          [],
+          [sid('alpha-trashed'), sid('beta-trashed'), sid('loose-trashed')],
+        ))}
+        {...allowAllAccess}
+        close={vi.fn()}
+        restoreSession={restoreSession}
+        requestDeleteSession={requestDeleteSession}
+        requestEmptyTrash={requestEmptyTrash}
+        t={t}
+      />,
+    )
+
     expect(screen.getByText('alpha-trashed')).toBeTruthy()
     expect(screen.getByText('beta-trashed')).toBeTruthy()
     expect(screen.getByText('loose-trashed')).toBeTruthy()
     expect(screen.getByText('未分组')).toBeTruthy()
+    expect(screen.queryByText('alpha-live')).toBeNull()
 
-    // Clicking a trashed session explains it cannot be opened rather than navigating.
-    fireEvent.click(screen.getByText('alpha-trashed'))
-    expect(b.props.notifyTrashedNotOpenable).toHaveBeenCalledOnce()
-    expect(b.props.open).not.toHaveBeenCalled()
-
-    // Collapsing one project inside Trash hides only that project's trashed sessions.
+    // Collapsing one project hides only its trashed rows.
     const trashTree = screen.getByRole('tree', { name: '回收站' })
-    const betaGroupToggle = within(trashTree).getByRole('button', { name: /^beta/ })
-    fireEvent.click(betaGroupToggle)
+    fireEvent.click(within(trashTree).getByRole('button', { name: /^beta/ }))
     expect(screen.queryByText('beta-trashed')).toBeNull()
     expect(screen.getByText('alpha-trashed')).toBeTruthy()
 
-    // Clicking Empty trash requests permanent deletion with the visible trash count without toggling collapse.
+    // Per-row restore and permanent delete actions forward to the injected handlers.
+    const alphaRow = document.querySelector('[data-trash-session-id="alpha-trashed"]') as HTMLElement
+    fireEvent.click(within(alphaRow).getByRole('button', { name: '恢复会话' }))
+    expect(restoreSession).toHaveBeenCalledWith(sid('alpha-trashed'))
+    fireEvent.click(within(alphaRow).getByRole('button', { name: '永久删除' }))
+    expect(requestDeleteSession).toHaveBeenCalledWith(sid('alpha-trashed'), 'alpha-trashed')
+
+    // Empty trash requests confirmation with the total trashed count.
     fireEvent.click(screen.getByRole('button', { name: '清空回收站' }))
-    expect(b.props.requestEmptyTrash).toHaveBeenCalledWith(3)
-    expect(trashToggle.getAttribute('aria-expanded')).toBe('true')
+    expect(requestEmptyTrash).toHaveBeenCalledWith(3)
   })
 
-  it('keeps Trash visible when empty and shows empty copy when expanded', () => {
-    mount({
-      useSessions: hook(sessionState([summary('live', 1)])),
-      useWorkspaces: hook(workspaceState([workspace('alpha', ['live'])])),
-    })
-    const trashToggle = screen.getByRole('button', { name: /^回收站/ })
-    expect(trashToggle.getAttribute('aria-expanded')).toBe('false')
-    expect(screen.queryByRole('button', { name: '清空回收站' })).toBeNull()
-
-    fireEvent.click(trashToggle)
-    expect(trashToggle.getAttribute('aria-expanded')).toBe('true')
+  it('shows empty copy in TrashSessionsSection when no sessions are trashed', () => {
+    const statuses = new Map<SessionId, SessionStatus>()
+    render(
+      <TrashSessionsSection
+        useSessions={hook(sessionState([summary('live', 1)]))}
+        useSessionStatus={hook(statuses)}
+        useSessionRetainInfo={() => undefined}
+        usePanelInfo={usePanelInfo}
+        useContextMenu={contextMenuHook()}
+        {...responsiveHooks()}
+        {...themeHooks()}
+        useResource={useResource}
+        useWorkspaces={hook(workspaceState([workspace('alpha', ['live'])]))}
+        {...allowAllAccess}
+        close={vi.fn()}
+        restoreSession={vi.fn()}
+        requestDeleteSession={vi.fn()}
+        requestEmptyTrash={vi.fn()}
+        t={t}
+      />,
+    )
     expect(screen.getByText('回收站为空')).toBeTruthy()
-
-    fireEvent.click(trashToggle)
-    expect(trashToggle.getAttribute('aria-expanded')).toBe('false')
-    expect(screen.getByRole('button', { name: /^回收站/ })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: '清空回收站' })).toBeNull()
   })
 })

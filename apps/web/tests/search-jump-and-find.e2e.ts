@@ -186,7 +186,7 @@ describe('web e2e: sidebar jump-to-match, CSS.highlights, and in-session find', 
       await zhPage.locator('[data-chat-turn]').first().waitFor({ state: 'visible', timeout: 30_000 })
 
       // Switch to dark mode and trigger semantic-only match fallback badge.
-      await zhPage.getByRole('button', { name: '切换为深色模式' }).click()
+      await zhPage.evaluate(() => { document.body.setAttribute('data-ds-dark-theme', '') })
       await zhPage.locator('[data-conversation-scroll]').click({ position: { x: 24, y: 24 } })
       await zhPage.keyboard.press('Meta+f')
       const findBar = zhPage.locator('[data-chat-search-bar]')

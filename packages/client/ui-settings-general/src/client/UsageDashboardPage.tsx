@@ -1,8 +1,8 @@
 /**
- * Full-width left-sidebar Token Usage dashboard (Codex-style daily stacked bars,
+ * Settings Token Usage dashboard (Codex-style daily stacked bars,
  * KPI summary cards, single-day drill-down, purpose split, and per-model breakdown).
  */
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import clsx from 'clsx'
 import {
   Button,
@@ -11,7 +11,7 @@ import {
   IconRefreshOutlineRegular,
 } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { HostObservable, InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
-import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
+import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
 import {
   USAGE_WINDOW_PRESETS,
   computeChartScale,
@@ -72,11 +72,13 @@ export interface UsageDashboardInjected {
   readonly onLoadSessionDetail?: ((sessionId: string, force?: boolean) => void) | undefined
   /** Open one session directly in the main workspace conversation surface. */
   readonly onOpenSession?: ((sessionId: string) => void) | undefined
+  /** Refresh previously loaded data when the Settings section mounts. */
+  readonly onActivate?: (() => void) | undefined
 }
 
 /** Full component props for {@link UsageDashboardPage}. */
 export type UsageDashboardPageProps =
-  PropsRuntime<'main'>
+  PropsRuntime<'settings.section'>
   & InjectFace<UsageDashboardInjected>
   & PropsLocale<'settings'>
 
@@ -212,13 +214,15 @@ function summarizePurposeSplit(report: ClientDailyUsageReport): {
 }
 
 /**
- * Render the cross-session daily token usage dashboard in the main workspace area.
- * @param props - composed `main` slot runtime, locale, and controller props.
- * @returns Full-width daily usage dashboard page.
+ * Render the cross-session daily token usage dashboard inside the Settings dialog.
+ * @param props - composed `settings.section` slot runtime, locale, and controller props.
+ * @returns Daily usage dashboard Settings section.
  */
 export function UsageDashboardPage({
+  close,
   useUsage,
   onRefresh,
+  onActivate,
   onSelectDays,
   onSelectScope,
   onSelectDate,
@@ -238,12 +242,29 @@ export function UsageDashboardPage({
 }: UsageDashboardPageProps) {
   const view = useUsage(snapshot => snapshot)
   const [hoveredDate, setHoveredDate] = useState<string | null>(null)
+  const activatedRef = useRef(false)
 
   useEffect(() => {
     if (view.status === 'idle') {
+      activatedRef.current = true
       onRefresh()
+      return
     }
-  }, [view.status, onRefresh])
+    if (!activatedRef.current) {
+      activatedRef.current = true
+      onActivate?.()
+    }
+  }, [view.status, onRefresh, onActivate])
+
+  const handleOpenSession = useMemo(
+    () => (onOpenSession === undefined
+      ? undefined
+      : (sessionId: string): void => {
+        close()
+        onOpenSession(sessionId)
+      }),
+    [close, onOpenSession],
+  )
 
   const report = view.report
   const activeDate = hoveredDate ?? view.selectedDate ?? report?.todayKey ?? null
@@ -721,7 +742,7 @@ export function UsageDashboardPage({
                     onChangePage={onChangeBreakdownPage ?? noop}
                     onRetryBreakdown={onRetryBreakdown ?? onRefresh}
                     onLoadSessionDetail={onLoadSessionDetail ?? noop}
-                    onOpenSession={onOpenSession}
+                    onOpenSession={handleOpenSession}
                     onDownloadFile={handleDownloadFile}
                     t={t}
                   />

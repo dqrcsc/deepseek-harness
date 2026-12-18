@@ -24,7 +24,7 @@ import {
 import type { ConnectionIndicatorState } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { SettingsRootComponentProps, SettingsSectionRow } from './shell-contract.ts'
 import css from './SettingsRoot.module.css'
-import { DesktopUpdateIndicator, hasUpdateAlertDot } from './DesktopUpdateIndicator.tsx'
+import { DesktopUpdateIndicator } from './DesktopUpdateIndicator.tsx'
 
 const RECOVERY_CONFIRMATION_MS = 2_000
 
@@ -47,7 +47,6 @@ type PanelProps = {
   renderSlot: SettingsRootComponentProps['renderSlot']
   renderFactorySlot: SettingsRootComponentProps['renderFactorySlot']
   activeId: string | undefined
-  updateAlert: boolean
   onSelect: (id: string) => void
   onClose: () => void
 }
@@ -58,7 +57,7 @@ type PanelProps = {
  * document-level Escape (mounted only while open, so the listener lifetime is
  * the panel's).
  */
-function SettingsPanel({ rows, renderSlot, renderFactorySlot, activeId, updateAlert, onSelect, onClose }: PanelProps) {
+function SettingsPanel({ rows, renderSlot, renderFactorySlot, activeId, onSelect, onClose }: PanelProps) {
   // Opened without a requested section, the panel shows the first row and keeps showing that section when another
   // row registers ahead of it, as the account section does once a sign-in completes.
   const [openedOn] = useState(() => rows[0]?.id)
@@ -101,9 +100,6 @@ function SettingsPanel({ rows, renderSlot, renderFactorySlot, activeId, updateAl
                   })}
                 </span>
                 <span className={css.navLabel}>{row.label}</span>
-                {updateAlert && row.id === 'general' && (
-                  <span className={css.navUpdateDot} data-settings-nav-update-dot="" aria-hidden="true" />
-                )}
               </button>
             ))}
           </div>
@@ -131,7 +127,7 @@ function SettingsPanel({ rows, renderSlot, renderFactorySlot, activeId, updateAl
 export function SettingsRoot(props: SettingsRootComponentProps) {
   const {
     wide, reconnect, useConnectionState, useSections, useOnboardingSteps, useSessions, renderSlot, renderFactorySlot, t,
-    useDesktopUpdate, openDesktopUpdate, openChangelog, onAutoCheckChangelog, useStore, actions, useShortcuts, useDocumentPortal,
+    useDesktopUpdate, openDesktopUpdate, useStore, actions, useShortcuts, useDocumentPortal,
   } = props
   const Portal = useDocumentPortal()
   const { open, activeId } = useStore(state => state)
@@ -151,9 +147,6 @@ export function SettingsRoot(props: SettingsRootComponentProps) {
   const connectionState = useConnectionState(state => state)
   const previousConnectionState = useRef(connectionState)
   const onboardingSteps = useOnboardingSteps(s => s)
-  const sessionsReady = useSessions(state => state.phase === 'ready')
-  const hasExistingSessions = useSessions(state =>
-    Object.values(state.byId).some(session => !session.blank))
   const onboardingActive = useSessions((state) => {
     const main = Object.values(state.byId)
       .find(session => (session.retainedBy.mainView ?? 0) > 0)
@@ -164,16 +157,6 @@ export function SettingsRoot(props: SettingsRootComponentProps) {
     : onboardingActive
       ? onboardingSteps.find(step => !completedOnboarding.has(step.id))
       : undefined
-
-  useEffect(() => {
-    if (onAutoCheckChangelog === undefined) return
-    onAutoCheckChangelog({
-      sessionsReady,
-      onboardingActive: onboardingActive || onboardingStep !== undefined,
-      hasExistingSessions,
-      settingsOpen: open,
-    })
-  }, [onAutoCheckChangelog, sessionsReady, onboardingActive, onboardingStep, hasExistingSessions, open])
 
   useEffect(() => {
     if (onboardingActive) return
@@ -249,8 +232,6 @@ export function SettingsRoot(props: SettingsRootComponentProps) {
     else actions.openSection(sectionId)
   }
 
-  const updateAlert = hasUpdateAlertDot(desktopUpdate)
-
   return (
     <>
       <div className={css.noticeRow} hidden={!wide}><div className={css.notice}>{renderSlot('settings.notice', { openSettings })}</div></div>
@@ -272,9 +253,6 @@ export function SettingsRoot(props: SettingsRootComponentProps) {
             {renderSlot('settings.trigger', { wide })}
           </button>
         </Tooltip> })}
-        {!wide && updateAlert && (
-          <span className={css.railUpdateDot} data-settings-rail-update-dot="" aria-hidden="true" />
-        )}
         <ConnectionIndicator
           state={wide && desktopUpdate.presentation?.phase !== 'installing' ? connectionIndicator : undefined}
           disconnectedLabel={t('connection.error')}
@@ -286,23 +264,6 @@ export function SettingsRoot(props: SettingsRootComponentProps) {
         />
         <DesktopUpdateIndicator wide={wide} hidden={connectionIndicator !== undefined && desktopUpdate.presentation?.phase !== 'installing'}
           t={t} view={desktopUpdate} onOpen={openDesktopUpdate} />
-        {wide
-          && openChangelog !== undefined
-          && connectionIndicator === undefined
-          && !updateAlert
-          && desktopUpdate.presentation?.phase !== 'installing'
-          && (
-            <Tooltip label={t('reins.changelog.historyTitle')}>
-              <button
-                type="button"
-                className={css.changelogButton}
-                data-settings-changelog-trigger=""
-                onClick={openChangelog}
-              >
-                {t('reins.changelog.button')}
-              </button>
-            </Tooltip>
-          )}
       </div>
       {open && (
         <Portal>
@@ -311,7 +272,6 @@ export function SettingsRoot(props: SettingsRootComponentProps) {
             renderSlot={renderSlot}
             renderFactorySlot={renderFactorySlot}
             activeId={activeId}
-            updateAlert={updateAlert}
             onSelect={actions.select}
             onClose={close}
           />

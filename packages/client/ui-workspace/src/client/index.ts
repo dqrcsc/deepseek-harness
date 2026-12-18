@@ -44,6 +44,8 @@ import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 // Type-only: pulls the useSessionStatus root standard-hook merge.
 import type {} from '@deepseek-ai/dsh-client-ui-session-status/client'
+// Type-only: pulls the Settings section and section icon slots.
+import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
 import {
   type ArchiveSessionInjected, type DirectoryFlowSlotName, type ForkSessionInjected, menuOpenStateFactory, type PinSessionInjected,
   type SessionArchiveConfirmInjected, type SessionArchiveConfirmRequest,
@@ -56,6 +58,10 @@ import { createWorkspaceShortcutControls, installWorkspaceShortcuts } from './sh
 import { UiWorkspaceService } from './navigation.ts'
 import { createWorkspaceViewStore } from './stores.ts'
 import { WorkspaceBrowser } from './rows/WorkspaceBrowser.tsx'
+import {
+  TrashSectionIcon, TrashSessionsSection,
+  type TrashSessionsSectionInjected,
+} from './rows/TrashSessionsSection.tsx'
 import { ArchiveSessionRowButton, SessionArchiveConfirmDialog } from './session-actions/ArchiveSession.tsx'
 import { derive } from './session-actions/derived.ts'
 import { registerSessionMenus } from './session-actions/context-menus.tsx'
@@ -79,6 +85,17 @@ export type {
   WorkspacePickerInjected, WorkspacePickerInput, WorkspacePickerProps,
 } from './contract/slots.ts'
 export type { WorkspaceKey } from './locales.ts'
+export {
+  TrashSectionIcon, TrashSessionsSection,
+  type TrashSessionsSectionInjected, type TrashSessionsSectionProps,
+} from './rows/TrashSessionsSection.tsx'
+
+/** Settings section identifier for the Workspace-grouped Trash manager. */
+export const TRASH_SETTINGS_SECTION_ID = 'trash-sessions'
+
+interface SettingsNavigationLike {
+  readonly openSection?: (sectionId: string) => void
+}
 
 /** Localized follow-up text for the existing archive notice. */
 export interface ArchiveNotice {
@@ -190,6 +207,7 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
     },
   })
   ctx.effect(() => ctx.locale.register(NS, { zh, en, ja, es, fr, de, ru, pt }), 'ui-workspace: dictionaries')
+  const t = ctx.locale.bind(NS)
   const shortcutControls = createWorkspaceShortcutControls()
 
   const searchSessions: WorkspaceBrowserInjected['searchSessions'] = async (query, signal) => {
@@ -372,7 +390,10 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
     undoArchive: unarchiveSession,
     showArchived: () => { viewInstance.actions.setArchivedFilter('show') },
     undoTrash: restoreSession,
-    showTrash: () => { viewInstance.actions.setTrashExpanded(true) },
+    showTrash: () => {
+      const settingsNav = (ctx as { get(name: string): unknown }).get('settingsNavigation') as SettingsNavigationLike | undefined
+      settingsNav?.openSection?.(TRASH_SETTINGS_SECTION_ID)
+    },
     openForkSource: (sessionId: SessionId) => {
       const snapshot = workspaces.list.getSnapshot()
       if (snapshot.trashedSessionIds.includes(sessionId)) {
@@ -476,7 +497,6 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
     requestSessionRename,
     notifyArchivedNotOpenable: () => { notify({ kind: 'archivedNotOpenable' }) },
     notifyTrashedNotOpenable: () => { notify({ kind: 'trashedNotOpenable' }) },
-    requestEmptyTrash: (count) => { deleteRequest.set({ mode: 'empty', count }) },
     renameWorkspace: async (workspaceId, title) => { await workspaces.rename(workspaceId, title) },
     deleteWorkspace: async (workspaceId) => { await workspaces.delete(workspaceId) },
     insertWorkspaceBefore: async (workspaceId, beforeWorkspaceId) => {
@@ -545,6 +565,27 @@ export function apply(ctx: Context, config: SyncedConfig<WorkspaceNavigationConf
       children: { 'workspace.toast': { kind: 'keyed', scope: 'root' } },
     }, RowActionToast)
   })
+  const trashSettingsInjected = (): TrashSessionsSectionInjected => ({
+    restoreSession,
+    requestDeleteSession: (sessionId, displayTitle) => {
+      deleteRequest.set({ mode: 'single', sessionId, displayTitle })
+    },
+    requestEmptyTrash: (count) => {
+      deleteRequest.set({ mode: 'empty', count })
+    },
+  })
+  ctx.slots.inject('settings.section', () => ctx.slots.register({
+    name: 'settings.section',
+    id: TRASH_SETTINGS_SECTION_ID,
+    order: 45,
+    label: () => t('trash.label'),
+    locale: NS,
+    inject: trashSettingsInjected,
+  }, TrashSessionsSection))
+  ctx.slots.inject('settings.section.icon', () => ctx.slots.register({
+    name: 'settings.section.icon',
+    id: TRASH_SETTINGS_SECTION_ID,
+  }, TrashSectionIcon))
   ctx.slots.inject('conversation.hero.workspace', () => ctx.slots.register(
     {
       name: 'conversation.hero.workspace',

@@ -2,6 +2,79 @@
   "schemaVersion": 1,
   "releases": [
     {
+      "version": "v1.4.6",
+      "date": "2026-12-18",
+      "title": {
+        "zh": "主界面左侧栏精简收敛：记忆、用量与回收站统一收纳至设置页",
+        "en": "Decluttered main sidebar: Memories, Usage, and Trash consolidated into Settings"
+      },
+      "summary": {
+        "zh": "左侧边栏与底部回归官方 DeepSeek Harness 的极简布局：记忆中心、Token 用量看板与回收站从主侧栏移入设置页独立分区；左下角恢复为单一「更多 / 账户」入口，移除常驻更新日志按钮、升级后自动弹窗、红点提醒以及底栏网络代理状态胶囊，同时完整保留设置页内的所有管理与跳转能力。",
+        "en": "Restores the clean official DeepSeek Harness layout across the left sidebar and footer: Memories, Token Usage, and Trash move into dedicated Settings sections; the footer consolidates back to a single Account/More launcher without extra Settings/theme buttons, changelog button, auto-popup release notes, update alert dots, or the sidebar network status pill, while keeping every management capability accessible inside Settings."
+      },
+      "highlights": [
+        {
+          "id": "v1.4.6-settings-memories-and-usage",
+          "kind": "improvement",
+          "title": {
+            "zh": "记忆中心与 Token 用量看板移入设置页，保留快捷跳转",
+            "en": "Memories and Token Usage moved into dedicated Settings sections"
+          },
+          "description": {
+            "zh": "「记忆」与「用量」不再占据左侧一级导航，改在「设置」侧栏以独立分区呈现并适配弹窗列宽；回复尾部的记忆引用胶囊与场景路由卡片仍可一键直达对应的设置分区。",
+            "en": "Memories and Usage now live as dedicated Settings sections tailored for the Settings column instead of occupying top-level sidebar slots, while memory citation pills and model routing cards still jump straight to the matching section."
+          },
+          "action": {
+            "kind": "open-usage",
+            "label": {
+              "zh": "打开设置中的用量",
+              "en": "Open Usage in Settings"
+            }
+          }
+        },
+        {
+          "id": "v1.4.6-settings-trash-sessions",
+          "kind": "improvement",
+          "title": {
+            "zh": "回收站从侧栏底部移至设置页，支持按工作区分组恢复与清理",
+            "en": "Trash moved from sidebar drawer to Settings with workspace grouping"
+          },
+          "description": {
+            "zh": "移除工作区列表底部常驻的回收站折叠区；移入回收站的会话仍会从侧栏列表与搜索中隐藏，并在「设置 → 回收站」中按工作区分组提供恢复、永久删除与清空回收站操作，移入回收站提示条中的「查看回收站」可直达该页。",
+            "en": "Removes the persistent inline Trash drawer from the sidebar footer while continuing to filter trashed sessions from lists and search. Manage workspace-grouped trashed sessions under Settings → Trash, or jump directly from the moved-to-trash toast."
+          },
+          "action": {
+            "kind": "open-settings",
+            "sectionId": "trash-sessions",
+            "label": {
+              "zh": "查看回收站",
+              "en": "Open Trash in Settings"
+            }
+          }
+        },
+        {
+          "id": "v1.4.6-clean-sidebar-footer",
+          "kind": "improvement",
+          "title": {
+            "zh": "底栏恢复官方单入口，移除自动弹出的更新日志与代理状态胶囊",
+            "en": "Single-button sidebar footer without auto-popup changelog or proxy pill"
+          },
+          "description": {
+            "zh": "左下角恢复为单个「更多 / 账户」菜单入口，不再平铺独立设置与明暗切换按钮，同时移除侧栏更新日志按钮、升级自动弹窗、更新红点以及智能/全局代理激活时浮出的底栏网络状态胶囊；版本更新日志与网络代理配置均可随时在设置页内查看与切换。",
+            "en": "Restores the footer to a single Account/More menu button and removes the sidebar changelog trigger, automatic post-upgrade modal popup, update alert dots, and active-proxy footer pill; release notes remain available under Settings → General → Updates, and proxy controls stay under Settings → Network and proxy."
+          },
+          "action": {
+            "kind": "open-settings",
+            "sectionId": "network",
+            "label": {
+              "zh": "打开网络与代理设置",
+              "en": "Open Network Settings"
+            }
+          }
+        }
+      ]
+    },
+    {
       "version": "v1.4.5",
       "date": "2026-12-17",
       "title": {

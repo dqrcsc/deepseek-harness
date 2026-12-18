@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 /**
  * Integration and component tests for `@deepseek-ai/dsh-client-ui-settings-network`:
- * Host/Browser `apply`, `NetworkSectionIcon`, `SidebarFooterNetworkPill`, and `NetworkSettingsSection`.
+ * Host/Browser `apply`, `NetworkSectionIcon`, and `NetworkSettingsSection`.
  */
 
 import { Context, Service } from '@deepseek-ai/cordis'
@@ -39,10 +39,6 @@ import {
   NetworkSettingsSection,
   type NetworkSettingsInjected,
 } from '../src/client/NetworkSettingsSection.tsx'
-import {
-  SidebarFooterNetworkPill,
-  type SidebarFooterNetworkInjected,
-} from '../src/client/SidebarFooterNetworkPill.tsx'
 
 afterEach(() => {
   cleanup()
@@ -107,13 +103,6 @@ function requireSectionFace(entry: StoredEntry | undefined): NetworkSettingsInje
   if (entry === undefined) throw new Error('missing slot entry')
   const face = entry.inject?.()
   if (face === undefined || !('onClearError' in face)) throw new Error('unexpected section face')
-  return face as never
-}
-
-function requireFooterFace(entry: StoredEntry | undefined): SidebarFooterNetworkInjected {
-  if (entry === undefined) throw new Error('missing slot entry')
-  const face = entry.inject?.()
-  if (face === undefined || !('onSetMode' in face)) throw new Error('unexpected footer face')
   return face as never
 }
 
@@ -201,16 +190,13 @@ describe('ui-settings-network plugin registration and locales', () => {
     const allowed = await setup(true)
     const sectionEntry = allowed.slots.entries('settings.section')[0]
     const iconEntry = allowed.slots.entries('settings.section.icon')[0]
-    const footerEntry = allowed.slots.entries('sidebar.footer.action')[0]
     expect(sectionEntry?.options.id).toBe('network')
     expect(resolveSlotLabel(sectionEntry?.options.label)).toBe('Network and proxy')
     expect(iconEntry?.options.id).toBe('network')
-    expect(footerEntry?.options.id).toBe('network-status')
-    expect(resolveSlotLabel(footerEntry?.options.label)).toBe('Network and proxy')
+    expect(allowed.slots.entries('sidebar.footer.action')).toHaveLength(0)
 
-    // Exercise every injected callback on both faces
+    // Exercise every injected callback on the Settings section face
     const sectionFace = requireSectionFace(sectionEntry)
-    const footerFace = requireFooterFace(footerEntry)
     const unsub = sectionFace.hooks.network.subscribe(() => {})
     triggerChanged?.()
     allowed.emit('connection/reset')
@@ -228,147 +214,12 @@ describe('ui-settings-network plugin registration and locales', () => {
     await sectionFace.onSelectNode(NODE_US)
     await sectionFace.onProbeNodes()
     await sectionFace.onRunDiagnostics()
-    await footerFace.onSetMode('direct')
-    await footerFace.onSelectNode(null)
-    await footerFace.onProbeNodes()
     unsub()
 
     const globals = {} as GlobalStandardProps
     const { container } = render(<NetworkSectionIcon {...globals} size={16} active />)
     expect(container.querySelector('svg')).not.toBeNull()
     await allowed.fiber.dispose()
-  })
-})
-
-describe('SidebarFooterNetworkPill', () => {
-  it('stays hidden until settled or while in direct mode, and supports wide/rail switching & quick menu actions', () => {
-    const globals = {} as GlobalStandardProps
-    const onSetMode = vi.fn(async () => true)
-    const onSelectNode = vi.fn(async () => true)
-    const onProbeNodes = vi.fn(async () => true)
-
-    const obs = makeObservable<NetworkProxyViewSnapshot>(makeView({ settled: false }))
-    const { rerender } = render(
-      <SidebarFooterNetworkPill
-        {...globals}
-        wide
-        t={t}
-        useNetwork={bindSnapshotSelector(obs.source)}
-        onSetMode={onSetMode}
-        onSelectNode={onSelectNode}
-        onProbeNodes={onProbeNodes}
-      />,
-    )
-    expect(screen.queryByRole('button')).toBeNull()
-
-    // Settled in direct mode -> still hidden
-    act(() => {
-      obs.set(makeView({ settled: true, status: EMPTY_NETWORK_STATUS }))
-    })
-    expect(screen.queryByRole('button')).toBeNull()
-
-    // Smart mode without gateway/nodes (warning dot, no latency badge)
-    const smartNoNode: NetworkProxyStatus = {
-      ...EMPTY_NETWORK_STATUS,
-      mode: 'smart',
-    }
-    act(() => {
-      obs.set(makeView({ status: smartNoNode }))
-    })
-    expect(screen.getByRole('button', { name: 'Network proxy status: Smart routing' })).toBeTruthy()
-
-    // Global mode with gateway, pinned node, latency, and probing spinner
-    const globalWithNodes: NetworkProxyStatus = {
-      ...EMPTY_NETWORK_STATUS,
-      mode: 'global',
-      gateway: {
-        host: '127.0.0.1',
-        port: 17890,
-        httpProxyUrl: 'http://127.0.0.1:17890',
-        socksProxyUrl: 'socks5://127.0.0.1:17890',
-      },
-      selectedNodeId: NODE_US,
-      pinnedNodeId: NODE_US,
-      nodes: [
-        {
-          nodeId: NODE_US,
-          name: 'US-01',
-          protocol: 'ss2022',
-          subscriptionId: SUB_A,
-          latencyMs: 92,
-          consecutiveFailures: 0,
-          circuitOpenUntilMs: null,
-          activeConnections: 0,
-          totalSuccesses: 1,
-          totalFailures: 0,
-        },
-        {
-          nodeId: NODE_SG,
-          name: 'SG-01',
-          protocol: 'trojan',
-          subscriptionId: SUB_A,
-          latencyMs: null,
-          consecutiveFailures: 0,
-          circuitOpenUntilMs: null,
-          activeConnections: 0,
-          totalSuccesses: 0,
-          totalFailures: 0,
-        },
-      ],
-    }
-    act(() => {
-      obs.set(makeView({ status: globalWithNodes }))
-    })
-    expect(screen.getByText('Global proxy · US-01')).toBeTruthy()
-    expect(screen.getByText('92 ms')).toBeTruthy()
-
-    // Probing spinner state in rail mode (`wide={false}`)
-    act(() => {
-      obs.set(makeView({ probing: true, status: globalWithNodes }))
-    })
-    rerender(
-      <SidebarFooterNetworkPill
-        {...globals}
-        wide={false}
-        t={t}
-        useNetwork={bindSnapshotSelector(obs.source)}
-        onSetMode={onSetMode}
-        onSelectNode={onSelectNode}
-        onProbeNodes={onProbeNodes}
-      />,
-    )
-    act(() => {
-      obs.set(makeView({ probing: false, status: globalWithNodes }))
-    })
-
-    // Open menu and trigger every item type + Escape close
-    const trigger = screen.getByRole('button', { name: 'Network proxy status: Global proxy' })
-    fireEvent.click(trigger)
-    fireEvent.keyDown(document, { key: 'Escape' })
-
-    fireEvent.click(trigger)
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Direct' }))
-    expect(onSetMode).toHaveBeenCalledWith('direct')
-
-    fireEvent.click(trigger)
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Smart routing' }))
-    expect(onSetMode).toHaveBeenCalledWith('smart')
-
-    fireEvent.click(trigger)
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Global proxy' }))
-    expect(onSetMode).toHaveBeenCalledWith('global')
-
-    fireEvent.click(trigger)
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Auto-select best regional node' }))
-    expect(onSelectNode).toHaveBeenCalledWith(null)
-
-    fireEvent.click(trigger)
-    fireEvent.click(screen.getByRole('menuitem', { name: 'US-01 (92 ms)' }))
-    expect(onSelectNode).toHaveBeenCalledWith(NODE_US)
-
-    fireEvent.click(trigger)
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Probe node latency' }))
-    expect(onProbeNodes).toHaveBeenCalledTimes(1)
   })
 })
 

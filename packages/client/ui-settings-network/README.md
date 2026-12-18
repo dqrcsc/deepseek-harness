@@ -1,5 +1,5 @@
 ---
-description: "Network and proxy settings section and sidebar footer status switcher in the Web UI."
+description: "Network and proxy settings section in the Web UI."
 kind: "package-reference"
 ---
 
@@ -9,7 +9,7 @@ English | [中文](README.zh.md)
 
 ## Summary
 
-The Network and proxy Settings section and the sidebar footer status control manage Host VPN subscriptions, smart split-tunneling overrides, latency-ranked node selection, and connectivity diagnostics in the browser. All reads and writes go through the Host `networkProxy` Remote service.
+The Network and proxy Settings section manages Host VPN subscriptions, smart split-tunneling overrides, latency-ranked node selection, and connectivity diagnostics in the browser. All reads and writes go through the Host `networkProxy` Remote service.
 
 ## Table of Contents
 
@@ -31,15 +31,13 @@ The Subscriptions card detects unimported `SUB_VPN_*` and `VPN_SUB_*` URLs in Ho
 
 The Smart routing card edits preferred region tiers (such as `美国|新加坡`), the preferred-region latency ceiling, subprocess proxy injection, Desktop embedded browser proxy routing, per-provider LLM overrides, per-capability overrides (`web`, `mcp`, `plugin`, `embedding`), and custom Clash rules; coarse-pointer text inputs and rule textareas use 16px text to prevent mobile focus zoom. The Proxy nodes card benchmarks tunnel latency via 204 probes and pins a specific node or restores automatic regional selection, while Connectivity diagnostics verifies direct and proxied reachability across domestic and overseas endpoints.
 
-In the left sidebar footer (`sidebar.footer.action`), a compact proxy status button appears only while Smart routing or Global proxy is active, adapting between an expanded label row and a 36 × 36 px rail icon with a hover tooltip, and opening an anchored menu for quick mode switching, exit-node selection, and latency probing.
-
 <a id="understand-the-implementation"></a>
 ## Understand the implementation
 
 <details>
 <summary>Implementation details — click to expand</summary>
 
-While the active Peer may call `networkProxy/status`, `apply(ctx)` creates one React-free `createNetworkProxySource` controller shared across `settings.section` (`id: 'network'`, `order: 25`), `settings.section.icon` (`id: 'network'`), and `sidebar.footer.action` (`id: 'network-status'`, `order: 10`).
+While the active Peer may call `networkProxy/status`, `apply(ctx)` creates one React-free `createNetworkProxySource` controller backing `settings.section` (`id: 'network'`, `order: 25`) and `settings.section.icon` (`id: 'network'`).
 
 The controller subscribes to `network-proxy/changed` and `connection/reset` lazily while observed, advances an epoch counter on teardown so late responses never overwrite newer state, updates status snapshots directly from mutation results, and ships localized copy in all eight UI locales under the `settings.network` namespace.
 
@@ -59,14 +57,13 @@ None, as this browser package configures Host outbound transport without registe
 
 #### KV Cache effect
 
-None. Network settings views and sidebar controls do not enter model requests.
+None. Network settings views do not enter model requests.
 
 ## Known Limitations and Deferred Work
 
 <a id="known-limitations-and-deferred-work"></a>
 
 - Existing subscription URLs are write-only credentials: editing a subscription leaves the URL input blank unless rotating to a replacement URL.
-- The sidebar footer quick menu lists up to six candidate nodes for fast switching; full node leaderboards and diagnostic matrices remain in Settings.
 
 <a id="dev-note"></a>
 ### Dev Note

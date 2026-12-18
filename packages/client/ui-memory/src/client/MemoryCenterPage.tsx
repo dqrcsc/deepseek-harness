@@ -1,8 +1,8 @@
 /**
- * WorkBuddy-style cross-project and workspace-scoped Memory center main panel.
+ * Cross-project and workspace-scoped Memory center Settings section.
  */
 
-import { useId, useMemo, useState } from 'react'
+import { useCallback, useId, useMemo, useState } from 'react'
 import clsx from 'clsx'
 import {
   Button,
@@ -22,7 +22,7 @@ import {
   Tooltip,
 } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { HostObservable, InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
-import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
+import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
 import type {
@@ -63,9 +63,9 @@ export interface MemoryCenterInjected {
   readonly onOpenSession: (sessionId: SessionId) => void
 }
 
-/** Full props of the Memory center main panel. */
+/** Full props of the Memory center Settings section. */
 export type MemoryCenterPageProps =
-  PropsRuntime<'main'>
+  PropsRuntime<'settings.section'>
   & InjectFace<MemoryCenterInjected>
   & PropsLocale<typeof NS>
 
@@ -85,6 +85,23 @@ function sourceSessionIdOf(record: MemoryRecord): SessionId | undefined {
   return record.source.kind === 'user' ? undefined : record.source.sessionId
 }
 
+function MemoryStatusSwitch({
+  record,
+  disabled,
+  label,
+  onToggle,
+}: {
+  readonly record: MemoryRecord
+  readonly disabled: boolean
+  readonly label: string
+  readonly onToggle: (record: MemoryRecord, nextActive: boolean) => void
+}) {
+  const handleChange = useCallback((nextActive: boolean) => {
+    onToggle(record, nextActive)
+  }, [onToggle, record])
+  return <Switch checked={record.status === 'active'} disabled={disabled} label={label} onChange={handleChange} />
+}
+
 /**
  * Render the cross-project Memory center page with preferences, filters, search,
  * manual creation, bulk scope clearing, and atomic entry controls.
@@ -93,6 +110,7 @@ function sourceSessionIdOf(record: MemoryRecord): SessionId | undefined {
  */
 export function MemoryCenterPage(props: MemoryCenterPageProps) {
   const {
+    close,
     useCatalog,
     useSessions,
     useWorkspaces,
@@ -175,7 +193,7 @@ export function MemoryCenterPage(props: MemoryCenterPageProps) {
     })
   }, [catalog.items, categoryFilter, scopeFilter, search, workspaceFilter])
 
-  const openAddModal = (): void => {
+  const openAddModal = useCallback((): void => {
     setAddContent('')
     setAddCategory('preference')
     setAddScopeKind(scopeFilter === 'workspace' ? 'workspace' : 'global')
@@ -183,24 +201,144 @@ export function MemoryCenterPage(props: MemoryCenterPageProps) {
     setAddPinned(false)
     setAddError(null)
     setAddOpen(true)
-  }
+  }, [scopeFilter, workspaceChoices, workspaceFilter])
 
-  const togglePreference = (patch: MemoryPreferencesPatch): void => {
+  const togglePreference = useCallback((patch: MemoryPreferencesPatch): void => {
     setPrefBusy(true)
     setPageError(null)
     void onUpdatePreferences(patch).then((outcome) => {
       setPrefBusy(false)
       if (!outcome.ok) setPageError(outcome.errorKey)
     })
-  }
+  }, [onUpdatePreferences])
 
-  const clearTargetScope = (): MemoryClearScopeRequest['scope'] => {
+  const openTidyModal = useCallback((): void => {
+    setPageError(null)
+    setTidyOpen(true)
+  }, [])
+
+  const openClearModal = useCallback((): void => {
+    setPageError(null)
+    setClearOpen(true)
+  }, [])
+
+  const closeAddModal = useCallback((): void => {
+    setAddOpen(false)
+  }, [])
+
+  const closeClearModal = useCallback((): void => {
+    setClearOpen(false)
+  }, [])
+
+  const closeTidyModal = useCallback((): void => {
+    setTidyOpen(false)
+  }, [])
+
+  const handleToggleAutoExtract = useCallback((next: boolean): void => {
+    togglePreference({ autoExtractEnabled: next })
+  }, [togglePreference])
+
+  const handleToggleAutoInject = useCallback((next: boolean): void => {
+    togglePreference({ autoInjectEnabled: next })
+  }, [togglePreference])
+
+  const handleToggleIncognitoIsolatesRead = useCallback((next: boolean): void => {
+    togglePreference({ incognitoIsolatesRead: next })
+  }, [togglePreference])
+
+  const handleRetryRefresh = useCallback((): void => {
+    void onRefresh()
+  }, [onRefresh])
+
+  const handleToggleEntryStatus = useCallback((record: MemoryRecord, nextActive: boolean): void => {
+    setBusyEntryId(record.id)
+    setPageError(null)
+    void onUpdateEntry(
+      record.id,
+      { status: nextActive ? 'active' : 'paused' },
+      record.updatedAt,
+    ).then((res) => {
+      setBusyEntryId(null)
+      if (!res.ok) setPageError(res.errorKey)
+    })
+  }, [onUpdateEntry])
+
+  const handleCancelEdit = useCallback((): void => {
+    setEditingId(null)
+    setPageError(null)
+  }, [])
+
+  const editingRecord = useMemo(
+    () => (editingId === null ? undefined : catalog.items.find(item => item.id === editingId)),
+    [catalog.items, editingId],
+  )
+
+  const handleSaveEdit = useCallback((): void => {
+    if (editingRecord === undefined) return
+    const nextScope = resolveEntryScope(editScopeKind, editWorkspacePath)
+    if (nextScope === null) {
+      setPageError('error.invalidScope')
+      return
+    }
+    setBusyEntryId(editingRecord.id)
+    setPageError(null)
+    void onUpdateEntry(
+      editingRecord.id,
+      {
+        content: editContent,
+        category: editCategory,
+        scope: nextScope,
+      },
+      editingRecord.updatedAt,
+    ).then((res) => {
+      setBusyEntryId(null)
+      if (res.ok) {
+        setEditingId(null)
+      } else {
+        setPageError(res.errorKey)
+      }
+    })
+  }, [editCategory, editContent, editScopeKind, editWorkspacePath, editingRecord, onUpdateEntry])
+
+  const handleSaveAdd = useCallback((): void => {
+    const scope = resolveEntryScope(addScopeKind, addWorkspacePath)
+    if (scope === null) {
+      setAddError('error.invalidScope')
+      return
+    }
+    setAddSaving(true)
+    setAddError(null)
+    void onCreateEntry({
+      content: addContent,
+      category: addCategory,
+      scope,
+      pinned: addPinned,
+    }).then((outcome) => {
+      setAddSaving(false)
+      if (outcome.ok) {
+        setAddOpen(false)
+      } else {
+        setAddError(outcome.errorKey)
+      }
+    })
+  }, [addCategory, addContent, addPinned, addScopeKind, addWorkspacePath, onCreateEntry])
+
+  const clearTargetScope = useCallback((): MemoryClearScopeRequest['scope'] => {
     if (scopeFilter === 'global') return { kind: 'global' }
     if (scopeFilter === 'workspace' && workspaceFilter !== '') {
       return { kind: 'workspace', workspacePath: workspaceFilter }
     }
     return { kind: 'all' }
-  }
+  }, [scopeFilter, workspaceFilter])
+
+  const handleConfirmClear = useCallback((): void => {
+    setClearing(true)
+    void onClearScope(clearTargetScope()).then((outcome) => {
+      setClearing(false)
+      setClearOpen(false)
+      if (!outcome.ok) setPageError(outcome.errorKey)
+    })
+  }, [clearTargetScope, onClearScope])
 
   const clearModalTitleKey = scopeFilter === 'global'
     ? 'clearModal.titleGlobal'
@@ -220,10 +358,7 @@ export function MemoryCenterPage(props: MemoryCenterPageProps) {
                 variant="outline"
                 size="sm"
                 disabled={catalog.items.length < 2}
-                onClick={() => {
-                  setPageError(null)
-                  setTidyOpen(true)
-                }}
+                onClick={openTidyModal}
               >
                 {t('tidy.button')}
               </Button>
@@ -231,10 +366,7 @@ export function MemoryCenterPage(props: MemoryCenterPageProps) {
                 variant="outline"
                 size="sm"
                 disabled={catalog.items.length === 0}
-                onClick={() => {
-                  setPageError(null)
-                  setClearOpen(true)
-                }}
+                onClick={openClearModal}
               >
                 {t('clear')}
               </Button>
@@ -259,7 +391,7 @@ export function MemoryCenterPage(props: MemoryCenterPageProps) {
                 checked={catalog.preferences.autoExtractEnabled}
                 disabled={prefBusy}
                 label={t('prefs.autoExtract.label')}
-                onChange={(next) => { togglePreference({ autoExtractEnabled: next }) }}
+                onChange={handleToggleAutoExtract}
               />
             </div>
             <div className={css.prefRow}>
@@ -271,7 +403,7 @@ export function MemoryCenterPage(props: MemoryCenterPageProps) {
                 checked={catalog.preferences.autoInjectEnabled}
                 disabled={prefBusy}
                 label={t('prefs.autoInject.label')}
-                onChange={(next) => { togglePreference({ autoInjectEnabled: next }) }}
+                onChange={handleToggleAutoInject}
               />
             </div>
             <div className={css.prefRow}>
@@ -283,7 +415,7 @@ export function MemoryCenterPage(props: MemoryCenterPageProps) {
                 checked={catalog.preferences.incognitoIsolatesRead}
                 disabled={prefBusy}
                 label={t('prefs.incognitoIsolatesRead.label')}
-                onChange={(next) => { togglePreference({ incognitoIsolatesRead: next }) }}
+                onChange={handleToggleIncognitoIsolatesRead}
               />
             </div>
           </section>
@@ -376,7 +508,7 @@ export function MemoryCenterPage(props: MemoryCenterPageProps) {
           {!catalog.settled && catalog.status === 'error' && (
             <div className={css.errorState}>
               <p className={css.stateMessage}>{t('error.load')}</p>
-              <Button size="sm" variant="outline" onClick={() => { void onRefresh() }}>
+              <Button size="sm" variant="outline" onClick={handleRetryRefresh}>
                 {t('action.retry')}
               </Button>
             </div>
@@ -450,22 +582,11 @@ export function MemoryCenterPage(props: MemoryCenterPageProps) {
                           </button>
                         </Tooltip>
 
-                        <Switch
-                          checked={record.status === 'active'}
+                        <MemoryStatusSwitch
+                          record={record}
                           disabled={isBusy}
                           label={record.status === 'active' ? t('action.pause') : t('action.enable')}
-                          onChange={(nextActive) => {
-                            setBusyEntryId(record.id)
-                            setPageError(null)
-                            void onUpdateEntry(
-                              record.id,
-                              { status: nextActive ? 'active' : 'paused' },
-                              record.updatedAt,
-                            ).then((res) => {
-                              setBusyEntryId(null)
-                              if (!res.ok) setPageError(res.errorKey)
-                            })
-                          }}
+                          onToggle={handleToggleEntryStatus}
                         />
 
                         <Tooltip label={t('action.edit')} side="top" portal>
@@ -497,7 +618,10 @@ export function MemoryCenterPage(props: MemoryCenterPageProps) {
                               type="button"
                               className={css.cardIconBtn}
                               aria-label={t('action.openSession')}
-                              onClick={() => { onOpenSession(sourceSessionId) }}
+                              onClick={() => {
+                                close()
+                                onOpenSession(sourceSessionId)
+                              }}
                             >
                               <IconRightUpOutlineRegular size={14} />
                             </button>
@@ -573,10 +697,7 @@ export function MemoryCenterPage(props: MemoryCenterPageProps) {
                             size="sm"
                             variant="ghost"
                             disabled={isBusy}
-                            onClick={() => {
-                              setEditingId(null)
-                              setPageError(null)
-                            }}
+                            onClick={handleCancelEdit}
                           >
                             {t('action.cancel')}
                           </Button>
@@ -584,31 +705,7 @@ export function MemoryCenterPage(props: MemoryCenterPageProps) {
                             size="sm"
                             variant="primary"
                             disabled={isBusy}
-                            onClick={() => {
-                              const nextScope = resolveEntryScope(editScopeKind, editWorkspacePath)
-                              if (nextScope === null) {
-                                setPageError('error.invalidScope')
-                                return
-                              }
-                              setBusyEntryId(record.id)
-                              setPageError(null)
-                              void onUpdateEntry(
-                                record.id,
-                                {
-                                  content: editContent,
-                                  category: editCategory,
-                                  scope: nextScope,
-                                },
-                                record.updatedAt,
-                              ).then((res) => {
-                                setBusyEntryId(null)
-                                if (res.ok) {
-                                  setEditingId(null)
-                                } else {
-                                  setPageError(res.errorKey)
-                                }
-                              })
-                            }}
+                            onClick={handleSaveEdit}
                           >
                             {t('action.save')}
                           </Button>
@@ -633,40 +730,19 @@ export function MemoryCenterPage(props: MemoryCenterPageProps) {
 
       <Modal
         open={addOpen}
-        onClose={() => { setAddOpen(false) }}
+        onClose={closeAddModal}
         title={t('form.addTitle')}
         closeLabel={t('action.close')}
         footer={(
           <div className={css.modalFooter}>
-            <Button variant="ghost" size="sm" disabled={addSaving} onClick={() => { setAddOpen(false) }}>
+            <Button variant="ghost" size="sm" disabled={addSaving} onClick={closeAddModal}>
               {t('action.cancel')}
             </Button>
             <Button
               variant="primary"
               size="sm"
               disabled={addSaving}
-              onClick={() => {
-                const scope = resolveEntryScope(addScopeKind, addWorkspacePath)
-                if (scope === null) {
-                  setAddError('error.invalidScope')
-                  return
-                }
-                setAddSaving(true)
-                setAddError(null)
-                void onCreateEntry({
-                  content: addContent,
-                  category: addCategory,
-                  scope,
-                  pinned: addPinned,
-                }).then((outcome) => {
-                  setAddSaving(false)
-                  if (outcome.ok) {
-                    setAddOpen(false)
-                  } else {
-                    setAddError(outcome.errorKey)
-                  }
-                })
-              }}
+              onClick={handleSaveAdd}
             >
               {t('action.save')}
             </Button>
@@ -740,28 +816,21 @@ export function MemoryCenterPage(props: MemoryCenterPageProps) {
 
       <Modal
         open={clearOpen}
-        onClose={() => { setClearOpen(false) }}
+        onClose={closeClearModal}
         title={t(clearModalTitleKey)}
         description={t('clearModal.description')}
         tone="warning"
         closeLabel={t('action.close')}
         footer={(
           <div className={css.modalFooter}>
-            <Button variant="ghost" size="sm" disabled={clearing} onClick={() => { setClearOpen(false) }}>
+            <Button variant="ghost" size="sm" disabled={clearing} onClick={closeClearModal}>
               {t('action.cancel')}
             </Button>
             <Button
               variant="primary"
               size="sm"
               disabled={clearing}
-              onClick={() => {
-                setClearing(true)
-                void onClearScope(clearTargetScope()).then((outcome) => {
-                  setClearing(false)
-                  setClearOpen(false)
-                  if (!outcome.ok) setPageError(outcome.errorKey)
-                })
-              }}
+              onClick={handleConfirmClear}
             >
               {t('clearModal.confirm')}
             </Button>
@@ -770,7 +839,7 @@ export function MemoryCenterPage(props: MemoryCenterPageProps) {
       />
       <MemoryTidyModal
         open={tidyOpen}
-        onClose={() => { setTidyOpen(false) }}
+        onClose={closeTidyModal}
         onApplied={onRefresh}
         t={t}
       />

@@ -1,5 +1,5 @@
 /**
- * 8-locale UI dictionaries for the Network & Proxy settings page and sidebar status pill.
+ * 8-locale UI dictionaries for the Network & Proxy settings page.
  * @module @deepseek-ai/dsh-client-ui-settings-network/client/locales
  */
 
@@ -99,12 +99,6 @@ export const zh = {
   'diag.route.reject': '拦截',
   'diag.viaNode': '经 {node}',
   'diag.statusHttp': 'HTTP {code}',
-
-  'sidebar.pillAria': '网络代理状态：{mode}',
-  'sidebar.tooltip': '网络代理：{mode}（{detail}）',
-  'sidebar.menuGateway': '网关：{detail}',
-  'sidebar.menuAutoNode': '自动优选最佳区域节点',
-  'sidebar.menuProbe': '立即测速节点',
 } as const
 
 /** Locale message key union for `settings.network`. */
@@ -203,12 +197,6 @@ export const en: Record<NetworkSettingsLocaleKey, string> = {
   'diag.route.reject': 'Reject',
   'diag.viaNode': 'via {node}',
   'diag.statusHttp': 'HTTP {code}',
-
-  'sidebar.pillAria': 'Network proxy status: {mode}',
-  'sidebar.tooltip': 'Network proxy: {mode} ({detail})',
-  'sidebar.menuGateway': 'Gateway: {detail}',
-  'sidebar.menuAutoNode': 'Auto-select best regional node',
-  'sidebar.menuProbe': 'Probe node latency',
 }
 
 /** Japanese dictionary (`ja`). */

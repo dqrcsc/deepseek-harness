@@ -1,5 +1,5 @@
 /**
- * Browser Memory center plugin: left-sidebar Memory center panel, Session-header
+ * Browser Memory center plugin: Settings Memory center section, Session composer
  * incognito switch, and Turn-tail memory citation pill over `ctx.remote.memory`.
  */
 
@@ -11,11 +11,10 @@ import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type {} from '@deepseek-ai/dsh-client-ui-chat/client'
 import type {} from '@deepseek-ai/dsh-client-ui-commands/client'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
-import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client'
 import { IconEyeOffOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
-import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
+import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
 import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { createMemoryCatalogSource, isSessionAvailable } from './catalog-source.ts'
@@ -27,8 +26,8 @@ import { PinMemoryAction, type PinMemoryActionInjected } from './PinMemoryAction
 import { memoryTurnDefinition } from './memory-turn.ts'
 import { SessionIncognitoAction, type SessionIncognitoInjected } from './SessionIncognitoAction.tsx'
 
-/** Sidebar and `main`-slot panel identifier for the Memory center page. */
-export const PANEL_ID = 'memories' as MainPanelId
+/** Settings section identifier for the Memory center page. */
+export const PANEL_ID = 'memories'
 
 declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface LocaleNamespaceMap {
@@ -42,7 +41,6 @@ export const inject = [
   'commandUi',
   'slots',
   'locale',
-  'layout',
   'remote',
   'remote.memory',
   'remoteAccess',
@@ -51,6 +49,10 @@ export const inject = [
   'sessions',
   'workspaces',
 ]
+
+interface SettingsNavigationLike {
+  readonly openSection?: (sectionId: string) => void
+}
 
 /**
  * Register the Memory center panel, Session incognito header toggle, and Turn-tail
@@ -88,9 +90,11 @@ export function apply(ctx: ClientContext): void {
       }
     }
 
-    yield ctx.slots.inject('main', () => ctx.slots.register({
-      name: 'main',
-      key: PANEL_ID,
+    yield ctx.slots.inject('settings.section', () => ctx.slots.register({
+      name: 'settings.section',
+      id: PANEL_ID,
+      order: 30,
+      label: () => t('panel'),
       locale: NS,
       inject: (): MemoryCenterInjected => ({
         hooks: controller.hooks,
@@ -104,12 +108,9 @@ export function apply(ctx: ClientContext): void {
       }),
     }, MemoryCenterPage))
 
-    yield ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
-      name: 'sidebar.panellist',
+    yield ctx.slots.inject('settings.section.icon', () => ctx.slots.register({
+      name: 'settings.section.icon',
       id: PANEL_ID,
-      order: 15,
-      locale: NS,
-      label: () => t('panel'),
     }, MemoryCenterIcon))
 
     yield ctx.slots.inject('conversation.input.left', () => ctx.slots.register({
@@ -144,7 +145,8 @@ export function apply(ctx: ClientContext): void {
         onUpdateEntry: controller.updateEntry,
         onDeleteEntry: controller.deleteEntry,
         onOpenMemoryCenter: () => {
-          ctx.layout.selectPanel(PANEL_ID)
+          const settingsNav = (ctx as { get(name: string): unknown }).get('settingsNavigation') as SettingsNavigationLike | undefined
+          settingsNav?.openSection?.(PANEL_ID)
         },
       }),
     }, MemoryCitationsPill))

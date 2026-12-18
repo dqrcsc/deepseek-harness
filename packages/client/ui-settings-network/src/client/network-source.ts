@@ -45,7 +45,7 @@ export const EMPTY_NETWORK_STATUS: NetworkProxyStatus = Object.freeze({
   ambientEnvCandidates: [],
 })
 
-/** Immutable browser view state published to Settings and sidebar subscribers. */
+/** Immutable browser view state published to Network settings subscribers. */
 export interface NetworkProxyViewSnapshot {
   /** True after the initial `networkProxy/status` read completes or fails. */
   readonly settled: boolean
@@ -137,7 +137,7 @@ function extractErrorMessage(err: unknown): string {
 /**
  * Create a lazy-subscribing observable store and command controller over `ctx.remote.networkProxy`.
  * @param deps - Host RPC delegates and invalidation event subscriptions.
- * @returns {@link NetworkProxyController} shared by `settings.section` and `sidebar.footer.action`.
+ * @returns {@link NetworkProxyController} backing the `settings.section` view.
  */
 export function createNetworkProxySource(deps: NetworkProxyRemoteDeps): NetworkProxyController {
   let state: NetworkProxyViewSnapshot = {

@@ -5,8 +5,6 @@
   - button "Plugins"
   - button "Automation tasks"
   - button "Unpin Automation tasks from sidebar"
-  - button "Memories"
-  - button "Unpin Memories from sidebar"
   - button "More"
 - text: Workspaces
 - button "Search sessions"
@@ -16,9 +14,7 @@
 - tree "Sessions":
   - treeitem "workspace" [expanded]
   - treeitem "New Session" [selected]
-- button "Settings"
-- button "Account menu"
-- button "Switch to dark mode"
+- button "Account menu": More
 - banner:
   - button "Open right sidebar"
 - text: Hold the reins, command intelligence at will

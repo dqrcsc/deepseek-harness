@@ -1,7 +1,6 @@
 /**
- * Browser Network & Proxy plugin: contributes `Settings -> Network and proxy` (`id: 'network'`),
- * its navigation icon, and the sidebar footer proxy status switcher (`sidebar.footer.action`)
- * while the active Peer is authorized to read `networkProxy/status`.
+ * Browser Network & Proxy plugin: contributes `Settings -> Network and proxy` (`id: 'network'`)
+ * and its navigation icon while the active Peer is authorized to read `networkProxy/status`.
  * @module @deepseek-ai/dsh-client-ui-settings-network/client
  */
 
@@ -12,16 +11,10 @@ import type {} from '@deepseek-ai/dsh-client-connection/client'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
-import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
 import { de, en, es, fr, ja, NS, pt, ru, zh, type NetworkSettingsLocaleKey } from './locales.ts'
 import { createNetworkProxySource } from './network-source.ts'
 import { NetworkSectionIcon } from './NetworkSectionIcon.tsx'
 import { NetworkSettingsSection, type NetworkSettingsInjected, type NetworkSettingsProps } from './NetworkSettingsSection.tsx'
-import {
-  SidebarFooterNetworkPill,
-  type SidebarFooterNetworkInjected,
-  type SidebarFooterNetworkProps,
-} from './SidebarFooterNetworkPill.tsx'
 
 export type { NetworkSettingsLocaleKey } from './locales.ts'
 export type {
@@ -30,11 +23,10 @@ export type {
   NetworkProxyViewSnapshot,
 } from './network-source.ts'
 export type { NetworkSettingsInjected, NetworkSettingsProps }
-export type { SidebarFooterNetworkInjected, SidebarFooterNetworkProps }
 
 declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface LocaleNamespaceMap {
-    /** Network & Proxy settings page and sidebar status pill copy. */
+    /** Network & Proxy settings page copy. */
     'settings.network': NetworkSettingsLocaleKey
   }
 }
@@ -59,8 +51,8 @@ async function unwrapRemote<T>(call: Promise<RemoteEnvelope<T>>): Promise<T> {
 }
 
 /**
- * Register localized dictionaries and mount the Settings section, navigation icon,
- * and sidebar footer status pill while `networkProxy/status` is accessible.
+ * Register localized dictionaries and mount the Settings section and navigation icon
+ * while `networkProxy/status` is accessible.
  * @param ctx - browser plugin context.
  */
 export function apply(ctx: ClientContext): void {
@@ -113,19 +105,5 @@ export function apply(ctx: ClientContext): void {
       name: 'settings.section.icon',
       id: 'network',
     }, NetworkSectionIcon))
-
-    yield ctx.slots.inject('sidebar.footer.action', () => ctx.slots.register({
-      name: 'sidebar.footer.action',
-      id: 'network-status',
-      order: 10,
-      label: () => t('section.title'),
-      locale: NS,
-      inject: (): SidebarFooterNetworkInjected => ({
-        hooks: controller.hooks,
-        onSetMode: controller.setMode,
-        onSelectNode: controller.selectNode,
-        onProbeNodes: () => controller.probeNodes(),
-      }),
-    }, SidebarFooterNetworkPill))
   })
 }

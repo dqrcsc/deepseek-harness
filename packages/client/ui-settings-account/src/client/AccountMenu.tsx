@@ -1,10 +1,7 @@
 /** Sidebar account launcher and locally authoritative sign-out action. */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
-  Toast, Menu, Tooltip,
-  IconDarkOutlineRegular, IconEllipsisOutlineMedium, IconLightOutlineRegular,
-  IconPaperPlaneOutlineRegular, IconSettingsOutlineMedium, IconSettingsOutlineRegular,
-  IconUserOutlineMedium, IconUserOutlineRegular,
+  Toast, Menu, IconEllipsisOutlineMedium, IconPaperPlaneOutlineRegular, IconSettingsOutlineRegular, IconUserOutlineRegular,
 } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { AccountSectionInjected } from './AccountSection.tsx'
@@ -25,7 +22,7 @@ export type AccountMenuProps = PropsRuntime<'settings.launcher'> & PropsLocale<'
 export function AccountMenu({
   subscribeSessionExpired, subscribeModelSignInRequired, wide, settingsShortcut, openSettings, openOnboarding, settingsOpen,
   useAccount, useTheme, signOut, hasRunningAccountTasks, refreshAccount,
-  contactUs, showLogin, toggleTheme, start, cancel, avatarFailed, t,
+  contactUs, showLogin, start, cancel, avatarFailed, t,
 }: AccountMenuProps) {
   // The launcher outlives the panel, so a false-to-true edge is one Settings entry:
   // re-renders, section switches and tab switches inside one open must not read again.
@@ -71,66 +68,25 @@ export function AccountMenu({
   return <div className={css.root} data-inset={signedIn && wide}>
     {signInNotice > 0 && <Toast key={signInNotice} text={t('modelSignInRequired')} onDone={dismissSignInNotice} />}
     {expiryNotice && <Toast text={t('sessionExpired')} onDone={dismissExpiryNotice} />}
-    <div className={css.dock} data-wide={wide} data-signed-out={!signedIn}>
-      {wide && !signedIn && (
-        <Tooltip disabled={open || settingsOpen} label={t('settings')} shortcutKeys={settingsShortcut?.keys} delayMs={500}>
-          <button
-            type="button"
-            className={css.quickSettings}
-            aria-keyshortcuts={settingsShortcut?.aria}
-            onClick={() => { openSettings() }}
-          >
-            <IconSettingsOutlineMedium size={15} />
-            <span className={css.label}>{t('settings')}</span>
-          </button>
-        </Tooltip>
-      )}
-      <Menu open={open} side="top" portal autoFocus className={wide && !signedIn ? `${css.anchor} ${css.compactAnchor}` : css.anchor} listClassName={signedIn ? undefined : css.signedOutMenu}
-        anchor={<button ref={trigger} type="button" className={css.trigger} data-collapsed={!wide} data-signed-out={!signedIn} aria-label={t('menu')}
-          title={wide && !signedIn ? t('menu') : undefined}
-          aria-haspopup="menu" aria-expanded={open} onClick={() => { setOpen(value => !value) }}>
-          {signedIn
-            ? <span className={css.avatar} data-avatar-status={account.avatar?.status}>
-              <AccountAvatar avatar={account.avatar} avatarFailed={avatarFailed} />
-            </span>
-            : wide ? <IconUserOutlineMedium size={15} /> : <IconEllipsisOutlineMedium size={14} />}
-          {wide && signedIn && <span className={css.label}>{label}</span>}
-        </button>}
-        items={[
-          { id: 'settings', label: t('settings'), icon: <IconSettingsOutlineRegular size={14} />,
-            ...(settingsShortcut === undefined ? {} : { shortcut: settingsShortcut }) },
-          { id: 'contact', label: t('contactUs'), icon: <IconPaperPlaneOutlineRegular size={14} /> },
-          ...(signedIn ? [{ id: 'signout', label: t('signOut'), icon: <LogoutIcon />, disabled: busy }]
-            : [{ id: 'signin', label: t('signIn'), icon: <IconUserOutlineRegular size={14} /> }]),
-        ]}
-        onClose={closeMenu}
-        onSelect={selectMenuItem} />
-      {wide && toggleTheme !== undefined && (
-        <Tooltip disabled={open || settingsOpen} label={t(colorScheme === 'dark' ? 'switchToLight' : 'switchToDark')} delayMs={500}>
-          <button
-            type="button"
-            className={css.iconAction}
-            aria-label={t(colorScheme === 'dark' ? 'switchToLight' : 'switchToDark')}
-            onClick={toggleTheme}
-          >
-            {colorScheme === 'dark' ? <IconLightOutlineRegular size={15} /> : <IconDarkOutlineRegular size={15} />}
-          </button>
-        </Tooltip>
-      )}
-      {wide && signedIn && (
-        <Tooltip disabled={open || settingsOpen} label={t('settings')} shortcutKeys={settingsShortcut?.keys} delayMs={500}>
-          <button
-            type="button"
-            className={css.iconAction}
-            aria-label={t('settings')}
-            aria-keyshortcuts={settingsShortcut?.aria}
-            onClick={() => { openSettings() }}
-          >
-            <IconSettingsOutlineMedium size={15} />
-          </button>
-        </Tooltip>
-      )}
-    </div>
+    <Menu open={open} side="top" portal autoFocus className={css.anchor} listClassName={signedIn ? undefined : css.signedOutMenu}
+      anchor={<button ref={trigger} type="button" className={css.trigger} data-collapsed={!wide} data-signed-out={!signedIn} aria-label={t('menu')}
+        aria-haspopup="menu" aria-expanded={open} onClick={() => { setOpen(value => !value) }}>
+        {signedIn
+          ? <span className={css.avatar} data-avatar-status={account.avatar?.status}>
+            <AccountAvatar avatar={account.avatar} avatarFailed={avatarFailed} />
+          </span>
+          : <IconEllipsisOutlineMedium size={14} />}
+        {wide && <span className={css.label}>{signedIn ? label : t('more')}</span>}
+      </button>}
+      items={[
+        { id: 'settings', label: t('settings'), icon: <IconSettingsOutlineRegular size={14} />,
+          ...(settingsShortcut === undefined ? {} : { shortcut: settingsShortcut }) },
+        { id: 'contact', label: t('contactUs'), icon: <IconPaperPlaneOutlineRegular size={14} /> },
+        ...(signedIn ? [{ id: 'signout', label: t('signOut'), icon: <LogoutIcon />, disabled: busy }]
+          : [{ id: 'signin', label: t('signIn'), icon: <IconUserOutlineRegular size={14} /> }]),
+      ]}
+      onClose={closeMenu}
+      onSelect={selectMenuItem} />
     {account.loginVisible && !account.onboarding && <SignInDialog account={account} colorScheme={colorScheme}
       start={start} cancel={cancel} t={t}
       close={closeSignIn} useApiKey={signInWithApiKey} />}

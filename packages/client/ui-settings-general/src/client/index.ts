@@ -28,9 +28,8 @@ import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import type {} from '@deepseek-ai/dsh-client-product-analytics/client'
-import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client'
 import type {
-  SettingsChangelogAutoCheck, SettingsOnboardingStep, SettingsRootInjected, SettingsSectionRow,
+  SettingsOnboardingStep, SettingsRootInjected, SettingsSectionRow,
 } from './shell-contract.ts'
 import type { ShortcutCommandId } from '@deepseek-ai/dsh-client-shortcuts/client'
 import { compareGroupOrder } from './group-order.ts'
@@ -89,19 +88,27 @@ export type { UsageDashboardStatus, UsageDashboardView, UsageSessionDetailState 
 export { UsageDashboardSource } from './usage-source.ts'
 export type { SettingsKey } from './locales.ts'
 
-/** Sidebar and `main`-slot panel identifier for the Reins daily token usage dashboard. */
-export const USAGE_PANEL_ID = 'usage' as MainPanelId
+/** Settings section identifier for the Reins daily token usage dashboard. */
+export const USAGE_PANEL_ID = 'usage'
 
-/** Navigation helper registered on the browser context for jumping to the Usage panel. */
+/** Navigation helper registered on the browser context for jumping to the Usage Settings section. */
 export interface UsageNavigationService {
-  /** Close Settings (if open) and activate the full-width Token Usage main panel. */
+  /** Open Settings directly on the Token Usage section. */
   readonly openUsage: () => void
+}
+
+/** Navigation helper registered on the browser context for opening any registered Settings section. */
+export interface SettingsNavigationService {
+  /** Open Settings directly on the requested section id when available. */
+  readonly openSection: (sectionId: string) => void
 }
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
-    /** Navigation helper opening the full-width Token Usage dashboard. */
+    /** Navigation helper opening the Token Usage Settings section. */
     usageNavigation?: UsageNavigationService
+    /** Navigation helper opening a specific Settings section. */
+    settingsNavigation?: SettingsNavigationService
   }
 }
 
@@ -165,12 +172,10 @@ export function apply(ctx: ClientContext): void {
     },
   })
   let openSettingsSection: ((sectionId: string) => void) | undefined
-  let closeSettingsShell: (() => void) | undefined
-  let latestShellState: SettingsChangelogAutoCheck | undefined
-  let getDaemonStatus: (() => { readonly currentVersion: string; readonly dialogOpen: boolean } | undefined) | undefined
+  let getDaemonVersion: (() => string | undefined) | undefined
 
   const resolveCurrentVersion = (): string | undefined => {
-    const daemonVersion = getDaemonStatus?.()?.currentVersion
+    const daemonVersion = getDaemonVersion?.()
     if (daemonVersion !== undefined && isValidReinsVersion(daemonVersion)) return daemonVersion
     const envVersion = process.env.DSH_CLIENT_VERSION
     if (envVersion !== undefined && isValidReinsVersion(envVersion)) return envVersion
@@ -179,20 +184,6 @@ export function apply(ctx: ClientContext): void {
 
   const openChangelogHistory = (): void => {
     changelog.openHistory(resolveCurrentVersion())
-  }
-
-  const runAutoCheckChangelog = (): void => {
-    const state = latestShellState
-    if (state === undefined || !state.sessionsReady) return
-    const currentVersion = resolveCurrentVersion()
-    if (currentVersion === undefined) return
-    const updateDialogOpen = getDaemonStatus?.()?.dialogOpen === true
-    changelog.evaluateAutoOpen({
-      currentVersion,
-      onboardingActive: state.onboardingActive,
-      hasExistingSessions: state.hasExistingSessions,
-      modalBusy: state.settingsOpen || updateDialogOpen,
-    })
   }
 
   interface ComposerShellLike {
@@ -215,18 +206,8 @@ export function apply(ctx: ClientContext): void {
     scope?(sessionId: string): ClientContext | undefined
   }
 
-  interface LayoutServiceLike {
-    selectPanel?(panelId: MainPanelId | null): void
-    readonly panelInfo?: {
-      getSnapshot(): { readonly activePanelId: MainPanelId | null }
-      subscribe(listener: () => void): () => void
-    }
-  }
-
   const openUsagePanel = (): void => {
-    closeSettingsShell?.()
-    const layout = (ctx as { get(name: string): unknown }).get('layout') as LayoutServiceLike | undefined
-    layout?.selectPanel?.(USAGE_PANEL_ID)
+    openSettingsSection?.(USAGE_PANEL_ID)
     usageSource.refreshIfLoaded()
   }
 
@@ -250,16 +231,12 @@ export function apply(ctx: ClientContext): void {
       case 'open-settings':
         return openSettingsSection !== undefined
           && ctx.slots.entries('settings.section').some(entry => entry.options.id === action.sectionId)
-      case 'open-memory': {
-        const layout = (ctx as { get(name: string): unknown }).get('layout') as LayoutServiceLike | undefined
-        return typeof layout?.selectPanel === 'function'
-          && ctx.slots.entries('main').some(entry => entry.options.key === 'memories')
-      }
-      case 'open-usage': {
-        const layout = (ctx as { get(name: string): unknown }).get('layout') as LayoutServiceLike | undefined
-        return typeof layout?.selectPanel === 'function'
-          && ctx.slots.entries('main').some(entry => entry.options.key === USAGE_PANEL_ID)
-      }
+      case 'open-memory':
+        return openSettingsSection !== undefined
+          && ctx.slots.entries('settings.section').some(entry => entry.options.id === 'memories')
+      case 'open-usage':
+        return openSettingsSection !== undefined
+          && ctx.slots.entries('settings.section').some(entry => entry.options.id === USAGE_PANEL_ID)
       case 'try-prompt':
         return resolveActiveComposer() !== undefined
     }
@@ -273,15 +250,12 @@ export function apply(ctx: ClientContext): void {
       case 'open-settings':
         openSettingsSection?.(action.sectionId)
         return
-      case 'open-memory': {
-        const layout = (ctx as { get(name: string): unknown }).get('layout') as LayoutServiceLike | undefined
-        layout?.selectPanel?.('memories' as MainPanelId)
+      case 'open-memory':
+        openSettingsSection?.('memories')
         return
-      }
-      case 'open-usage': {
+      case 'open-usage':
         openUsagePanel()
         return
-      }
       case 'try-prompt': {
         const composer = resolveActiveComposer()
         if (composer === undefined) return
@@ -345,15 +319,8 @@ export function apply(ctx: ClientContext): void {
     })
     : undefined
   if (reinsUpdate !== undefined) {
-    getDaemonStatus = () => {
-      const snap = reinsUpdate.store.getSnapshot()
-      return snap.status === undefined
-        ? { currentVersion: '', dialogOpen: snap.dialogOpen }
-        : { currentVersion: snap.status.currentVersion, dialogOpen: snap.dialogOpen }
-    }
-    const unsubReinsUpdate = reinsUpdate.store.subscribe(() => { runAutoCheckChangelog() })
+    getDaemonVersion = () => reinsUpdate.store.getSnapshot().status?.currentVersion
     ctx.effect(() => () => {
-      unsubReinsUpdate()
       reinsUpdate.dispose()
       for (const dispose of reinsUpdateDisposers) dispose()
       reinsUpdateDisposers = []
@@ -460,11 +427,6 @@ export function apply(ctx: ClientContext): void {
   const shellInjected = (): SettingsRootInjected => ({
     openDesktopUpdate: () => { desktopUpdate.open() },
     reconnect: () => { connection.reconnect() },
-    openChangelog: openChangelogHistory,
-    onAutoCheckChangelog: (state) => {
-      latestShellState = state
-      runAutoCheckChangelog()
-    },
     hooks: {
       shortcuts: ctx.shortcuts.catalog,
       desktopUpdate: desktopUpdate.store,
@@ -521,7 +483,6 @@ export function apply(ctx: ClientContext): void {
       const shellHandle = createSettingsShellStore()
       const shellInstance = shellHandle.create()
       openSettingsSection = (sectionId: string) => { shellInstance.actions.openSection(sectionId) }
-      closeSettingsShell = () => { shellInstance.actions.close() }
       const shellStore: typeof shellHandle = { ...shellHandle, create: () => shellInstance }
       const disposeCommand = ctx.shortcuts.register({
         id: 'settings.open' as ShortcutCommandId, label: () => t('shortcut.open'), aliases: ['settings', 'preferences'],
@@ -560,7 +521,6 @@ export function apply(ctx: ClientContext): void {
       }, SettingsRoot)
       return () => {
         openSettingsSection = undefined
-        closeSettingsShell = undefined
         disposeCommand()
         disposeSlot()
       }
@@ -655,13 +615,16 @@ export function apply(ctx: ClientContext): void {
     inject: changelogModalInjected,
   }, ReinsChangelogModal))
 
-  ctx.slots.inject('main', () => ctx.slots.register({
-    name: 'main',
-    key: USAGE_PANEL_ID,
+  ctx.slots.inject('settings.section', () => ctx.slots.register({
+    name: 'settings.section',
+    id: USAGE_PANEL_ID,
+    order: 35,
+    label: () => t('reins.usage.panel'),
     locale: NS,
     inject: (): UsageDashboardInjected => ({
       hooks: { usage: usageSource.store },
       onRefresh: () => { void usageSource.load() },
+      onActivate: () => { usageSource.refreshIfLoaded() },
       onSelectDays: (days) => { usageSource.setDays(days) },
       onSelectScope: (scope) => { usageSource.setScope(scope) },
       onSelectDate: (date) => { usageSource.selectDate(date) },
@@ -683,12 +646,9 @@ export function apply(ctx: ClientContext): void {
     }),
   }, UsageDashboardPage))
 
-  ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
-    name: 'sidebar.panellist',
+  ctx.slots.inject('settings.section.icon', () => ctx.slots.register({
+    name: 'settings.section.icon',
     id: USAGE_PANEL_ID,
-    order: 18,
-    locale: NS,
-    label: () => t('reins.usage.panel'),
   }, UsagePanelIcon))
 
   ctx.inject(['remote.models'], () => {
@@ -697,23 +657,20 @@ export function apply(ctx: ClientContext): void {
 
   ctx.effect(() => {
     const disposeNav = ctx.reflect.provide('usageNavigation', { openUsage: openUsagePanel })
+    const disposeSettingsNav = ctx.reflect.provide('settingsNavigation', {
+      openSection: (sectionId: string) => { openSettingsSection?.(sectionId) },
+    })
     const offReset = ctx.on('connection/reset', () => { usageSource.refreshIfLoaded() })
     const refreshLabels = (): void => { usageSource.refreshModelLabelsIfLoaded() }
     const offModelsUpdated = ctx.remote.$on('llm/models-updated', refreshLabels)
     const offAdaptersUpdated = ctx.remote.$on('llm/adapters-updated', refreshLabels)
     const offSettingsUpdated = ctx.remote.$on('settings/document-updated', refreshLabels)
-    const layout = (ctx as { get(name: string): unknown }).get('layout') as LayoutServiceLike | undefined
-    const offPanel = layout?.panelInfo?.subscribe(() => {
-      if (layout.panelInfo?.getSnapshot().activePanelId === USAGE_PANEL_ID) {
-        usageSource.refreshIfLoaded()
-      }
-    })
     return () => {
-      offPanel?.()
       offSettingsUpdated()
       offAdaptersUpdated()
       offModelsUpdated()
       offReset()
+      void disposeSettingsNav()
       void disposeNav()
       usageSource.dispose()
     }

@@ -48,7 +48,7 @@ export const remoteDefaultResponses: RemoteTable = {
     'account/getNotifications': ok(null),
     'account/getNotificationContent': ok(null),
     'account/reportNotificationEvent': ok(true),
-    // ui-settings-network sidebar footer status pill on first mount and on `connection/reset`.
+    // ui-settings-network Settings section when mounted and on `connection/reset`.
     'networkProxy/status': ok({
       mode: 'direct',
       routing: {

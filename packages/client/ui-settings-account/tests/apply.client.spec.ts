@@ -132,11 +132,6 @@ it('shares account actions across seats, publishes dialog ownership, and opens c
   expect(c.ctx.slots.entries('settings.models.sign-in')[0]!.inject!()).toBe(actions)
   // The account UI reads the theme through the global `useTheme` standard prop, not an injected source.
   expect(actions.hooks).not.toHaveProperty('theme')
-  const theme = c.ctx.get('theme') as ThemeRuntime
-  const toggleSpy = vi.spyOn(theme, 'toggleColorScheme').mockImplementation(() => {})
-  actions.toggleTheme?.()
-  expect(toggleSpy).toHaveBeenCalledOnce()
-  toggleSpy.mockRestore()
   await actions.refreshAccount()
   expect(c.mock.remote.account.getProfile).not.toHaveBeenCalled()
   const listener = vi.fn()
