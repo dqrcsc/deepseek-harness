@@ -1,4 +1,5 @@
 /** Settings -> General -> Updates row for Reins background auto-updates. */
+import { useCallback } from 'react'
 import { Button } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { ReinsUpdateSource } from './reins-update-source.ts'
@@ -26,6 +27,7 @@ export type ReinsUpdateRowProps =
  */
 export function ReinsUpdateRow({ useReinsUpdate, checkNow, openDialog, openChangelog, t }: ReinsUpdateRowProps) {
   const view = useReinsUpdate(value => value)
+  const handleCheckNow = useCallback(() => { void checkNow() }, [checkNow])
   if (!view.available || view.status === undefined) return null
 
   const { status, checking, applying } = view
@@ -56,7 +58,7 @@ export function ReinsUpdateRow({ useReinsUpdate, checkNow, openDialog, openChang
   }
 
   const ready = status.phase === 'ready' && status.targetVersion !== undefined
-  const errorDetail = status.phase === 'error' && status.error !== undefined && status.error !== ''
+  const errorDetail = !checking && !applying && status.phase === 'error' && status.error !== undefined && status.error !== ''
     ? status.error
     : undefined
 
@@ -85,7 +87,7 @@ export function ReinsUpdateRow({ useReinsUpdate, checkNow, openDialog, openChang
             {t('desktop.update.ready')}
           </Button>
         ) : (
-          <Button variant="outline" disabled={busyPhase} onClick={() => { void checkNow() }}>
+          <Button variant="outline" disabled={busyPhase} onClick={handleCheckNow}>
             {t('reins.update.row.checkNow')}
           </Button>
         )}

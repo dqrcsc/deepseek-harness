@@ -13,6 +13,7 @@ import { ReinsUpdateRow } from '../src/client/ReinsUpdateRow.tsx'
 import { ReinsUpdateSource, type ReinsUpdateView } from '../src/client/reins-update-source.ts'
 
 afterEach(() => {
+  vi.useRealTimers()
   cleanup()
 })
 
@@ -297,6 +298,196 @@ describe('Reins Web auto-update client', () => {
       expect(notFoundFetch).toHaveBeenCalledTimes(1)
     } finally {
       unsupported.dispose()
+    }
+  })
+
+  it('keeps checking active across supervisor signal-file lag and tracks download to ready on first click', async () => {
+    vi.useFakeTimers()
+    let statusPayload: ReinsUpdateStatusResponse = {
+      phase: 'idle',
+      currentVersion: 'v1.4.6',
+      checkedAt: '2026-12-18T04:00:00.000Z',
+      updatedAt: '2026-12-18T04:00:00.000Z',
+      tasks: { busy: false, activeAgentCount: 0, queuedMessageCount: 0, activeJobCount: 0 },
+    }
+    let checkCalls = 0
+    let statusCalls = 0
+    const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      if (url === '/api/reins/update/status') {
+        statusCalls += 1
+        return jsonResponse(statusPayload)
+      }
+      if (url === '/api/reins/update/check' && init?.method === 'POST') {
+        checkCalls += 1
+        // Host writes update-check.signal and returns 202 before supervisor polls the signal.
+        return jsonResponse({ accepted: true }, 202)
+      }
+      return new Response('not found', { status: 404 })
+    })
+
+    const source = new ReinsUpdateSource({ fetchImpl: fetchMock })
+    try {
+      // Flush initial probe.
+      await vi.advanceTimersByTimeAsync(0)
+      expect(source.store.getSnapshot().available).toBe(true)
+      expect(statusCalls).toBe(1)
+
+      render(
+        <ReinsUpdateRow
+          {...globalProps}
+          t={t}
+          useReinsUpdate={makeUseStore(source)}
+          checkNow={() => source.checkNow()}
+          openDialog={() => { source.openDialog() }}
+        />,
+      )
+      const checkBtn = screen.getByRole('button', { name: '检查更新' })
+      expect(checkBtn.hasAttribute('disabled')).toBe(false)
+
+      // Single click triggers POST /check; status file is still stale idle.
+      fireEvent.click(checkBtn)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(checkCalls).toBe(1)
+      expect(source.store.getSnapshot().checking).toBe(true)
+      expect(screen.getByText('正在检查更新…')).toBeTruthy()
+      expect(screen.getByRole('button', { name: '检查更新' }).hasAttribute('disabled')).toBe(true)
+
+      // Even if a poll happens at 250ms while supervisor is still catching up, checking stays active
+      // and keeps fast polling (1.5s) instead of reverting to 30s idle polling.
+      await vi.advanceTimersByTimeAsync(250)
+      expect(statusCalls).toBe(2)
+      expect(source.store.getSnapshot().checking).toBe(true)
+
+      // Supervisor picks up the signal and begins checking, then downloads, then stages ready.
+      statusPayload = {
+        ...statusPayload,
+        phase: 'checking',
+        updatedAt: '2026-12-18T05:00:00.200Z',
+      }
+      await vi.advanceTimersByTimeAsync(1_500)
+      expect(statusCalls).toBe(3)
+      expect(source.store.getSnapshot().checking).toBe(true)
+      expect(source.store.getSnapshot().status?.phase).toBe('checking')
+
+      statusPayload = {
+        phase: 'downloading',
+        currentVersion: 'v1.4.6',
+        targetVersion: 'v1.4.7',
+        percent: 55,
+        checkedAt: '2026-12-18T05:00:00.200Z',
+        updatedAt: '2026-12-18T05:00:01.000Z',
+        tasks: { busy: false, activeAgentCount: 0, queuedMessageCount: 0, activeJobCount: 0 },
+      }
+      await vi.advanceTimersByTimeAsync(1_500)
+      expect(source.store.getSnapshot().checking).toBe(false)
+      expect(screen.getByText('正在后台静默下载新版本 v1.4.7（55%）…')).toBeTruthy()
+
+      statusPayload = {
+        ...statusPayload,
+        phase: 'ready',
+        percent: 100,
+        updatedAt: '2026-12-18T05:00:02.000Z',
+      }
+      await vi.advanceTimersByTimeAsync(1_500)
+      expect(screen.getByRole('button', { name: '安装并重启' })).toBeTruthy()
+      expect(checkCalls).toBe(1)
+    } finally {
+      source.dispose()
+    }
+  })
+
+  it('clears checking when a fast up-to-date check advances checkedAt and ignores synthetic updatedAt drift', async () => {
+    vi.useFakeTimers()
+    let tick = 0
+    let completedCheckedAt: string | undefined
+    const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      if (url === '/api/reins/update/status') {
+        tick += 1
+        return jsonResponse({
+          phase: 'idle',
+          currentVersion: 'v1.4.7',
+          ...(completedCheckedAt !== undefined ? { checkedAt: completedCheckedAt } : {}),
+          // Simulates Host fallback synthesizing updatedAt on every GET before update-state.json exists.
+          updatedAt: `2026-12-18T05:00:00.${String(tick).padStart(3, '0')}Z`,
+          tasks: { busy: false, activeAgentCount: 0, queuedMessageCount: 0, activeJobCount: 0 },
+        })
+      }
+      if (url === '/api/reins/update/check' && init?.method === 'POST') {
+        return jsonResponse({ accepted: true }, 202)
+      }
+      return new Response('not found', { status: 404 })
+    })
+
+    const source = new ReinsUpdateSource({ fetchImpl: fetchMock })
+    try {
+      await vi.advanceTimersByTimeAsync(0)
+      expect(source.store.getSnapshot().available).toBe(true)
+
+      await source.checkNow()
+      expect(source.store.getSnapshot().checking).toBe(true)
+
+      // Synthetic updatedAt changes while checkedAt is still undefined -> stay checking.
+      await vi.advanceTimersByTimeAsync(250)
+      expect(source.store.getSnapshot().checking).toBe(true)
+
+      // Supervisor completes an up-to-date check and stamps checkedAt -> checking clears immediately.
+      completedCheckedAt = '2026-12-18T05:00:01.000Z'
+      await vi.advanceTimersByTimeAsync(1_500)
+      expect(source.store.getSnapshot().checking).toBe(false)
+    } finally {
+      source.dispose()
+    }
+  })
+
+  it('hides stale error diagnostics while retrying checkNow and expires pending checking after timeout', async () => {
+    vi.useFakeTimers()
+    const staleError: ReinsUpdateStatusResponse = {
+      phase: 'error',
+      currentVersion: 'v1.4.6',
+      checkedAt: '2026-12-18T04:00:00.000Z',
+      updatedAt: '2026-12-18T04:00:00.000Z',
+      error: 'Temporary network timeout',
+      tasks: { busy: false, activeAgentCount: 0, queuedMessageCount: 0, activeJobCount: 0 },
+    }
+    const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      if (url === '/api/reins/update/status') return jsonResponse(staleError)
+      if (url === '/api/reins/update/check' && init?.method === 'POST') return jsonResponse({ accepted: true }, 202)
+      return new Response('not found', { status: 404 })
+    })
+
+    const source = new ReinsUpdateSource({ fetchImpl: fetchMock })
+    try {
+      await vi.advanceTimersByTimeAsync(0)
+      render(
+        <ReinsUpdateRow
+          {...globalProps}
+          t={t}
+          useReinsUpdate={makeUseStore(source)}
+          checkNow={() => source.checkNow()}
+          openDialog={() => { source.openDialog() }}
+        />,
+      )
+      expect(document.querySelector('[data-reins-update-error-detail]')?.textContent).toBe('Temporary network timeout')
+
+      fireEvent.click(screen.getByRole('button', { name: '检查更新' }))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(source.store.getSnapshot().checking).toBe(true)
+      expect(screen.getByText('正在检查更新…')).toBeTruthy()
+      expect(document.querySelector('[data-reins-update-error-detail]')).toBeNull()
+
+      // Stale error with unchanged checkedAt during the grace window stays checking.
+      await vi.advanceTimersByTimeAsync(250)
+      expect(source.store.getSnapshot().checking).toBe(true)
+
+      // If supervisor never acknowledges before the 5s deadline, checking clears cleanly.
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(source.store.getSnapshot().checking).toBe(false)
+      expect(document.querySelector('[data-reins-update-error-detail]')?.textContent).toBe('Temporary network timeout')
+    } finally {
+      source.dispose()
     }
   })
 })

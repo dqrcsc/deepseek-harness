@@ -23,6 +23,8 @@ const APPLY_PATH = '/api/reins/update/apply'
 const IDLE_POLL_MS = 30_000
 const ACTIVE_POLL_MS = 1_500
 const PROBE_RETRY_MS = 5_000
+const CHECK_INITIAL_POLL_MS = 250
+const CHECK_PENDING_TIMEOUT_MS = 5_000
 
 /** Observable UI state for the Reins self-update row and confirmation modal. */
 export interface ReinsUpdateView {
@@ -54,8 +56,18 @@ export interface ReinsUpdateSourceOptions {
   readonly activePollMs?: number
   /** Retry base interval in milliseconds when the initial probe fails transiently (non-404/405). */
   readonly probeRetryMs?: number
+  /** Delay in milliseconds before the first status poll after POST /api/reins/update/check succeeds. */
+  readonly checkInitialPollMs?: number
+  /** Maximum milliseconds to hold local checking state while awaiting supervisor pickup. */
+  readonly checkPendingTimeoutMs?: number
   /** Invoked once when the Host confirms `/api/reins/update/status` is available. */
   readonly onAvailable?: () => void
+}
+
+interface PendingManualCheck {
+  readonly baselineCheckedAt: string | undefined
+  readonly baselinePhase: ReinsUpdateStatusResponse['phase'] | undefined
+  readonly deadlineMs: number
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -153,6 +165,8 @@ export class ReinsUpdateSource {
   private readonly idlePollMs: number
   private readonly activePollMs: number
   private readonly probeRetryMs: number
+  private readonly checkInitialPollMs: number
+  private readonly checkPendingTimeoutMs: number
   private readonly onAvailable: (() => void) | undefined
   private readonly presentationListeners = new Set<(state: DesktopUpdatePresentation) => void>()
   private live = true
@@ -160,6 +174,7 @@ export class ReinsUpdateSource {
   private probeFailures = 0
   private notifiedAvailable = false
   private timer: ReturnType<typeof setTimeout> | undefined
+  private pendingCheck: PendingManualCheck | undefined
   private installingFromVersion: string | undefined
   private sawRestartDisconnect = false
   private readonly onVisibilityChange: () => void
@@ -170,6 +185,8 @@ export class ReinsUpdateSource {
     this.idlePollMs = options.idlePollMs ?? IDLE_POLL_MS
     this.activePollMs = options.activePollMs ?? ACTIVE_POLL_MS
     this.probeRetryMs = options.probeRetryMs ?? PROBE_RETRY_MS
+    this.checkInitialPollMs = options.checkInitialPollMs ?? CHECK_INITIAL_POLL_MS
+    this.checkPendingTimeoutMs = options.checkPendingTimeoutMs ?? CHECK_PENDING_TIMEOUT_MS
     this.onAvailable = options.onAvailable
     this.onVisibilityChange = () => {
       if (!this.live || this.unsupported) return
@@ -247,6 +264,7 @@ export class ReinsUpdateSource {
       if (!this.isAlive()) return undefined
       if (response.status === 404 || response.status === 405) {
         this.unsupported = true
+        this.pendingCheck = undefined
         this.clearTimer()
         this.updateView({ available: false, dialogOpen: false, checking: false, applying: false })
         return undefined
@@ -255,6 +273,7 @@ export class ReinsUpdateSource {
         const snapshot = this.store.getSnapshot()
         if (snapshot.applying) this.sawRestartDisconnect = true
         else if (!snapshot.available) this.probeFailures += 1
+        this.expirePendingCheckIfTimedOut()
         this.scheduleNextPoll()
         return undefined
       }
@@ -263,6 +282,7 @@ export class ReinsUpdateSource {
       const parsed = parseStatusResponse(raw)
       if (parsed === undefined) {
         if (!this.store.getSnapshot().available) this.probeFailures += 1
+        this.expirePendingCheckIfTimedOut()
         this.scheduleNextPoll()
         return undefined
       }
@@ -273,11 +293,13 @@ export class ReinsUpdateSource {
         const versionChanged = parsed.currentVersion !== this.installingFromVersion
         const recoveredIdle = this.sawRestartDisconnect && parsed.phase !== 'installing'
         if (versionChanged || recoveredIdle) {
+          this.pendingCheck = undefined
           this.clearTimer()
           this.reloadPage()
           return parsed
         }
         if (parsed.phase === 'error') {
+          this.pendingCheck = undefined
           this.installingFromVersion = undefined
           this.sawRestartDisconnect = false
           this.updateView({
@@ -292,11 +314,12 @@ export class ReinsUpdateSource {
         }
       }
 
+      const checking = this.resolveCheckingState(prev.checking, parsed)
       this.updateView({
         ...prev,
         available: true,
         status: parsed,
-        checking: parsed.phase === 'checking' ? prev.checking : false,
+        checking,
         blockedTasks: parsed.tasks.busy ? parsed.tasks : undefined,
       })
       this.scheduleNextPoll()
@@ -310,6 +333,7 @@ export class ReinsUpdateSource {
         this.scheduleNextPoll()
       } else if (!this.unsupported) {
         if (!this.store.getSnapshot().available) this.probeFailures += 1
+        this.expirePendingCheckIfTimedOut()
         this.scheduleNextPoll()
       }
       return undefined
@@ -321,6 +345,14 @@ export class ReinsUpdateSource {
     if (!this.isAlive() || this.fetchImpl === undefined) return
     const prev = this.store.getSnapshot()
     if (!prev.available || prev.checking || prev.applying) return
+    const baselineCheckedAt = prev.status?.checkedAt
+    const baselinePhase = prev.status?.phase
+    this.pendingCheck = {
+      baselineCheckedAt,
+      baselinePhase,
+      deadlineMs: Date.now() + this.checkPendingTimeoutMs,
+    }
+    this.clearTimer()
     this.updateView({ ...prev, checking: true, actionError: undefined })
     try {
       const response = await this.fetchImpl(CHECK_PATH, {
@@ -329,14 +361,21 @@ export class ReinsUpdateSource {
       })
       if (!this.isAlive()) return
       if (!response.ok) {
+        this.pendingCheck = undefined
         this.updateView({ ...this.store.getSnapshot(), checking: false, actionError: 'check-failed' })
+        this.scheduleNextPoll()
         return
       }
-      await this.refresh()
+      this.refreshPendingCheckDeadline(baselineCheckedAt, baselinePhase)
+      // Wait past the supervisor signal-poll interval before fetching status so the
+      // first poll does not read the pre-check snapshot and revert to idle polling.
+      this.scheduleNextPoll(this.checkInitialPollMs)
     } catch (error) {
       void error
       if (!this.isAlive()) return
+      this.pendingCheck = undefined
       this.updateView({ ...this.store.getSnapshot(), checking: false, actionError: 'check-failed' })
+      this.scheduleNextPoll()
     }
   }
 
@@ -399,6 +438,7 @@ export class ReinsUpdateSource {
   /** Stop timers, DOM listeners, and ignore late responses. */
   dispose(): void {
     this.live = false
+    this.pendingCheck = undefined
     this.clearTimer()
     this.presentationListeners.clear()
     if (typeof document !== 'undefined') {
@@ -429,21 +469,70 @@ export class ReinsUpdateSource {
     }
   }
 
-  private scheduleNextPoll(): void {
+  private refreshPendingCheckDeadline(
+    baselineCheckedAt: string | undefined,
+    baselinePhase: ReinsUpdateStatusResponse['phase'] | undefined,
+  ): void {
+    if (this.pendingCheck === undefined) return
+    this.pendingCheck = {
+      baselineCheckedAt,
+      baselinePhase,
+      deadlineMs: Date.now() + this.checkPendingTimeoutMs,
+    }
+  }
+
+  private resolveCheckingState(prevChecking: boolean, parsed: ReinsUpdateStatusResponse): boolean {
+    if (parsed.phase === 'checking') {
+      this.pendingCheck = undefined
+      return prevChecking
+    }
+    const pending = this.pendingCheck
+    if (pending !== undefined) {
+      const activePhase = parsed.phase === 'downloading'
+        || parsed.phase === 'verifying'
+        || parsed.phase === 'installing'
+      const acknowledged = activePhase
+        || parsed.phase !== pending.baselinePhase
+        || parsed.checkedAt !== pending.baselineCheckedAt
+      if (!acknowledged && Date.now() < pending.deadlineMs) {
+        return true
+      }
+      this.pendingCheck = undefined
+    }
+    return false
+  }
+
+  private expirePendingCheckIfTimedOut(): void {
+    if (this.pendingCheck === undefined || Date.now() < this.pendingCheck.deadlineMs) return
+    this.pendingCheck = undefined
+    const snapshot = this.store.getSnapshot()
+    if (snapshot.checking) {
+      this.updateView({ ...snapshot, checking: false })
+    }
+  }
+
+  private scheduleNextPoll(delayOverrideMs?: number): void {
     this.clearTimer()
     if (!this.live || this.unsupported) return
     const snapshot = this.store.getSnapshot()
     const phase = snapshot.status?.phase
-    const fast = snapshot.applying
+    const fast = snapshot.checking
+      || snapshot.applying
       || phase === 'checking'
       || phase === 'downloading'
       || phase === 'verifying'
       || phase === 'installing'
-    const delay = !snapshot.available && !snapshot.applying
-      ? Math.min(this.idlePollMs, this.probeRetryMs * Math.min(4, Math.max(1, this.probeFailures)))
-      : fast
-        ? this.activePollMs
-        : this.idlePollMs
+    const baseDelay = delayOverrideMs !== undefined
+      ? delayOverrideMs
+      : !snapshot.available && !snapshot.applying
+        ? Math.min(this.idlePollMs, this.probeRetryMs * Math.min(4, Math.max(1, this.probeFailures)))
+        : fast
+          ? this.activePollMs
+          : this.idlePollMs
+    const pendingRemaining = delayOverrideMs === undefined && this.pendingCheck !== undefined
+      ? Math.max(0, this.pendingCheck.deadlineMs - Date.now())
+      : undefined
+    const delay = pendingRemaining !== undefined ? Math.min(baseDelay, pendingRemaining) : baseDelay
     this.timer = setTimeout(() => {
       if (!this.live) return
       if (!fast && typeof document !== 'undefined' && document.visibilityState === 'hidden') {

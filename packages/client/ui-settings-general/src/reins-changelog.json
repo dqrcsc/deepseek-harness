@@ -2,6 +2,40 @@
   "schemaVersion": 1,
   "releases": [
     {
+      "version": "v1.4.7",
+      "date": "2026-12-18",
+      "title": {
+        "zh": "修复设置页手动「检查更新」首次点击无响应的轮询竞态",
+        "en": "Fix first-click Check for updates polling race in Settings"
+      },
+      "summary": {
+        "zh": "修复「设置 → 通用 → 应用更新」点击「检查更新」时，前端在后台守护进程读取检查信号前立刻拉取旧状态并回退至 30 秒慢轮询导致首次点击看似无响应的问题；现单次点击即可持续显示检查进度并自动追踪下载与就绪状态。",
+        "en": "Fixes a race in Settings → General → Updates where clicking Check for updates polled the pre-check status before the supervisor observed the signal file and fell back to 30-second idle polling. A single click now immediately holds active status polling through checking, downloading, and ready states."
+      },
+      "highlights": [
+        {
+          "id": "v1.4.7-fix-check-now-first-click-race",
+          "kind": "fix",
+          "title": {
+            "zh": "单次点击「检查更新」立即响应并持续追踪进度",
+            "en": "Check for updates responds on the first click and tracks progress reliably"
+          },
+          "description": {
+            "zh": "点击「检查更新」收到后台确认后，前端将等待守护进程接管检查再拉取状态，在状态切换或检查完成前持续保持高频轮询并在异常超时后自动恢复；从报错状态重试检查时同步隐藏过期错误提示。",
+            "en": "After the check request is accepted, the client waits past the supervisor signal-poll interval before reading status, retains fast polling until the check starts or finishes (with a bounded timeout fallback), and hides stale error details while a retry check is underway."
+          },
+          "action": {
+            "kind": "open-settings",
+            "sectionId": "general",
+            "label": {
+              "zh": "前往通用设置",
+              "en": "Open General Settings"
+            }
+          }
+        }
+      ]
+    },
+    {
       "version": "v1.4.6",
       "date": "2026-12-18",
       "title": {
