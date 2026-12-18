@@ -263,7 +263,12 @@ jobs:
           retention-days: 14
 
   publish:
-    if: needs.plan.outputs.should_publish == 'true' && needs.plan.outputs.sync_only != 'true'
+    if: >-
+      always()
+      && needs.plan.result == 'success'
+      && needs.finalize.result == 'success'
+      && needs.plan.outputs.should_publish == 'true'
+      && needs.plan.outputs.sync_only != 'true'
     needs: [plan, finalize]
     name: publish GitHub Release (${{ needs.plan.outputs.release_tag }})
     runs-on: ubuntu-latest
