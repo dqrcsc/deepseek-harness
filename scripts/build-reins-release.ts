@@ -917,7 +917,7 @@ function usage(): string {
   return [
     'Usage:',
     '  pnpm exec tsx scripts/build-reins-release.ts [options]',
-    '  pnpm exec tsx scripts/build-reins-release.ts --finalize-manifest <dir> [--edition-version <ver>] [--require-all-targets]',
+    '  pnpm exec tsx scripts/build-reins-release.ts --finalize-manifest <dir> [--edition-version <ver>] [--require-all-targets | --require-targets <csv>]',
     '',
     'Options:',
     '  --target <triple>          darwin-arm64 | darwin-x64 | win32-x64 (defaults to host)',
@@ -932,6 +932,7 @@ function usage(): string {
     '  --no-manifest              Skip writing latest.json / SHA256SUMS.txt during target build',
     '  --finalize-manifest <dir>  Generate latest.json, SHA256SUMS.txt, install.sh, and install.ps1 in <dir>',
     '  --require-all-targets      With --finalize-manifest, require darwin-arm64, darwin-x64, and win32-x64',
+    '  --require-targets <csv>    With --finalize-manifest, require a comma-separated subset of targets',
     '  --help                     Show this help message',
   ].join('\n')
 }
@@ -945,6 +946,21 @@ function parseCliTarget(rawTarget: string | undefined): ReleaseTarget {
     throw new Error(`Unsupported --target ${JSON.stringify(trimmed)}; expected darwin-arm64, darwin-x64, or win32-x64`)
   }
   return trimmed
+}
+
+function parseRequireTargets(rawCsv: string): ReleaseTarget[] {
+  const tokens = rawCsv.split(',').map(part => part.trim()).filter(part => part !== '')
+  if (tokens.length === 0) {
+    throw new Error('Invalid --require-targets: expected at least one target triple')
+  }
+  const targets: ReleaseTarget[] = []
+  for (const token of tokens) {
+    if (!isReleaseTarget(token)) {
+      throw new Error(`Unsupported target ${JSON.stringify(token)} in --require-targets`)
+    }
+    if (!targets.includes(token)) targets.push(token)
+  }
+  return targets
 }
 
 if (isExecutedAsMain(import.meta.url)) {
@@ -963,6 +979,7 @@ if (isExecutedAsMain(import.meta.url)) {
       'no-manifest': { type: 'boolean', default: false },
       'finalize-manifest': { type: 'string' },
       'require-all-targets': { type: 'boolean', default: false },
+      'require-targets': { type: 'string' },
       help: { type: 'boolean', default: false },
     },
   })
@@ -975,12 +992,15 @@ if (isExecutedAsMain(import.meta.url)) {
   const fallbackMirror = values['fallback-mirror'] ?? process.env.REINS_FALLBACK_MIRROR
 
   if (values['finalize-manifest'] !== undefined) {
+    const requireTargets = values['require-targets'] !== undefined
+      ? parseRequireTargets(values['require-targets'])
+      : values['require-all-targets']
+        ? ['darwin-arm64', 'darwin-x64', 'win32-x64'] satisfies ReleaseTarget[]
+        : undefined
     const manifest = await finalizeReleaseDirectory(values['finalize-manifest'], {
       editionVersion: values['edition-version'],
       fallbackMirror,
-      requireTargets: values['require-all-targets']
-        ? ['darwin-arm64', 'darwin-x64', 'win32-x64']
-        : undefined,
+      requireTargets,
     })
     console.log(`build-reins-release: finalized ${manifest.tag} (${Object.keys(manifest.assets).join(', ')})`)
   } else {
